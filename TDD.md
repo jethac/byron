@@ -242,7 +242,10 @@ Story-method templates (three-act, Save the Cat, Hero's Journey, Snowflake) are 
 ### 3.7 Prose and chunks
 
 ```rust
-pub struct Scene { pub id, pub position: Position, pub title, pub text: String, pub status: SceneStatus }
+pub struct Scene { pub id, pub position: Position, pub title, pub text: String, pub status: SceneStatus, pub rating: Rating }
+
+/// Author-defined ladder; default General < Mature < Explicit. Compared by rank.
+pub struct Rating(pub u8);
 
 pub struct Chunk {
     pub id: ChunkId,
@@ -403,7 +406,14 @@ pub trait Provider: Send + Sync {
 
 pub enum Role { Planner, Drafter, Critic, Checker, Extractor, Embedder }
 
-pub struct RoleBinding { pub role: Role, pub provider: String, pub model: String, pub budget_tokens: u32, pub params: Params }
+pub struct RoleBinding {
+    pub role: Role,
+    pub provider: String,
+    pub model: String,
+    pub budget_tokens: u32,
+    pub params: Params,
+    pub rating_ceiling: Rating,   // content policy: highest scene rating this binding may receive
+}
 ```
 
 Implementations: Anthropic Messages API, OpenAI-compatible (covers OpenAI, OpenRouter, vLLM, LM Studio), Ollama, llama.cpp server. Embedder defaults to the in-process EmbeddingGemma ONNX runner from `byron-embed`, so semantic search works with no key and no daemon.
@@ -411,6 +421,14 @@ Implementations: Anthropic Messages API, OpenAI-compatible (covers OpenAI, OpenR
 Local providers are not a fallback; they are the expected drafter for several genres. The assembler's budgeting and the checker's per-model measurement exist mainly for them.
 
 Keys live in the OS keychain via Tauri's stronghold or keyring plugin, never in the project folder.
+
+### 7.1 Content policy
+
+Every chunk inherits its scene's rating; a voice card's `mes_example` inherits the highest rating of the chunks it was drawn from. The prompt assembler checks every `ContextItem` against the binding's `rating_ceiling` before building the prompt and refuses the whole call, naming the item, if any exceeds it. There is no partial send. This lets an author bind the drafter and critic to a local model with no ceiling, the extractor to a hosted model at Mature, and the embedder to the in-process runner, and be certain which text went where. The rule is enforced in `byron-providers`, not in the UI, so the CLI and any future headless mode get it too.
+
+### 7.2 Ask
+
+`ask(question, position, scope) -> Answer { text, evidence: Vec<FactId>, established: bool }`. Retrieval over facts and aliases at the scope, then a short completion on the `checker` role constrained to the retrieved facts. If retrieval returns nothing relevant, `established` is false and no completion runs, so the model cannot answer from its own knowledge. Used by the Desk sidebar at Author scope and by any future beta-reader build at Reader(N).
 
 ---
 
@@ -425,6 +443,7 @@ SQLite, one database per series, WAL mode. Tables mirror section 3 plus:
 - `findings` (last checker run, for the panel)
 - `kits` (exported kit id, scope, checkpoint)
 - `plan_nodes` with an index on `(span_from, span_until)` so `nodes_at(position)` is one range query
+- `proposals` (extraction triples, alias proposals, planner diffs, stale-fact flags; the review queue)
 
 Indexes on every `(entity, revealed_at)`, `(entity, true_from)`, `(position)`. The scope predicate is always the first clause, so these indexes are what make Reader(N) queries cheap.
 

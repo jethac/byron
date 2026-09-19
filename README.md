@@ -8,6 +8,7 @@ Built on the Housecat stack (Tauri 2, React 19, Rust, SQLite FTS5, embedded git)
 
 - [PRD.md](PRD.md) — product requirements and philosophy
 - [TDD.md](TDD.md) — technical design; section 5 (canon format) is the load-bearing part
+- [docs/author-workflow.md](docs/author-workflow.md) — how an author actually lives in it, day to day
 - [SHERPA_ADVERSARIAL.md](SHERPA_ADVERSARIAL.md) — the audit that motivated the project
 
 Status: design. No code yet. M0 is a CLI with no UI and no model calls.

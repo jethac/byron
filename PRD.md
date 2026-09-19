@@ -180,7 +180,10 @@ A kit is the export for a translator: canon at Translator(N), the glossary deriv
 - Marker creation from a selection.
 - Plan tree view with zoom: expand and collapse nodes, drag spans, threads drawn as lines across nodes.
 - Thread ledger view: open, paid, dropped, overdue.
-- Private notebook.
+- Private notebook, one keystroke from the editor.
+- Canon browser with a position scrubber: drag across the series and watch facts, aliases, and voice phases change to what is true and known there.
+- Ask: a question box over canon at the cursor's position, answering with evidence or "not established," never from the model's own knowledge.
+- Dashboard on open: current position and node chain, queue counts, overdue threads, last checkpoint.
 
 ### 6.3 Continuity checker (P0)
 
@@ -210,7 +213,8 @@ Findings render like Housecat's QA panel. Rules are individually toggleable.
 - Providers: Anthropic, OpenAI-compatible, Ollama, llama.cpp. Local providers are first-class, including abliterated models.
 - Prompt assembler: builds a budgeted context from Reader(N) plus the plant-only lane, shows it before sending, lets the author remove items.
 - Loop: plan, draft, check, revise. Each step is a separate call that the author can run alone.
-- Extraction: after the author writes a chapter, a model proposes new facts, aliases, and markers. The author confirms each one.
+- Extraction: after the author writes a chapter, a model proposes new facts, aliases, and markers. The author confirms each one in a review queue ranked by entity frequency. Backfill mode runs extraction over an imported manuscript on a budget.
+- Content policy: scenes carry a rating; each role binding declares the highest rating it may receive; the assembler refuses any call that would exceed it and names the item. See docs/author-workflow.md section 7.
 
 ### 6.6 Translator-side QA (P2)
 
@@ -285,7 +289,8 @@ Byron's own canon format is documented and stable from v0.1. See TDD section 5.
 
 | Risk | Mitigation |
 |---|---|
-| Authors will not maintain canon by hand | Extraction proposes; the author only confirms. Checker value grows with every accepted fact. |
+| Authors will not maintain canon by hand | Extraction proposes; the author only confirms. Checker value grows with every accepted fact. See docs/author-workflow.md for the ramp from zero canon. |
+| Explicit prose reaches a provider the author did not intend | Scene ratings and per-binding ceilings, enforced in the provider crate; whole-call refusal, never partial. |
 | Local models ignore retrieved canon | The checker measures this per model. Prompt assembler budgets and orders by relevance. Critic can run on a stronger model. |
 | Kit spoils the translator | Translator scope is a hard filter with redaction controls and leak tests. |
 | Scope creep into a full CAT tool | Translator-side editing stays in Housecat. Byron exports; Housecat translates. |
