@@ -41,9 +41,9 @@ Editor keystroke
 ### 1.2 Data flow: drafter call
 
 ```
-Author clicks Draft on chapter N with beat sheet B
+Author clicks Draft on leaf node L (span within chapter N)
 → scope = Reader(N-1) ∪ PlantOnly(N)
-→ retrieval: entities in B → facts_at, aliases_at, open threads, last K paragraphs
+→ retrieval: entities in L and its ancestors → facts_at, aliases_at, open threads, last K paragraphs
 → prompt assembler: budget by drafter role's context window, ranked, itemised
 → UI shows the itemised context; author removes items
 → provider call (role: drafter)
@@ -203,24 +203,41 @@ Card field mapping on export:
 
 Cards are JSON only for now, matching Housecat. PNG-embedded cards are a later import.
 
-### 3.6 Plans
+### 3.6 Plan tree
+
+The plan is one tree, not fixed levels. A node has a label the author chooses, a span of story positions, and the links a beat needs. Zooming out reads one level of summaries; zooming in expands a node.
 
 ```rust
-pub struct ArcPlan { pub id, pub title, pub summary, pub threads: Vec<ThreadId>, pub span: (Position, Position) }
-
-pub struct Beat {
-    pub id: BeatId,
-    pub chapter: Position,
-    pub order: u16,
-    pub text: String,
+pub struct PlanNode {
+    pub id: NodeId,
+    pub parent: Option<NodeId>,          // None = series root
+    pub order: u32,                      // among siblings
+    pub label: String,                   // "arc", "act", "chapter", "scene", "beat", or anything
+    pub span: (Position, Option<Position>), // [from, until); until None = open-ended
+    pub summary: String,                 // author scope only; written with hindsight
+    pub synopsis: Option<String>,        // reader-safe, passes the reveal gate; the only text that leaves the app
+    pub synopsis_provenance: Provenance, // Author | Extracted{model}; Proposed until accepted
     pub threads: Vec<ThreadId>,
-    pub facts_to_establish: Vec<FactId>,     // become true / revealed in this chapter
-    pub facts_to_plant: Vec<FactId>,         // the plant-only lane
-    pub status: BeatStatus,                  // Planned | Drafted | Written | Cut
+    pub facts_to_establish: Vec<FactId>, // become true / revealed within this span
+    pub facts_to_plant: Vec<FactId>,     // the plant-only lane
+    pub status: NodeStatus,              // Planned | Drafted | Written | Cut
 }
 ```
 
-Plans are stored as rows and exported as YAML. Editing is direct; model-proposed edits are diffs the author accepts.
+Invariants, enforced on write and checked by the build-invariant tests:
+
+- A child's span lies within its parent's span.
+- Siblings are ordered by `order` and their spans do not overlap. Gaps are allowed; a gap is unplanned story.
+- Prose anchors to positions, never to nodes. The tree and the manuscript's chapter structure may disagree: an act may span thirty chapters, a beat half a scene. `nodes_at(position)` returns the chain of nodes whose spans contain it, root to leaf.
+- Leaves are the drafting unit. A drafter call targets one leaf node.
+
+Operations, all proposals the author accepts as diffs:
+
+- **Expand.** Planner role produces children that partition a node's span, each with a summary. This is the Snowflake-style step, available at any node.
+- **Collapse.** Planner role produces a summary from a node's children.
+- **Synopsise.** Checker role drafts a reader-safe synopsis from a summary, the facts revealed within the span, and the aliases known at the span's end.
+
+Story-method templates (three-act, Save the Cat, Hero's Journey, Snowflake) are pre-built trees with empty summaries. None is enforced.
 
 ### 3.7 Prose and chunks
 
@@ -264,7 +281,7 @@ Each scope compiles to a SQL `WHERE` fragment applied to every table before any 
 | markers | `position <= N` | same, `note` shown only if `note_visibility >= Translator` | same |
 | voice phases | `from <= N`; `mes_example` from chunks `<= N`; `name` = alias at N | same, `system_prompt` dropped | same, `system_prompt` kept |
 | chunks | `position <= N` | same | same |
-| beats | never | never | `chapter == N` |
+| plan nodes | `synopsis` only, `span.from <= N` | same | leaf `L` plus its ancestors' `summary` (Author text; the drafter is an author-side role) |
 | entity.notes, thread.notes | never | never | never |
 
 Author scope is the identity predicate.
@@ -276,15 +293,15 @@ Hybrid, as in A.T.L.A.N.T.A.:
 1. Apply scope predicate to produce the visible subset.
 2. Lexical leg: FTS5 over visible chunks and fact notes.
 3. Semantic leg: exact scan over visible chunk embeddings at 256-d, re-rank top-K at 768-d.
-4. Reciprocal-rank fusion, then structured boosts (entities named in the beat sheet, open threads).
+4. Reciprocal-rank fusion, then structured boosts (entities named in the target node and its ancestors, open threads).
 
 No approximate nearest-neighbour index. Exact scan over the visible subset is fast enough for the sizes involved (a 2,000-chapter series at ten chunks a chapter is 20,000 vectors, roughly 10 MB at 256-d f16) and keeps the candidate set auditable, which is what the leak tests need.
 
 ### 4.3 Prompt assembler
 
-Input: role, scope, beat sheet, entities of interest, budget in tokens.
+Input: role, scope, target plan node, entities of interest, budget in tokens.
 
-Output: an ordered list of `ContextItem { kind, id, text, tokens, reason }` that fits the budget, plus the rendered prompt. The list is what the UI shows before the call. Order: beat sheet, plant-only facts, relationship facts for entities in the beat, other facts by retrieval rank, open threads touching these entities, voice sheets for speaking characters, last K paragraphs.
+Output: an ordered list of `ContextItem { kind, id, text, tokens, reason }` that fits the budget, plus the rendered prompt. The list is what the UI shows before the call. Order: the target node, then its ancestors' summaries root-first (the **ancestors lane**: four or five short paragraphs that carry the whole story's shape, which is how a 16k-context local model learns where chapter 212 sits), plant-only facts, relationship facts for entities in the node, other facts by retrieval rank, open threads touching these entities, voice cards for speaking characters, last K paragraphs.
 
 Budget is per role and per provider. A 24B local model at 16k usable context gets a different assembly than Opus at 200k, and the assembler is where that difference lives rather than in the store.
 
@@ -303,8 +320,7 @@ series.byron/
   threads.jsonl       (bunnies and notes omitted in any non-Author export)
   markers.jsonl
   plans/
-    arcs.yaml
-    beats/ch-0001.yaml ...
+    tree.jsonl        one PlanNode per line; `summary` omitted in any non-Author export
   prose/
     book-01/ch-0001/scene-01.md   front matter: position, title, status
   style/
@@ -359,7 +375,9 @@ pub struct Finding {
 | Early reveal | Alias or entity mention in chunk at P where no alias has `known_from <= P` | No |
 | Contradiction, structured | Chunk asserts a relationship or attribute (extracted triple) that conflicts with a fact true at P | Extraction step yes; comparison no |
 | Contradiction, free | Critic model asked "does this passage contradict any of these facts", facts limited to those at P for mentioned entities | Yes |
-| Missed beat | Beat for chapter with status Planned and no chunk matching its entities and key terms | No, with model-assisted option |
+| Missed beat | Leaf node with status Planned whose span has no chunk matching its entities and key terms | No, with model-assisted option |
+| Level drift | A node's summary is not entailed by its children's summaries, or a leaf's summary by its prose; checked bottom-up on the nodes whose spans contain the edited range | Yes |
+| Unplanned span | Prose exists at positions no leaf node covers | No |
 | Dropped thread | Open thread with no marker or mention within `max_gap` chapters | No |
 | Overdue payoff | Thread `load_bearing` and open past arc end | No |
 | Glossary drift | Concept/Object entity referred to by a string not in its aliases (fuzzy) | No |
@@ -406,6 +424,7 @@ SQLite, one database per series, WAL mode. Tables mirror section 3 plus:
 - `checkpoints` (git commit id, timestamp, message)
 - `findings` (last checker run, for the panel)
 - `kits` (exported kit id, scope, checkpoint)
+- `plan_nodes` with an index on `(span_from, span_until)` so `nodes_at(position)` is one range query
 
 Indexes on every `(entity, revealed_at)`, `(entity, true_from)`, `(position)`. The scope predicate is always the first clause, so these indexes are what make Reader(N) queries cheap.
 
@@ -417,7 +436,7 @@ Git tracks the `series.byron/` export folder, written on checkpoint, not the SQL
 
 Modelled on the A.T.L.A.N.T.A. test design, written fresh in Rust:
 
-- **Build invariants.** Every fact has `revealed_at`; every alias has `known_from`; every chunk has a position; no bunny has a position.
+- **Build invariants.** Every fact has `revealed_at`; every alias has `known_from`; every chunk has a position; no bunny has a position; plan-node spans nest within their parent and siblings do not overlap.
 - **Property tests.** For random N and random queries under Reader(N), Translator(N), Drafter(N, plant): no returned item has a position, `revealed_at`, or `known_from` greater than N, except items tagged PlantOnly whose IDs are in `plant`. Runs on a synthetic 500-chapter series in CI.
 - **Adversarial goldens.** Hand-written cases: backstory revealed late, alias expiry, a fact true before it is revealed, a retcon that moves a reveal earlier and later.
 - **Reveal gate goldens.** Synopses rendered at several N with expected genericisations.

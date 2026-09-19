@@ -132,9 +132,15 @@ A **bunny** is a thread in the private notebook: an idea with no position yet. B
 
 A **marker** is a span of prose with a kind: foreshadow, payoff, motif, wordplay, meaningful name, load-bearing. Markers link to threads or facts and carry a note. For the translator, markers are the answer to "does this matter"; the note explaining why can be redacted if it spoils.
 
-### 5.6 Plan artifacts
+### 5.6 The plan tree
 
-Arc plans and per-chapter beat sheets are structured, editable, versioned documents. Editing a beat changes what later drafts are asked to do. Models propose edits; the author accepts them. Nothing is applied silently.
+The plan is one tree the author can zoom in and out of. A node is an arc, an act, a chapter, a scene, a beat, or whatever the author calls it. It covers a span of story positions, carries a summary, and links the threads and facts it is meant to establish or plant. Children partition their parent's span. Prose anchors to positions, not to nodes, so the tree and the chapter structure can disagree.
+
+Zooming out reads one level of summaries. Zooming in expands a node. Models can propose an expansion (children for a node) or a collapse (a summary from children); the author accepts or rejects the diff. Nothing is applied silently.
+
+The tree does three jobs beyond outlining. It gives a small local model the whole story's shape in a few hundred tokens, as the chain of summaries from the arc down to the beat being drafted. It gives the checker a **level drift** rule: a summary that its children or its prose no longer support is a finding. And it gives the translator a synopsis at any zoom level, gated to their position.
+
+Summaries are written with hindsight and stay in Author scope. Each node may also carry a reader-safe **synopsis** that passes the reveal gate; only the synopsis leaves the app.
 
 ### 5.7 Voice phases and character cards
 
@@ -172,6 +178,7 @@ A kit is the export for a translator: canon at Translator(N), the glossary deriv
 - Chapter and scene editor with a canon sidebar showing what is true and known at the cursor's position.
 - Inline entity linking and alias picking, with the reveal gate warning when a name is used before it is known.
 - Marker creation from a selection.
+- Plan tree view with zoom: expand and collapse nodes, drag spans, threads drawn as lines across nodes.
 - Thread ledger view: open, paid, dropped, overdue.
 - Private notebook.
 
@@ -181,7 +188,9 @@ Runs on demand or on checkpoint, author scope, and returns findings with severit
 
 - Contradiction: prose asserts something a fact denies at that position.
 - Early reveal: a name or fact appears before its known-from or revealed-at.
-- Missed beat: a planned beat for this chapter has no matching prose.
+- Missed beat: a planned leaf node has no matching prose in its span.
+- Level drift: a node's summary is no longer supported by its children or its prose.
+- Unplanned span: prose exists where no leaf node covers it.
 - Dropped thread: open past its allowed distance.
 - Voice drift: a character's dialogue departs from their voice sheet (heuristic first, model-assisted optional).
 - Glossary drift: an invented term spelled or used inconsistently.
@@ -231,7 +240,7 @@ Byron's own canon format is documented and stable from v0.1. See TDD section 5.
 - No cloud service, no accounts, no telemetry.
 - No real-time collaboration in v1.
 - No attempt to fine-tune models inside the app. Recipes for tuning on an author's corpus may come later, as with Housecat's MT endgame.
-- No enforcement of any story method. Beat-sheet templates are optional imports.
+- No enforcement of any story method. Three-act, Save the Cat, Hero's Journey, and Snowflake are optional pre-built plan trees with empty summaries.
 
 ---
 
@@ -291,7 +300,7 @@ Byron's own canon format is documented and stable from v0.1. See TDD section 5.
 |---|---|---|
 | **M0 Schema** | Canon format, SQLite store, scope predicates, CLI import of a markdown manuscript, leak tests | Property tests green on a 500-chapter synthetic series |
 | **M1 Editor** | Tauri shell, chapter editor, canon sidebar, aliases, threads, notebook, git | Author can write and annotate a series end to end |
-| **M2 Checker** | Contradiction, early reveal, missed beat, dropped thread, glossary drift | Seeded-error benchmark passes precision target |
+| **M2 Checker** | Contradiction, early reveal, missed beat, level drift, dropped thread, glossary drift | Seeded-error benchmark passes precision target |
 | **M3 Kit** | Translator(N) export, Housecat import, kit diff | Kit round trip with no manual fixes |
 | **M4 Models** | Provider roles, prompt assembler, extraction, plan/draft/check/revise loop | A chapter drafted on a local model passes the checker |
 | **M5 Interchange** | Fountain, DOCX, yWriter, Plottr, Scrivener | Import a real Scrivener project losslessly |
