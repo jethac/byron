@@ -1,0 +1,420 @@
+# Byron - Technical Design Document
+
+**Version:** 0.1
+**Last updated:** 2026-09-19
+**Status:** Draft. Section 5 (canon format) is the load-bearing part; everything else can move.
+
+---
+
+## 1. Architecture overview
+
+```
+TAURI SHELL (native window)
+├── FRONTEND (React 19 + TypeScript + Tailwind 4 + Zustand + React Query)
+│   ├── views/      editor, canon, threads, notebook, checker, kit, providers
+│   ├── stores/     project, editor, canon, scope, checker, providers, ui
+│   └── lib/api.ts  IPC bindings
+│
+└── RUST BACKEND (Tokio)
+    ├── commands/   Tauri IPC handlers, thin
+    ├── byron-core  model, store, scope compiler, retrieval, checker
+    ├── byron-providers  provider trait, role router, prompt assembler
+    ├── byron-formats    canon format, kits, manuscript import/export
+    ├── byron-git        libgit2 checkpoints (shared lineage with Housecat)
+    └── byron-embed      EmbeddingGemma via ONNX, query-side encoding
+```
+
+Everything below the IPC layer is a library crate with no Tauri dependency. A `byron` CLI binary exercises the same crates for import, export, check, and leak tests, and is the M0 deliverable.
+
+### 1.1 Data flow: author writes a paragraph
+
+```
+Editor keystroke
+→ editorStore (optimistic)
+→ debounced IPC update_scene_text(scene_id, text)
+→ byron-core: scene_repo.update, chunker re-chunks the scene, FTS5 rows updated
+→ embed queue (background): re-embed changed chunks
+→ canon sidebar query: facts_at(position, scope=Author) for entities mentioned
+→ response: sidebar state + reveal-gate warnings
+```
+
+### 1.2 Data flow: drafter call
+
+```
+Author clicks Draft on chapter N with beat sheet B
+→ scope = Reader(N-1) ∪ PlantOnly(N)
+→ retrieval: entities in B → facts_at, aliases_at, open threads, last K paragraphs
+→ prompt assembler: budget by drafter role's context window, ranked, itemised
+→ UI shows the itemised context; author removes items
+→ provider call (role: drafter)
+→ draft lands in a scratch scene, never in the manuscript, until accepted
+→ optional: checker runs on the draft at Author scope
+```
+
+---
+
+## 2. Relationship to Housecat
+
+Byron and Housecat are separate applications with a shared workspace of crates. The split:
+
+| Crate | Owner | Notes |
+|---|---|---|
+| `providers` | shared | Housecat's `MtProvider` generalised to `Provider` with a role-agnostic `complete` and `embed`. DeepL stays as an MT-only impl. |
+| `vcs` | shared | libgit2 wrapper: checkpoint, branch, diff, log. |
+| `sqlite-plumbing` | shared | connection pool, migrations, FTS5 helpers. |
+| `byron-core`, `byron-formats`, `byron-embed` | Byron | |
+| `housecat-core` (TM, fuzzy, segment QA) | Housecat | Reads Byron kits via `byron-formats`. |
+
+**Decision (2026-09-19):** Byron vendors copies of Housecat's provider and git crates from the start. No shared workspace, no extraction task. The two copies are reconciled by hand before M3, when the kit import lands in Housecat. If they have diverged usefully by then, that is information about what a shared crate should look like; if not, extraction is cheap.
+
+**Decision (2026-09-19):** Byron contains no A.T.L.A.N.T.A. code. The scope compiler, reveal gate, hybrid retrieval, and leak tests are re-implemented in Rust from the design documents. A.T.L.A.N.T.A. is design provenance only, and its Python is not a sidecar, a reference build, or a vendored dependency at any milestone.
+
+### 2.1 Read/write boundary
+
+Byron has full read and write on `.byron` data and is the only tool that does. Housecat opens a `.byron` folder (a kit, or any export) **read-only**: it reads `byron-formats` types, builds its glossary, register rules, and reference panels from them, and stores chunk IDs on segments for kit diffs. It never mutates the folder. The scope that made the folder safe to hand over was applied in Byron at export; Housecat has no scope logic and no notebook code path, because the data it sees never contained either. A translator's queries and corrections are captured in Housecat as notes keyed by fact or chunk ID and delivered back to the author as a file for Byron to import into its review queue.
+
+---
+
+## 3. Core model
+
+### 3.1 Story position
+
+```rust
+/// Ordinal over reading order. Comparable; the unit of scope.
+pub struct Position {
+    pub book: u16,
+    pub chapter: u32,
+    pub scene: u16,
+    pub para: Option<u32>,   // set on chunks and markers, None on canon items
+}
+```
+
+Positions are compared lexicographically. A series is a total order of positions. Reordering chapters rewrites positions in one transaction and is checkpointed.
+
+In-world time is a separate optional field on facts and events (`when: Option<StoryTime>`), a free-form ordered label the author defines. It is never used by any scope predicate.
+
+### 3.2 Entities and aliases
+
+```rust
+pub enum EntityKind { Character, Place, Object, Faction, Concept, Rule }
+
+pub struct Entity {
+    pub id: EntityId,
+    pub kind: EntityKind,
+    pub canonical: String,        // author-facing name, may itself be a spoiler
+    pub notes: String,            // author scope only
+}
+
+pub struct Alias {
+    pub entity: EntityId,
+    pub name: String,
+    pub known_from: Position,     // reader learns this name here
+    pub known_until: Option<Position>,
+    pub register: Option<String>, // "formal", "pet name", "title", free-form
+}
+```
+
+The reveal gate rule: in any Reader(N) rendering, an entity is referred to by the alias with the greatest `known_from <= N` that is not expired. If none exists, the entity is genericised by kind ("a stranger", "a city") or the sentence is dropped. This is the A.T.L.A.N.T.A. gate with author-set anchors, so the genericisation lexicon is a per-project table rather than a hard-coded one.
+
+### 3.3 Facts
+
+```rust
+pub struct Fact {
+    pub id: FactId,
+    pub subject: EntityId,
+    pub predicate: String,                 // controlled vocabulary + free-form
+    pub object: FactObject,                // Entity(EntityId) | Literal(String)
+    pub true_from: Position,               // in-world
+    pub true_until: Option<Position>,
+    pub revealed_at: Position,             // reader clock
+    pub known_by: Vec<EntityId>,           // in-world knowledge, optional
+    pub provenance: Provenance,            // Author | Extracted{model, chunk} | Imported{source}
+    pub confidence: Confidence,            // Asserted | Proposed | Disputed
+    pub note: String,
+}
+```
+
+Relationship state is a fact with a relationship predicate and windows. "Mara and Idris are lovers from ch31" is `Fact{subject: mara, predicate: "lovers_with", object: Entity(idris), true_from: 31.0.0, revealed_at: 34.2.0}`. Register rules for translators read these directly.
+
+`revealed_at >= true_from` is not required. A fact can be revealed as backstory (revealed at 40, true from 1).
+
+### 3.4 Threads, bunnies, markers
+
+```rust
+pub enum ThreadStatus { Bunny, Open, Paid, Dropped }
+
+pub struct Thread {
+    pub id: ThreadId,
+    pub title: String,
+    pub status: ThreadStatus,
+    pub opened_at: Option<Position>,   // None while Bunny
+    pub paid_at: Option<Position>,
+    pub max_gap: Option<u32>,          // chapters before "overdue"
+    pub load_bearing: bool,
+    pub entities: Vec<EntityId>,
+    pub notes: String,                 // notebook; never exported
+}
+
+pub enum MarkerKind { Foreshadow, Payoff, Motif, Wordplay, MeaningfulName, LoadBearing, Note }
+
+pub struct Marker {
+    pub id: MarkerId,
+    pub span: Span,                    // chunk id + byte range
+    pub kind: MarkerKind,
+    pub thread: Option<ThreadId>,
+    pub fact: Option<FactId>,
+    pub note: String,
+    pub note_visibility: NoteVisibility, // Author | Translator | Reader
+}
+```
+
+Bunnies have no position, so no scope predicate can ever admit them. This is enforced by the type, not by a filter.
+
+### 3.5 Plans
+
+```rust
+pub struct ArcPlan { pub id, pub title, pub summary, pub threads: Vec<ThreadId>, pub span: (Position, Position) }
+
+pub struct Beat {
+    pub id: BeatId,
+    pub chapter: Position,
+    pub order: u16,
+    pub text: String,
+    pub threads: Vec<ThreadId>,
+    pub facts_to_establish: Vec<FactId>,     // become true / revealed in this chapter
+    pub facts_to_plant: Vec<FactId>,         // the plant-only lane
+    pub status: BeatStatus,                  // Planned | Drafted | Written | Cut
+}
+```
+
+Plans are stored as rows and exported as YAML. Editing is direct; model-proposed edits are diffs the author accepts.
+
+### 3.6 Prose and chunks
+
+```rust
+pub struct Scene { pub id, pub position: Position, pub title, pub text: String, pub status: SceneStatus }
+
+pub struct Chunk {
+    pub id: ChunkId,
+    pub scene: SceneId,
+    pub position: Position,            // with para set
+    pub text: String,
+    pub entities: Vec<EntityId>,       // linked mentions
+    pub embedding: Option<[f16; 768]>, // Matryoshka; truncated to 256 for coarse scan
+}
+```
+
+Chunking is paragraph-based with a soft cap, following the A.T.L.A.N.T.A. chunking design. Chunks are the retrieval and marker unit. Scenes are the editing unit.
+
+---
+
+## 4. Scope compiler and retrieval
+
+### 4.1 Predicates
+
+```rust
+pub enum Scope {
+    Author,
+    Reader { upto: Position },
+    Translator { upto: Position, redact: Redaction },
+    Drafter { upto: Position, plant: Vec<FactId> },
+}
+```
+
+Each scope compiles to a SQL `WHERE` fragment applied to every table before any search runs:
+
+| Table | Reader(N) | Translator(N) | Drafter(N, plant) |
+|---|---|---|---|
+| facts | `revealed_at <= N` | same | same, `OR id IN plant` (tagged PlantOnly in output) |
+| aliases | `known_from <= N AND (known_until IS NULL OR known_until > N)` | same | same |
+| threads | `status != Bunny AND opened_at <= N` | same, minus `notes` | same |
+| markers | `position <= N` | same, `note` shown only if `note_visibility >= Translator` | same |
+| chunks | `position <= N` | same | same |
+| beats | never | never | `chapter == N` |
+| entity.notes, thread.notes | never | never | never |
+
+Author scope is the identity predicate.
+
+### 4.2 Retrieval
+
+Hybrid, as in A.T.L.A.N.T.A.:
+
+1. Apply scope predicate to produce the visible subset.
+2. Lexical leg: FTS5 over visible chunks and fact notes.
+3. Semantic leg: exact scan over visible chunk embeddings at 256-d, re-rank top-K at 768-d.
+4. Reciprocal-rank fusion, then structured boosts (entities named in the beat sheet, open threads).
+
+No approximate nearest-neighbour index. Exact scan over the visible subset is fast enough for the sizes involved (a 2,000-chapter series at ten chunks a chapter is 20,000 vectors, roughly 10 MB at 256-d f16) and keeps the candidate set auditable, which is what the leak tests need.
+
+### 4.3 Prompt assembler
+
+Input: role, scope, beat sheet, entities of interest, budget in tokens.
+
+Output: an ordered list of `ContextItem { kind, id, text, tokens, reason }` that fits the budget, plus the rendered prompt. The list is what the UI shows before the call. Order: beat sheet, plant-only facts, relationship facts for entities in the beat, other facts by retrieval rank, open threads touching these entities, voice sheets for speaking characters, last K paragraphs.
+
+Budget is per role and per provider. A 24B local model at 16k usable context gets a different assembly than Opus at 200k, and the assembler is where that difference lives rather than in the store.
+
+---
+
+## 5. Canon format (interchange)
+
+The on-disk interchange format is a folder. It is the export target for kits and the backup format for projects. Version field is mandatory; migrations are tested.
+
+```
+series.byron/
+  byron.json          { "format": "byron-canon", "version": "0.1", "series": {...} }
+  entities.jsonl      one Entity per line
+  aliases.jsonl
+  facts.jsonl
+  threads.jsonl       (bunnies and notes omitted in any non-Author export)
+  markers.jsonl
+  plans/
+    arcs.yaml
+    beats/ch-0001.yaml ...
+  prose/
+    book-01/ch-0001/scene-01.md   front matter: position, title, status
+  style/
+    voice/<entity-id>.md
+    register.yaml     rules keyed on relationship predicates
+    glossary.tbx      derived from aliases + Concept/Object entities
+  kit.json            present only in kits: scope, redaction, source checkpoint, previous kit id
+```
+
+Design rules:
+
+- JSONL for anything a diff tool should handle line by line. YAML only where humans edit.
+- Positions serialised as `"b.c.s[.p]"` strings.
+- IDs are ULIDs, stable across exports, so kit diffs are by ID rather than by name.
+- Markdown prose with front matter so the manuscript is readable with no tooling.
+- The glossary is TBX so Housecat and every other CAT tool can read it without a Byron import.
+
+A kit is this folder produced under Translator(N) with `kit.json` filled in. Kit diff is a structural diff of the JSONL files by ID, followed by a mapping from changed fact and alias IDs to chunks that mention the subject entity, and from chunks to the translator's delivered segments via chunk ID (Housecat stores the chunk ID on imported segments).
+
+---
+
+## 6. Continuity checker
+
+Runs at Author scope over a chapter or range. Each rule is a function from `(store, range) -> Vec<Finding>`.
+
+```rust
+pub struct Finding {
+    pub rule: RuleId,
+    pub severity: Severity,        // Error | Warning | Info
+    pub span: Span,
+    pub message: String,
+    pub evidence: Vec<EvidenceRef>, // fact ids, chunk ids, beat ids
+    pub fix: Option<ProposedFix>,   // text edit or canon edit; never auto-applied
+}
+```
+
+### 6.1 Rules, v1
+
+| Rule | Method | Needs a model |
+|---|---|---|
+| Early reveal | Alias or entity mention in chunk at P where no alias has `known_from <= P` | No |
+| Contradiction, structured | Chunk asserts a relationship or attribute (extracted triple) that conflicts with a fact true at P | Extraction step yes; comparison no |
+| Contradiction, free | Critic model asked "does this passage contradict any of these facts", facts limited to those at P for mentioned entities | Yes |
+| Missed beat | Beat for chapter with status Planned and no chunk matching its entities and key terms | No, with model-assisted option |
+| Dropped thread | Open thread with no marker or mention within `max_gap` chapters | No |
+| Overdue payoff | Thread `load_bearing` and open past arc end | No |
+| Glossary drift | Concept/Object entity referred to by a string not in its aliases (fuzzy) | No |
+| Voice drift | Dialogue attributed to an entity scored against its voice sheet | Yes, optional |
+
+Model-backed rules use the `checker` role. Every model-backed finding carries the exact context sent, so a wrong finding is debuggable.
+
+### 6.2 Extraction
+
+After a scene is written, the `checker` role proposes triples `(subject, predicate, object, true_from=P, revealed_at=P)` and new aliases. Proposals land with `confidence: Proposed` and `provenance: Extracted` and are shown in a review queue. Nothing Proposed is used by the reveal gate or the kit until Asserted.
+
+---
+
+## 7. Providers and roles
+
+```rust
+pub trait Provider: Send + Sync {
+    fn id(&self) -> &str;
+    async fn complete(&self, req: CompletionRequest) -> Result<CompletionResponse>;
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;   // may be Unsupported
+    fn context_window(&self, model: &str) -> Option<u32>;
+}
+
+pub enum Role { Planner, Drafter, Critic, Checker, Extractor, Embedder }
+
+pub struct RoleBinding { pub role: Role, pub provider: String, pub model: String, pub budget_tokens: u32, pub params: Params }
+```
+
+Implementations: Anthropic Messages API, OpenAI-compatible (covers OpenAI, OpenRouter, vLLM, LM Studio), Ollama, llama.cpp server. Embedder defaults to the in-process EmbeddingGemma ONNX runner from `byron-embed`, so semantic search works with no key and no daemon.
+
+Local providers are not a fallback; they are the expected drafter for several genres. The assembler's budgeting and the checker's per-model measurement exist mainly for them.
+
+Keys live in the OS keychain via Tauri's stronghold or keyring plugin, never in the project folder.
+
+---
+
+## 8. Storage
+
+SQLite, one database per series, WAL mode. Tables mirror section 3 plus:
+
+- `chunk_fts` (FTS5, external content on `chunks`)
+- `fact_fts` (FTS5 over predicate, object literal, note)
+- `chunk_vec` (BLOB f16, 768-d; coarse scan reads the first 256)
+- `checkpoints` (git commit id, timestamp, message)
+- `findings` (last checker run, for the panel)
+- `kits` (exported kit id, scope, checkpoint)
+
+Indexes on every `(entity, revealed_at)`, `(entity, true_from)`, `(position)`. The scope predicate is always the first clause, so these indexes are what make Reader(N) queries cheap.
+
+Git tracks the `series.byron/` export folder, written on checkpoint, not the SQLite file. That makes history readable and diffs meaningful, and it means the interchange format is exercised on every checkpoint.
+
+---
+
+## 9. Tests
+
+Modelled on the A.T.L.A.N.T.A. test design, written fresh in Rust:
+
+- **Build invariants.** Every fact has `revealed_at`; every alias has `known_from`; every chunk has a position; no bunny has a position.
+- **Property tests.** For random N and random queries under Reader(N), Translator(N), Drafter(N, plant): no returned item has a position, `revealed_at`, or `known_from` greater than N, except items tagged PlantOnly whose IDs are in `plant`. Runs on a synthetic 500-chapter series in CI.
+- **Adversarial goldens.** Hand-written cases: backstory revealed late, alias expiry, a fact true before it is revealed, a retcon that moves a reveal earlier and later.
+- **Reveal gate goldens.** Synopses rendered at several N with expected genericisations.
+- **Checker benchmark.** A seeded manuscript with known contradictions, early reveals, and dropped threads; precision and recall per rule per model.
+- **Kit round trip.** Export, import into Housecat, re-export, structural equality.
+- **Parametric leak eval** (translator side, later). For a published source work, prompts at Reader(N) that invite the model to spoil; measure spoil rate per model. This is the one leak class the store cannot prevent, so it is measured rather than asserted.
+
+---
+
+## 10. Security and privacy
+
+- All data local. No network calls except to the providers the author configures, and only with the itemised context they saw.
+- Kits are explicit exports. The app never writes outside the project folder or the export path the author chose.
+- Notebook fields (`entity.notes`, `thread.notes`, bunnies) have no code path into any non-Author scope. Enforced at the type and predicate level and by the property tests.
+- Provider keys in the OS keychain.
+
+---
+
+## 11. Open questions
+
+1. ~~Shared crates timing.~~ Decided: vendor, reconcile at M3. See section 2.
+2. ~~Python core reuse.~~ Decided: none. Clean Rust implementation from the design. See section 2.
+3. **Position stability under reordering.** ULIDs on scenes with positions as a separate ordering table, or positions on the scene row. Leaning ordering table.
+4. **Extraction quality on local models.** Whether a local model can produce usable triples, or whether extraction should default to a frontier model even when drafting is local.
+5. **Kit redaction defaults.** Whether marker notes default to Translator-visible or Author-only. Leaning Author-only with a one-click promote.
+6. **Multi-writer.** Per-writer notebooks in one series database, or one database per writer with a shared canon export. Deferred past M3.
+
+---
+
+## Appendix A: Milestone M0 deliverable
+
+A `byron` CLI:
+
+```
+byron init <series.byron>
+byron import md <manuscript-dir>          # chapters from markdown, positions assigned
+byron canon add fact ...                  # or edit the JSONL directly and `byron sync`
+byron facts-at --entity mara --at 31.2    # Author scope
+byron kit export --upto 40 --out kit-040.byron
+byron kit diff kit-040.byron kit-060.byron
+byron check --range 30..40
+byron leaktest                            # property suite
+```
+
+No UI, no model calls. If this is useful on its own, the design is right.
