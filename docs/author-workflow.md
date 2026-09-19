@@ -22,7 +22,7 @@ The second rule: **everything the author does is already positioned.** Because t
 |---|---|---|
 | **Cadence writer** | Writes today's chapter, publishes, repeats. Plans one arc ahead at most. | Desk, review queue, checker, publish. Tree stays shallow. |
 | **Planner** | Outlines top-down before drafting. | Map first, then Desk. Planner role for expansion. |
-| **Local-model writer** | Drafts on an abliterated model for genre reasons. | Providers, the assembler's itemised context, critic on a stronger model. |
+| **Local-model writer** | Drafts on an abliterated model for genre reasons. | Providers, the assembler's itemised context, critic on a stronger model. Which provider sees which text is decided by the role bindings and visible on every call; there is no separate policy layer. |
 | **Migrator** | 400 chapters already exist somewhere else. | Import, backfill, review queue for weeks. |
 | **Studio lead** | Several writers on one world. | Canon and Map shared; notebooks per writer; kits. |
 
@@ -42,7 +42,7 @@ Byron has seven surfaces. Each is a view over the same store at some position an
 | **Ledger** | Threads: open, overdue, paid, dropped; bunnies in a separate pane | Author |
 | **Queue** | Extraction proposals, checker findings, translator notes, planner diffs, waiting for a decision | Author |
 | **Kits** | Exports, their scopes, diffs between them | Translator(N) preview |
-| **Providers** | Role bindings, budgets, content policy | n/a |
+| **Providers** | Role bindings and budgets | n/a |
 
 The position scrubber on Canon deserves a sentence. It is a slider across the series. Drag it and the entity list, every fact, every alias, and every voice phase changes to what is true and known at that position. It is the same mechanism the kit export uses, made visible. Authors use it to answer "what did the reader know at chapter 40" without reading chapter 40, and it is the fastest way to catch a reveal placed in the wrong chapter.
 
@@ -157,19 +157,7 @@ Retcons are the reason canon has provenance down to the chunk. Without it, step 
 
 ---
 
-## 7. Content policy and providers
-
-The local-model writer's real constraint is not capability, it is which text may go where. A scene may be explicit. The author may be fine sending it to a local model and not to a hosted API, or fine with one hosted API and not another.
-
-- Scenes carry a **rating** tag (author-defined ladder, default: general, mature, explicit).
-- Each role binding declares the ratings it may receive.
-- The assembler refuses to build a context that would send a scene, a chunk, or a voice card containing example lines above a provider's ceiling, and says which item tripped it.
-
-So an author can bind the drafter and critic to a local model with no ceiling, the extractor to a hosted model at "mature," and the embedder to the local ONNX runner. The checker's contradiction rule then runs where the prose is allowed to go. This is a routing rule, not a moral one, and it is visible in the itemised context like everything else.
-
----
-
-## 8. What the author should never have to do
+## 7. What the author should never have to do
 
 - Write a fact by hand to make the sidebar useful. Extraction proposes; the author decides.
 - Decide a position. Everything inherits it from where they are writing.
@@ -182,7 +170,7 @@ So an author can bind the drafter and critic to a local model with no ceiling, t
 
 ---
 
-## 9. Where this design might be wrong
+## 8. Where this design might be wrong
 
 - **The queue could become a chore.** If extraction proposes too much, the author stops reviewing and canon coverage stalls. Mitigation: proposals are ranked by entity frequency and capped per chapter, and the dashboard shows coverage rather than backlog, so the author sees the benefit rather than the debt. This needs testing on a real serial before M2 is called done.
 - **Aliases are load-bearing and subtle.** "Known from" for a name in third-person narration is a judgment call authors will disagree with the extractor about. The reveal gate should have a per-entity "narration may use canonical name" switch for authors who name characters before the cast does.
@@ -192,7 +180,7 @@ So an author can bind the drafter and critic to a local model with no ceiling, t
 
 ---
 
-## 10. Beyond the author
+## 9. Beyond the author
 
 Two consumers of the same store fall out of this design without new machinery and are worth naming:
 

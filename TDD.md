@@ -242,10 +242,7 @@ Story-method templates (three-act, Save the Cat, Hero's Journey, Snowflake) are 
 ### 3.7 Prose and chunks
 
 ```rust
-pub struct Scene { pub id, pub position: Position, pub title, pub text: String, pub status: SceneStatus, pub rating: Rating }
-
-/// Author-defined ladder; default General < Mature < Explicit. Compared by rank.
-pub struct Rating(pub u8);
+pub struct Scene { pub id, pub position: Position, pub title, pub text: String, pub status: SceneStatus }
 
 pub struct Chunk {
     pub id: ChunkId,
@@ -412,7 +409,6 @@ pub struct RoleBinding {
     pub model: String,
     pub budget_tokens: u32,
     pub params: Params,
-    pub rating_ceiling: Rating,   // content policy: highest scene rating this binding may receive
 }
 ```
 
@@ -420,13 +416,11 @@ Implementations: Anthropic Messages API, OpenAI-compatible (covers OpenAI, OpenR
 
 Local providers are not a fallback; they are the expected drafter for several genres. The assembler's budgeting and the checker's per-model measurement exist mainly for them.
 
+There is no content-policy layer. The author chooses a provider per role and sees every item in the itemised context, with the provider named, before any call. That is the control; a rating ladder on scenes would be hand-maintained metadata for a problem the provider choice already solves.
+
 Keys live in the OS keychain via Tauri's stronghold or keyring plugin, never in the project folder.
 
-### 7.1 Content policy
-
-Every chunk inherits its scene's rating; a voice card's `mes_example` inherits the highest rating of the chunks it was drawn from. The prompt assembler checks every `ContextItem` against the binding's `rating_ceiling` before building the prompt and refuses the whole call, naming the item, if any exceeds it. There is no partial send. This lets an author bind the drafter and critic to a local model with no ceiling, the extractor to a hosted model at Mature, and the embedder to the in-process runner, and be certain which text went where. The rule is enforced in `byron-providers`, not in the UI, so the CLI and any future headless mode get it too.
-
-### 7.2 Ask
+### 7.1 Ask
 
 `ask(question, position, scope) -> Answer { text, evidence: Vec<FactId>, established: bool }`. Retrieval over facts and aliases at the scope, then a short completion on the `checker` role constrained to the retrieved facts. If retrieval returns nothing relevant, `established` is false and no completion runs, so the model cannot answer from its own knowledge. Used by the Desk sidebar at Author scope and by any future beta-reader build at Reader(N).
 

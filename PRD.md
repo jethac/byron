@@ -214,7 +214,6 @@ Findings render like Housecat's QA panel. Rules are individually toggleable.
 - Prompt assembler: builds a budgeted context from Reader(N) plus the plant-only lane, shows it before sending, lets the author remove items.
 - Loop: plan, draft, check, revise. Each step is a separate call that the author can run alone.
 - Extraction: after the author writes a chapter, a model proposes new facts, aliases, and markers. The author confirms each one in a review queue ranked by entity frequency. Backfill mode runs extraction over an imported manuscript on a budget.
-- Content policy: scenes carry a rating; each role binding declares the highest rating it may receive; the assembler refuses any call that would exceed it and names the item. See docs/author-workflow.md section 7.
 
 ### 6.6 Translator-side QA (P2)
 
@@ -290,7 +289,6 @@ Byron's own canon format is documented and stable from v0.1. See TDD section 5.
 | Risk | Mitigation |
 |---|---|
 | Authors will not maintain canon by hand | Extraction proposes; the author only confirms. Checker value grows with every accepted fact. See docs/author-workflow.md for the ramp from zero canon. |
-| Explicit prose reaches a provider the author did not intend | Scene ratings and per-binding ceilings, enforced in the provider crate; whole-call refusal, never partial. |
 | Local models ignore retrieved canon | The checker measures this per model. Prompt assembler budgets and orders by relevance. Critic can run on a stronger model. |
 | Kit spoils the translator | Translator scope is a hard filter with redaction controls and leak tests. |
 | Scope creep into a full CAT tool | Translator-side editing stays in Housecat. Byron exports; Housecat translates. |
