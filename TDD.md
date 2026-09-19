@@ -170,7 +170,40 @@ pub struct Marker {
 
 Bunnies have no position, so no scope predicate can ever admit them. This is enforced by the type, not by a filter.
 
-### 3.5 Plans
+### 3.5 Voice phases
+
+A character's voice changes over a story. Byron models this as **phases** on an entity, bounded by story positions, each carrying a SillyTavern character card.
+
+```rust
+pub struct VoicePhase {
+    pub id: PhaseId,
+    pub entity: EntityId,
+    pub label: String,               // "before the exile", "as Duke"
+    pub from: Position,
+    pub until: Option<Position>,     // None = current
+    pub card: CharacterCardData,     // SillyTavern V2/V3 `data` payload, unknown keys preserved
+    pub examples_from_prose: bool,   // fill mes_example from linked dialogue chunks in [from, until)
+}
+```
+
+This is Housecat's phase model with a story clock. Housecat marks boundaries by hand or by agent proposal because it has no story; Byron sets them from positions, and a kit delivers them to Housecat as human-decided boundaries.
+
+Card field mapping on export:
+
+| Card field | Byron source |
+|---|---|
+| `name` | Alias known at the phase's `from` (never the canonical name, which may spoil) |
+| `description`, `personality` | Author-written voice sheet for the phase |
+| `scenario` | Phase label plus a Reader(N)-gated one-line situation |
+| `mes_example` | Real dialogue lines from chunks in the phase window, gated to the export scope |
+| `creator_notes` | Notes for translators, the field Housecat already reads for that purpose |
+| `system_prompt` | Optional drafter voice instructions; stripped from Translator exports |
+| `character_book` | Optional lorebook: the entity's facts revealed by the export position, for chat use |
+| `extensions.byron` | `{ entity, phase, from, until, exported_at_scope }` |
+
+Cards are JSON only for now, matching Housecat. PNG-embedded cards are a later import.
+
+### 3.6 Plans
 
 ```rust
 pub struct ArcPlan { pub id, pub title, pub summary, pub threads: Vec<ThreadId>, pub span: (Position, Position) }
@@ -189,7 +222,7 @@ pub struct Beat {
 
 Plans are stored as rows and exported as YAML. Editing is direct; model-proposed edits are diffs the author accepts.
 
-### 3.6 Prose and chunks
+### 3.7 Prose and chunks
 
 ```rust
 pub struct Scene { pub id, pub position: Position, pub title, pub text: String, pub status: SceneStatus }
@@ -229,6 +262,7 @@ Each scope compiles to a SQL `WHERE` fragment applied to every table before any 
 | aliases | `known_from <= N AND (known_until IS NULL OR known_until > N)` | same | same |
 | threads | `status != Bunny AND opened_at <= N` | same, minus `notes` | same |
 | markers | `position <= N` | same, `note` shown only if `note_visibility >= Translator` | same |
+| voice phases | `from <= N`; `mes_example` from chunks `<= N`; `name` = alias at N | same, `system_prompt` dropped | same, `system_prompt` kept |
 | chunks | `position <= N` | same | same |
 | beats | never | never | `chapter == N` |
 | entity.notes, thread.notes | never | never | never |
@@ -274,9 +308,11 @@ series.byron/
   prose/
     book-01/ch-0001/scene-01.md   front matter: position, title, status
   style/
-    voice/<entity-id>.md
+    voice/<entity-id>/phases.yaml        phase list: id, label, from, until
+    voice/<entity-id>/<phase-id>.json    SillyTavern V2 card (chara_card_v2 envelope)
     register.yaml     rules keyed on relationship predicates
     glossary.tbx      derived from aliases + Concept/Object entities
+    lorebook.json     optional, SillyTavern world-info export at the kit's scope
   kit.json            present only in kits: scope, redaction, source checkpoint, previous kit id
 ```
 
@@ -287,6 +323,15 @@ Design rules:
 - IDs are ULIDs, stable across exports, so kit diffs are by ID rather than by name.
 - Markdown prose with front matter so the manuscript is readable with no tooling.
 - The glossary is TBX so Housecat and every other CAT tool can read it without a Byron import.
+- Voice sheets are SillyTavern V2 cards so Housecat, SillyTavern, and the card ecosystem read them unchanged. See 3.5 for the field mapping and 5.1 for gating.
+
+### 5.1 SillyTavern cards and lorebooks
+
+**Import.** A card becomes an entity of kind Character with one phase whose `from` is the series start, the card stored verbatim. A card's `character_book`, or a standalone world-info file, becomes a batch of facts with `confidence: Proposed`, `true_from` and `revealed_at` set to the series start, and `provenance: Imported`. Keyword triggers are kept in the fact note. Nothing imported is used by the reveal gate or the kit until the author asserts it and sets windows.
+
+**Export.** Cards are produced per phase and gated to the export scope: only phases with `from <= N` are written, `mes_example` draws only from chunks at or before N, `name` is the alias known at N, and `system_prompt` is dropped outside Author scope. A lorebook export at Reader(N) writes one entry per revealed fact, keyed on the aliases known at N, so a reader can chat with the world in SillyTavern without being spoiled.
+
+**Round trip.** Unknown card keys and `extensions` are preserved, as in Housecat. `extensions.byron` is the only key Byron writes.
 
 A kit is this folder produced under Translator(N) with `kit.json` filled in. Kit diff is a structural diff of the JSONL files by ID, followed by a mapping from changed fact and alias IDs to chunks that mention the subject entity, and from chunks to the translator's delivered segments via chunk ID (Housecat stores the chunk ID on imported segments).
 

@@ -136,7 +136,11 @@ A **marker** is a span of prose with a kind: foreshadow, payoff, motif, wordplay
 
 Arc plans and per-chapter beat sheets are structured, editable, versioned documents. Editing a beat changes what later drafts are asked to do. Models propose edits; the author accepts them. Nothing is applied silently.
 
-### 5.7 Three scopes
+### 5.7 Voice phases and character cards
+
+A character's voice is a set of **phases** bounded by story positions, each carrying a SillyTavern character card. Cards are the interchange format for voice: Housecat already reads them, the local-model writing community already authors them, and Byron can fill a card's example dialogue with the character's real lines from the manuscript. Cards and lorebooks import as proposed canon; they export gated to the reader's position, so a card in a translator kit cannot spoil.
+
+### 5.8 Three scopes
 
 | Scope | Sees | Used by |
 |---|---|---|
@@ -146,7 +150,7 @@ Arc plans and per-chapter beat sheets are structured, editable, versioned docume
 
 The drafter gets one extra lane over Reader(N): threads whose payoff lies after N, marked **plant only, do not state**. That is deliberate foreshadowing, and it is the only way future canon reaches a reader-scoped prompt.
 
-### 5.8 The kit
+### 5.9 The kit
 
 A kit is the export for a translator: canon at Translator(N), the glossary derived from aliases and terms, voice and register sheets, markers, and the prose. A kit is a first-class import in Housecat and a plain folder of open files for anyone else. Kits are versioned; a later kit diffs against an earlier one so the translator sees exactly which facts changed and which delivered segments they touch.
 
@@ -186,7 +190,7 @@ Findings render like Housecat's QA panel. Rules are individually toggleable.
 
 ### 6.4 Kit export and import (P1)
 
-- Export Translator(N) as a folder: canon JSON, glossary TBX, style sheet, markers, prose in markdown and DOCX.
+- Export Translator(N) as a folder: canon JSON, glossary TBX, per-phase SillyTavern voice cards, register rules, markers, prose in markdown and DOCX.
 - Redaction controls: marker notes, thread names, entity types.
 - Housecat reads a kit as a project with glossary, reference material, and register rules.
 - Kit diff between two versions with affected-segment listing.
@@ -213,6 +217,7 @@ Given a kit and a target text:
 Import and export the formats writers actually use. Feasibility tiers borrowed from the Plotwright survey:
 
 - Direct: Markdown with front matter, DOCX, Fountain, yWriter `.yw7`, Plottr `.pltr`, Manuskript.
+- Character voice: SillyTavern V2/V3 cards (JSON) in and out; lorebooks / world info in as proposed canon and out at reader scope. PNG-embedded cards later.
 - Heavier: Scrivener `.scriv`, Storyist, World Anvil API.
 - Reach-only: closed cloud tools via DOCX or Markdown.
 
