@@ -9,11 +9,12 @@
 ## 1. Architecture overview
 
 ```
-TAURI SHELL (native window)
-├── FRONTEND (React 19 + TypeScript + Tailwind 4 + Zustand + React Query)
-│   ├── views/      editor, canon, threads, notebook, checker, kit, providers
-│   ├── stores/     project, editor, canon, scope, checker, providers, ui
-│   └── lib/api.ts  IPC bindings
+TAURI SHELL (native windows via jethaForge host plugin)
+├── FRONTEND (React 19 + TypeScript, jethaForge WorkspaceShell)
+│   ├── panels/     Desk, Map, Canon, Ledger, Queue, Kits, Providers — registered panel IDs
+│   ├── actions/    one action catalog shared by menus, palette, and hotbox
+│   ├── stores/     project, editor, canon, scope, checker, providers (Zustand + React Query)
+│   └── lib/api.ts  Tauri IPC bindings
 │
 └── RUST BACKEND (Tokio)
     ├── commands/   Tauri IPC handlers, thin
@@ -24,7 +25,26 @@ TAURI SHELL (native window)
     └── byron-embed      EmbeddingGemma via ONNX, query-side encoding
 ```
 
-Everything below the IPC layer is a library crate with no Tauri dependency. A `byron` CLI binary exercises the same crates for import, export, check, and leak tests, and is the M0 deliverable.
+Everything below the IPC layer is a library crate with no Tauri dependency.
+
+### 1.0 jethaForge
+
+Byron is built on [jethaForge](https://github.com/splatterfacegames/jethaforge) (`@jethac/tools-frontend-stack` on npm, `tools-frontend-host-tauri` on Cargo), the same way Housecat is. jethaForge owns the workbench: shell, docking, tabs, floating and native windows, saved layouts, palette, menus, settings screen, theme tokens, and the shared controls (Button, Input, Select, Modal, toast). Byron supplies panel registrations, the action catalog, setting definitions, and everything domain-specific.
+
+What Byron takes, matching Housecat's adoption:
+
+- `WorkspaceShell` with the seven surfaces registered as stable panel IDs. Desk and Map are the two an author will want in separate native windows, which the host plugin provides.
+- Shared controls and theme tokens; no copied token table.
+- `createTauriWindowHost`, `createOwnerSession`, `createHandoffGuard`, `createPendingWrites`, `createEditAuthority` for editing across native windows. Byron's project authority is the SQLite store; the Desk's scene text is the document that must be frozen and flushed before a panel transfers.
+- `SettingsScreen.extensionSections` for provider bindings, with keys staying in the OS keychain.
+
+What Byron does not take:
+
+- **FlatBuffers contracts for the canon format.** The `.byron` folder stays JSONL, YAML, and Markdown because it is git-tracked and read by humans and by Housecat. Housecat likewise does not use the contracts crate in its own source. If Tauri IPC ever needs binary records, that is an internal decision that does not touch the interchange format.
+- **`tools-frontend-store`.** It stores opaque bytes; Byron's canon needs queryable tables and FTS5. Its job and attempt machinery may become the right home for backfill and embedding runs later, and that is noted on the relevant issues rather than decided here.
+- **Viewports.** Nothing in Byron is 2D or 3D geometry. The Map is a tree, drawn as an ordinary panel.
+
+Dependency pinning follows jethaForge's adoption doc: the same immutable commit in `package.json` and `Cargo.toml`, lockfiles committed, CI reading the private library through a dedicated read-only deploy key, as Housecat does. A `byron` CLI binary exercises the same crates for import, export, check, and leak tests, and is the M0 deliverable.
 
 ### 1.1 Data flow: author writes a paragraph
 
@@ -63,6 +83,7 @@ Byron and Housecat are separate applications with a shared workspace of crates. 
 | `vcs` | shared | libgit2 wrapper: checkpoint, branch, diff, log. |
 | `sqlite-plumbing` | shared | connection pool, migrations, FTS5 helpers. |
 | `byron-core`, `byron-formats`, `byron-embed` | Byron | |
+| jethaForge (`@jethac/tools-frontend-stack`, `tools-frontend-host-tauri`) | upstream, git-pinned | Workbench shell, controls, native windows, owner session. Consumed, never vendored. See 1.0. |
 | `housecat-core` (TM, fuzzy, segment QA) | Housecat | Reads Byron kits via `byron-formats`. |
 
 **Decision (2026-09-19):** Byron vendors copies of Housecat's provider and git crates from the start. No shared workspace, no extraction task. The two copies are reconciled by hand before M3, when the kit import lands in Housecat. If they have diverged usefully by then, that is information about what a shared crate should look like; if not, extraction is cheap.

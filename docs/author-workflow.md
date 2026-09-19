@@ -32,7 +32,7 @@ Most real authors are two of these at once. The cadence writer who is also draft
 
 ## 3. Surfaces
 
-Byron has seven surfaces. Each is a view over the same store at some position and scope.
+Byron has seven surfaces, each a jethaForge panel that can be docked, tabbed, floated, or moved to its own native window. Each is a view over the same store at some position and scope. The Desk on one monitor and the Map on another is the expected two-screen layout.
 
 | Surface | What it shows | Scope |
 |---|---|---|

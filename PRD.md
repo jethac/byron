@@ -12,7 +12,7 @@
 
 ### What we are building
 
-**Byron** is a local-first desktop tool for writing long-form serialized fiction and for translating it. It is built on the Housecat stack (Tauri 2, React 19, Rust, SQLite, embedded git) and on the time-scoped memory core proven in A.T.L.A.N.T.A.
+**Byron** is a local-first desktop tool for writing long-form serialized fiction and for translating it. It is built on the Housecat stack (jethaForge workbench, Tauri 2, React 19, Rust, SQLite, embedded git) and on the time-scoped memory core proven in A.T.L.A.N.T.A.
 
 Its central object is not the manuscript. It is the **canon store**: every fact, name, relationship, and thread in the story, tagged with the chapter where it becomes true and the chapter where the reader learns it. Everything else in Byron is a view over that store:
 
@@ -100,6 +100,7 @@ Non-users for v1: screenwriters (Fountain import only), interactive fiction, col
 | Provable non-leakage | Leak invariants and property tests from A.T.L.A.N.T.A. run in CI |
 | Quiet by default | No generation runs unless asked; the checker is the loudest thing in the app |
 | Cross-platform | Windows, macOS, Linux via Tauri 2 |
+| Shared workbench | jethaForge supplies shell, docking, native windows, palette, settings, and controls; Byron supplies only panels and domain |
 
 ---
 
