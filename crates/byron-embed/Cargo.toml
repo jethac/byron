@@ -1,0 +1,12 @@
+[package]
+name = "byron-embed"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version = "0.1.0"
+description = "EmbeddingGemma ONNX embeddings for Byron (runtime-loaded, optional)"
+
+[dependencies]
+thiserror.workspace = true
+anyhow.workspace = true
+byron-core = { path = "../byron-core" }

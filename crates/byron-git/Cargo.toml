@@ -1,0 +1,13 @@
+[package]
+name = "byron-git"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version = "0.1.0"
+description = "Embedded git checkpoints for Byron (vendored lineage from HouseCat)"
+
+[dependencies]
+thiserror.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
