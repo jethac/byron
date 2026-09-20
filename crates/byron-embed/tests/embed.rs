@@ -1,0 +1,247 @@
+//! Issue #62: fallback embedder, prompt templates, and the background queue.
+//! Everything here runs with no network and no model weights — the ONNX path
+//! is a runtime dependency exercised only when `--features onnx` and weights
+//! are present.
+
+use byron_core::ids::{ChunkId, SceneId};
+use byron_core::model::{Chunk, Embedding, Scene, SceneStatus};
+use byron_core::position::Position;
+use byron_core::Store;
+use byron_embed::{
+    document_prompt, drain_pending, open, query_prompt, ChunkEmbedder, EmbedWorker,
+    HashedTokenEmbedder, SEMANTIC_DIMS,
+};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+fn pos(b: u16, c: u32, s: u16) -> Position {
+    Position {
+        book: b,
+        chapter: c,
+        scene: s,
+        para: None,
+    }
+}
+
+fn add_scene(store: &Store, position: Position) -> SceneId {
+    let id = SceneId::new();
+    store
+        .upsert_scene(&Scene {
+            id: id.clone(),
+            position,
+            title: "s".into(),
+            text: String::new(),
+            status: SceneStatus::Written,
+        })
+        .unwrap();
+    id
+}
+
+fn add_bare_chunk(store: &Store, scene: &SceneId, position: Position, text: &str) -> ChunkId {
+    let c = Chunk {
+        id: ChunkId::new(),
+        scene: scene.clone(),
+        position,
+        text: text.into(),
+        entities: vec![],
+        embedding: None,
+    };
+    store.insert_chunk(&c).unwrap();
+    c.id
+}
+
+#[test]
+fn prompts_match_the_trained_templates() {
+    // EmbeddingGemma's trained prompt formats (model card).
+    assert_eq!(
+        query_prompt("who owes whom?"),
+        "task: search result | query: who owes whom?"
+    );
+    assert_eq!(
+        document_prompt(Some("Arrival"), "Alice stepped off the boat."),
+        "title: Arrival | text: Alice stepped off the boat."
+    );
+    assert_eq!(document_prompt(None, "body"), "title: none | text: body");
+}
+
+#[test]
+fn fallback_is_deterministic_shaped_and_nonsemantic() {
+    let e = HashedTokenEmbedder::new();
+    assert_eq!(e.name(), "hashed-token-projection");
+    assert!(!e.is_semantic());
+
+    let a = e
+        .embed_document(None, "Alice stepped off the boat.")
+        .unwrap();
+    let b = e
+        .embed_document(None, "Alice stepped off the boat.")
+        .unwrap();
+    assert_eq!(a, b, "fallback must be deterministic");
+    assert_eq!(a.len(), SEMANTIC_DIMS);
+    let norm: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    assert!(
+        (norm - 1.0).abs() < 1e-5,
+        "embedding not unit-normed: {norm}"
+    );
+
+    // Query and document templates diverge on identical text (asymmetric
+    // retrieval requires it).
+    let q = e.embed_query("Alice stepped off the boat.").unwrap();
+    assert_ne!(a, q);
+    assert_eq!(q.len(), SEMANTIC_DIMS);
+
+    // Overlapping vocabulary still ranks — that's the point of the fallback.
+    let sim: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+    assert!(sim > 0.99);
+    let unrelated = e.embed_document(None, "quantum chromodynamics").unwrap();
+    let sim2: f32 = a.iter().zip(unrelated.iter()).map(|(x, y)| x * y).sum();
+    assert!(sim2 < sim);
+
+    // Batch path agrees with the single-doc path.
+    let docs = e
+        .embed_documents(&[(None, "Alice stepped off the boat.".to_string())])
+        .unwrap();
+    assert_eq!(docs, vec![a]);
+}
+
+#[test]
+fn open_without_weights_falls_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let empty_dir = tmp.path().join("no-model-here");
+    std::fs::create_dir(&empty_dir).unwrap();
+
+    for dir in [None, Some(empty_dir.as_path())] {
+        let e = open(dir).unwrap();
+        assert_eq!(e.name(), "hashed-token-projection");
+        assert!(!e.is_semantic());
+    }
+}
+
+#[cfg(not(feature = "onnx"))]
+#[test]
+fn weights_present_but_feature_off_is_an_error() {
+    // Silently falling back here would hide a real misconfiguration.
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("model.onnx"), b"fake").unwrap();
+    match open(Some(tmp.path())) {
+        Err(byron_embed::EmbedError::FeatureDisabled(_)) => {}
+        Err(e) => panic!("expected FeatureDisabled, got {e}"),
+        Ok(e) => panic!("expected FeatureDisabled, got embedder {}", e.name()),
+    }
+}
+
+#[test]
+fn drain_pending_embeds_queued_chunks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("canon.db");
+    let store = Store::open(&db).unwrap();
+    let s = add_scene(&store, pos(1, 1, 1));
+    let c1 = add_bare_chunk(&store, &s, Position::para_pos(1, 1, 1, 1), "first para");
+    let c2 = add_bare_chunk(&store, &s, Position::para_pos(1, 1, 1, 2), "second para");
+    assert_eq!(store.pending_embed_count().unwrap(), 2);
+
+    let e = HashedTokenEmbedder::new();
+    let done = drain_pending(&store, &e, 50).unwrap();
+    assert_eq!(done, 2);
+    assert_eq!(store.pending_embed_count().unwrap(), 0);
+
+    for id in [&c1, &c2] {
+        let emb = store.chunk(id).unwrap().unwrap().embedding.unwrap();
+        assert_eq!(emb.dims(), SEMANTIC_DIMS);
+        // Stored little-endian f16 — decodes back to a unit-ish vector.
+        let v = emb.decode(SEMANTIC_DIMS);
+        let norm: f32 = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-2, "stored vector off-norm: {norm}");
+    }
+    // Second drain is a no-op.
+    assert_eq!(drain_pending(&store, &e, 50).unwrap(), 0);
+}
+
+#[test]
+fn embed_f16_storage_roundtrips() {
+    let v: Vec<f32> = (0..SEMANTIC_DIMS)
+        .map(|i| (i as f32 * 0.001) - 0.4)
+        .collect();
+    let e = Embedding::from_f32(&v);
+    assert_eq!(e.dims(), SEMANTIC_DIMS);
+    let back = e.decode(SEMANTIC_DIMS);
+    for (x, y) in v.iter().zip(back.iter()) {
+        assert!((x - y).abs() < 1e-3, "f16 roundtrip drifted: {x} vs {y}");
+    }
+    // Matryoshka: the 256-d prefix is a byte prefix, not a re-encode.
+    assert_eq!(e.prefix(256).len(), 512);
+    assert_eq!(&e.0[..512], e.prefix(256));
+}
+
+/// Fallback wrapped in a fixed sleep — slow enough to prove the editor isn't
+/// waiting on it, fast enough for a test.
+struct SlowEmbedder {
+    inner: HashedTokenEmbedder,
+    delay: Duration,
+}
+
+impl ChunkEmbedder for SlowEmbedder {
+    fn name(&self) -> &str {
+        "slow-fallback"
+    }
+
+    fn embed_document(&self, title: Option<&str>, text: &str) -> byron_embed::Result<Vec<f32>> {
+        std::thread::sleep(self.delay);
+        self.inner.embed_document(title, text)
+    }
+
+    fn embed_query(&self, q: &str) -> byron_embed::Result<Vec<f32>> {
+        self.inner.embed_query(q)
+    }
+}
+
+#[test]
+fn queue_drains_in_background_without_blocking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("canon.db");
+    let editor = Store::open(&db).unwrap();
+    let s = add_scene(&editor, pos(1, 1, 1));
+    add_bare_chunk(&editor, &s, Position::para_pos(1, 1, 1, 1), "para one");
+    add_bare_chunk(&editor, &s, Position::para_pos(1, 1, 1, 2), "para two");
+    assert_eq!(editor.pending_embed_count().unwrap(), 2);
+
+    // Each embed takes 400ms — the pair needs >=800ms on the worker.
+    let worker = EmbedWorker::spawn(
+        &db,
+        Arc::new(SlowEmbedder {
+            inner: HashedTokenEmbedder::new(),
+            delay: Duration::from_millis(400),
+        }),
+        4,
+        Duration::from_millis(10),
+    )
+    .unwrap();
+
+    // The editor connection keeps writing while the worker is mid-embed:
+    // 20 inserts must finish well under one slow embed.
+    let t0 = Instant::now();
+    for i in 0..20u32 {
+        add_bare_chunk(
+            &editor,
+            &s,
+            Position::para_pos(1, 1, 1, 10 + i),
+            &format!("editor keeps typing {i}"),
+        );
+    }
+    let editor_elapsed = t0.elapsed();
+    assert!(
+        editor_elapsed < Duration::from_millis(300),
+        "editor blocked on embed queue: {editor_elapsed:?}"
+    );
+
+    // The queue drains on its own.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if editor.pending_embed_count().unwrap() == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "embed queue never drained");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    worker.shutdown();
+}
