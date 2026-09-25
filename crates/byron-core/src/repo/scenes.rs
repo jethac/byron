@@ -1,0 +1,346 @@
+use crate::error::{Error, Result};
+use crate::ids::{ChunkId, SceneId};
+use crate::model::{Chunk, Scene, SceneStatus};
+use crate::position::Position;
+use crate::scope::{Scope, ScopedTable};
+use crate::store::Store;
+use rusqlite::params_from_iter;
+
+fn status_str(s: SceneStatus) -> &'static str {
+    match s {
+        SceneStatus::Planned => "planned",
+        SceneStatus::Drafting => "drafting",
+        SceneStatus::Written => "written",
+    }
+}
+
+fn status_from(s: &str) -> SceneStatus {
+    match s {
+        "drafting" => SceneStatus::Drafting,
+        "written" => SceneStatus::Written,
+        _ => SceneStatus::Planned,
+    }
+}
+
+fn map_scene(row: &rusqlite::Row) -> rusqlite::Result<Scene> {
+    let pos: String = row.get(1)?;
+    Ok(Scene {
+        id: SceneId(row.get(0)?),
+        position: Position::parse(&pos).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
+        })?,
+        title: row.get(3)?,
+        text: row.get(4)?,
+        status: status_from(&row.get::<_, String>(5)?),
+    })
+}
+
+fn map_chunk(row: &rusqlite::Row) -> rusqlite::Result<Chunk> {
+    let pos: String = row.get(2)?;
+    let entities_json: String = row.get(5)?;
+    let emb: Option<Vec<u8>> = row.get(6)?;
+    Ok(Chunk {
+        id: ChunkId(row.get(0)?),
+        scene: SceneId(row.get(1)?),
+        position: Position::parse(&pos).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
+        })?,
+        text: row.get(4)?,
+        entities: serde_json::from_str::<Vec<String>>(&entities_json)
+            .unwrap_or_default()
+            .into_iter()
+            .map(crate::ids::EntityId)
+            .collect(),
+        embedding: emb.map(crate::model::Embedding),
+    })
+}
+
+impl Store {
+    // ---------- scenes ----------
+
+    pub fn upsert_scene(&self, s: &Scene) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO scenes (id, position, pos_sort, title, text, status) VALUES (?1,?2,?3,?4,?5,?6)
+             ON CONFLICT(id) DO UPDATE SET position=excluded.position, pos_sort=excluded.pos_sort,
+                title=excluded.title, text=excluded.text, status=excluded.status",
+            rusqlite::params![
+                s.id.as_str(), s.position.to_string(), s.position.sort_key(),
+                s.title, s.text, status_str(s.status)
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn scene(&self, id: &SceneId) -> Result<Option<Scene>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, position, pos_sort, title, text, status FROM scenes WHERE id = ?",
+        )?;
+        let mut rows = st.query_map([id.as_str()], map_scene)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub fn scenes(&self, scope: &Scope) -> Result<Vec<Scene>> {
+        let f = scope.where_for(ScopedTable::Chunks);
+        let sql = format!(
+            "SELECT id, position, pos_sort, title, text, status FROM scenes WHERE {}",
+            f.clause
+        );
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(f.params), map_scene)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Ordering-table entry (decision #4): scene ord drives rebuild_positions.
+    pub fn set_scene_order(&self, scene: &SceneId, ord: f64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO scene_order (scene, ord) VALUES (?1, ?2)
+             ON CONFLICT(scene) DO UPDATE SET ord=excluded.ord",
+            rusqlite::params![scene.as_str(), ord],
+        )?;
+        Ok(())
+    }
+
+    pub fn scene_order(&self) -> Result<Vec<(SceneId, f64)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT scene, ord FROM scene_order ORDER BY ord")?;
+        let rows = st.query_map([], |r| Ok((SceneId(r.get(0)?), r.get(1)?)))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Decision #4 — reorder chapters by rewriting all position-bearing rows
+    /// in ONE transaction. `order` is the new chapter ordering for a book:
+    /// (old chapter, new chapter) pairs; scene/para keep their within-chapter
+    /// ordinals.
+    pub fn reorder_chapters(&self, book: u16, chapter_map: &[(u32, u32)]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        // Two passes through a scratch prefix so swaps (1<->2) can't collide.
+        let tables_pos: &[(&str, &str)] = &[
+            ("scenes", "pos_sort"),
+            ("chunks", "pos_sort"),
+            ("markers", "pos_sort"),
+        ];
+        let multi_cols: &[(&str, &[&str])] = &[
+            (
+                "facts",
+                &["true_from_sort", "true_until_sort", "revealed_sort"],
+            ),
+            ("aliases", &["known_from_sort", "known_until_sort"]),
+            ("threads", &["opened_at_sort", "paid_at_sort"]),
+            ("voice_phases", &["from_sort", "until_sort"]),
+            ("plan_nodes", &["span_from_sort", "span_until_sort"]),
+        ];
+        // Display columns hold the unpadded `b.c.s[.p]` text; scratch
+        // prefixes use a `tmp{i:08}` pseudo-chapter so the same two-pass
+        // applies. `padded` selects which form to generate.
+        let display_cols: &[(&str, &str)] = &[
+            ("scenes", "position"),
+            ("chunks", "position"),
+            ("markers", "position"),
+            ("facts", "true_from"),
+            ("facts", "true_until"),
+            ("facts", "revealed_at"),
+            ("aliases", "known_from"),
+            ("aliases", "known_until"),
+            ("threads", "opened_at"),
+            ("threads", "paid_at"),
+            ("voice_phases", "from_pos"),
+            ("voice_phases", "until_pos"),
+            ("plan_nodes", "span_from"),
+            ("plan_nodes", "span_until"),
+        ];
+        let rewrite = |old_sp: &str, new_sp: &str, old_dp: &str, new_dp: &str| -> Result<()> {
+            for (table, col) in display_cols {
+                tx.execute(
+                    &format!(
+                        "UPDATE {table} SET {col} = ?1 || substr({col}, length(?2)+1)
+                         WHERE {col} LIKE ?2 || '%'"
+                    ),
+                    rusqlite::params![new_dp, old_dp],
+                )?;
+            }
+            for (table, col) in tables_pos {
+                tx.execute(
+                    &format!(
+                        "UPDATE {table} SET {col} = ?1 || substr({col}, length(?2)+1)
+                         WHERE {col} LIKE ?2 || '%'"
+                    ),
+                    rusqlite::params![new_sp, old_sp],
+                )?;
+            }
+            for (table, cols) in multi_cols {
+                for col in *cols {
+                    tx.execute(
+                        &format!(
+                            "UPDATE {table} SET {col} = ?1 || substr({col}, length(?2)+1)
+                             WHERE {col} LIKE ?2 || '%'"
+                        ),
+                        rusqlite::params![new_sp, old_sp],
+                    )?;
+                }
+            }
+            Ok(())
+        };
+        for (i, (old, _)) in chapter_map.iter().enumerate() {
+            let old_sp = format!("{book:04}.{old:08}.");
+            let old_dp = format!("{book}.{old}.");
+            let scr_sp = format!("{book:04}.tmp{i:04}.");
+            let scr_dp = format!("{book}.tmp{i}.");
+            rewrite(&old_sp, &scr_sp, &old_dp, &scr_dp)?;
+        }
+        for (i, (_, new)) in chapter_map.iter().enumerate() {
+            let scr_sp = format!("{book:04}.tmp{i:04}.");
+            let scr_dp = format!("{book}.tmp{i}.");
+            let new_sp = format!("{book:04}.{new:08}.");
+            let new_dp = format!("{book}.{new}.");
+            rewrite(&scr_sp, &new_sp, &scr_dp, &new_dp)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    // ---------- chunks ----------
+
+    /// Insert a chunk and its FTS row. Chunk text is body text, never notes.
+    pub fn insert_chunk(&self, c: &Chunk) -> Result<()> {
+        let entities =
+            serde_json::to_string(&c.entities.iter().map(|e| e.as_str()).collect::<Vec<_>>())?;
+        self.conn.execute(
+            "INSERT INTO chunks (id, scene, position, pos_sort, text, entities, embedding)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET scene=excluded.scene, position=excluded.position,
+                pos_sort=excluded.pos_sort, text=excluded.text, entities=excluded.entities,
+                embedding=excluded.embedding",
+            rusqlite::params![
+                c.id.as_str(),
+                c.scene.as_str(),
+                c.position.to_string(),
+                c.position.sort_key(),
+                c.text,
+                entities,
+                c.embedding.as_ref().map(|e| e.0.clone())
+            ],
+        )?;
+        self.conn
+            .execute("DELETE FROM chunk_fts WHERE chunk_id = ?", [c.id.as_str()])?;
+        self.conn.execute(
+            "INSERT INTO chunk_fts (chunk_id, text) VALUES (?1, ?2)",
+            rusqlite::params![c.id.as_str(), c.text],
+        )?;
+        Ok(())
+    }
+
+    pub fn chunk(&self, id: &ChunkId) -> Result<Option<Chunk>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, scene, position, pos_sort, text, entities, embedding FROM chunks WHERE id = ?",
+        )?;
+        let mut rows = st.query_map([id.as_str()], map_chunk)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    /// Chunks visible under `scope` — the spine of every reader view.
+    pub fn chunks(&self, scope: &Scope, scene: Option<&SceneId>) -> Result<Vec<Chunk>> {
+        let f = scope.where_for(ScopedTable::Chunks);
+        let mut sql = format!(
+            "SELECT id, scene, position, pos_sort, text, entities, embedding FROM chunks WHERE {}",
+            f.clause
+        );
+        let mut params = f.params;
+        if let Some(s) = scene {
+            sql.push_str(" AND scene = ?");
+            params.push(s.as_str().to_string());
+        }
+        sql.push_str(" ORDER BY pos_sort");
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(params), map_chunk)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Scoped FTS5 search over chunk text — the lexical retrieval leg.
+    /// `query` is an FTS5 MATCH expression built by the caller.
+    pub fn search_chunks(
+        &self,
+        scope: &Scope,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(Chunk, f64)>> {
+        let f = scope.where_for(ScopedTable::Chunks);
+        let sql = format!(
+            "SELECT c.id, c.scene, c.position, c.pos_sort, c.text, c.entities, c.embedding, bm25(chunk_fts) AS rank
+             FROM chunks c JOIN chunk_fts ON chunk_fts.chunk_id = c.id
+             WHERE {} AND chunk_fts MATCH ?
+             ORDER BY rank LIMIT ?",
+            f.clause.replace("pos_sort", "c.pos_sort")
+        );
+        let mut params = f.params;
+        params.push(query.to_string());
+        params.push(limit.to_string());
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(params), |r| {
+            let c = map_chunk(r)?;
+            let rank: f64 = r.get(7)?;
+            Ok((c, rank))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Chunks that mention `entity` (used to rebuild mes_example under scope).
+    pub fn chunks_mentioning(
+        &self,
+        scope: &Scope,
+        entity: &crate::ids::EntityId,
+    ) -> Result<Vec<Chunk>> {
+        let f = scope.where_for(ScopedTable::Chunks);
+        let sql = format!(
+            "SELECT id, scene, position, pos_sort, text, entities, embedding FROM chunks
+             WHERE {} AND entities LIKE '%' || ? || '%' ORDER BY pos_sort",
+            f.clause
+        );
+        let mut params = f.params;
+        params.push(entity.as_str().to_string());
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(params_from_iter(params), map_chunk)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn delete_chunk(&self, id: &ChunkId) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM chunks WHERE id = ?", [id.as_str()])?;
+        self.conn
+            .execute("DELETE FROM chunk_fts WHERE chunk_id = ?", [id.as_str()])?;
+        Ok(())
+    }
+
+    /// All chunk ids for a scene, ordered — used by the re-chunking pass.
+    pub fn chunk_ids_for_scene(&self, scene: &SceneId) -> Result<Vec<ChunkId>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id FROM chunks WHERE scene = ? ORDER BY pos_sort")?;
+        let rows = st.query_map([scene.as_str()], |r| Ok(ChunkId(r.get(0)?)))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn max_position_sort(&self) -> Result<Option<String>> {
+        let mut st = self.conn.prepare("SELECT MAX(pos_sort) FROM chunks")?;
+        Ok(st.query_row([], |r| r.get(0))?)
+    }
+}
+
+/// Guard used by editors: a scene's text may only be edited through paths
+/// that re-chunk it. Callers should use `Store::save_scene_text`.
+impl Store {
+    pub fn save_scene_text(&self, scene_id: &SceneId, text: &str) -> Result<Vec<ChunkId>> {
+        let mut scene = self
+            .scene(scene_id)?
+            .ok_or_else(|| Error::NotFound(format!("scene {scene_id}")))?;
+        scene.text = text.to_string();
+        self.upsert_scene(&scene)?;
+        crate::chunker::rechunk_scene(self, &scene)
+    }
+}

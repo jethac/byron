@@ -1,0 +1,23 @@
+[package]
+name = "byron-cli"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version = "0.1.0"
+description = "byron command-line interface (M0 deliverable)"
+default-run = "byron"
+
+[[bin]]
+name = "byron"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+byron-core = { path = "../byron-core" }
+byron-formats = { path = "../byron-formats" }
+byron-git = { path = "../byron-git" }
+
+[dev-dependencies]
+tempfile.workspace = true
