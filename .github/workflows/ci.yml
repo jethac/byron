@@ -12,12 +12,16 @@ env:
 jobs:
   rust:
     runs-on: [self-hosted, Linux, X64]
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../cargo-target
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      # No rust-cache: its post-job upload to GitHub's cache stalls at 0 MB/s
+      # under the account's storage quota. The self-hosted runner keeps the
+      # build in a target dir outside the checkout instead.
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --locked
