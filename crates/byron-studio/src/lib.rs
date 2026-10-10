@@ -29,6 +29,7 @@ struct Metadata {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SceneView {
+    pub status: SceneStatus,
     pub id: String,
     pub title: String,
     pub position: Position,
@@ -222,6 +223,7 @@ impl StudioProject {
                 .scenes(&scope)?
                 .into_iter()
                 .map(|s| SceneView {
+                    status: s.status,
                     id: s.id.0,
                     title: s.title,
                     position: s.position,

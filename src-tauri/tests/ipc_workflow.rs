@@ -69,6 +69,7 @@ fn real_ipc_preserves_writing_canon_review_and_source_forks() {
         json!({"title":"Scene","position":{"book":1,"chapter":1,"scene":1,"para":null}}),
     )
     .unwrap();
+    assert_eq!(snapshot["scenes"][0]["status"], "drafting");
     let id = snapshot["scenes"][0]["id"].clone();
     let prose = "  🛩️ A promise.\n\n日本語。\n";
     invoke(&view, "save_scene", json!({"id":id,"text":prose})).unwrap();
