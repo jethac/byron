@@ -7,7 +7,11 @@ version = "0.1.0"
 description = "Embedded git checkpoints for Byron (vendored lineage from HouseCat)"
 
 [dependencies]
+git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }
 thiserror.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
