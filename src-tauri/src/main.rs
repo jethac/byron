@@ -12,6 +12,8 @@ fn main() {
         // Native multi-window docking: the shared stack owns session
         // ownership, panel transfer and its rollback.
         .plugin(tools_frontend_host_tauri::init())
+        // Native folder pickers for create/open/fork.
+        .plugin(tauri_plugin_dialog::init())
         .manage(StudioState::new())
         .invoke_handler(tauri::generate_handler![
             byron_lib::commands::create_series,
@@ -26,6 +28,10 @@ fn main() {
             byron_lib::commands::capture_note,
             byron_lib::commands::fork_series,
             byron_lib::commands::check_series,
+            byron_lib::commands::upsert_plan,
+            byron_lib::commands::upsert_phase,
+            byron_lib::commands::mark_selection,
+            byron_lib::commands::reject_proposal,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

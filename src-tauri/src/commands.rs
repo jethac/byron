@@ -99,10 +99,7 @@ pub fn create_series(
 }
 
 #[tauri::command]
-pub fn open_series(
-    path: String,
-    state: State<'_, StudioState>,
-) -> Result<ProjectSnapshot, String> {
+pub fn open_series(path: String, state: State<'_, StudioState>) -> Result<ProjectSnapshot, String> {
     let path = string_arg(&path, "path")?;
     state.replace(|| {
         let project = StudioProject::open(std::path::Path::new(&path))?;
@@ -186,7 +183,10 @@ pub fn fork_series(
     let path = string_arg(&path, "path")?;
     let title = string_arg(&title, "title")?;
     state.replace(|| {
-        let guard = state.0.lock().map_err(|_| "studio state poisoned")?;
+        let guard = state
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("studio state poisoned"))?;
         let current = guard
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("No project open"))?;
@@ -201,4 +201,40 @@ pub fn fork_series(
 #[tauri::command]
 pub fn check_series(state: State<'_, StudioState>) -> Result<ProjectSnapshot, String> {
     state.with_project(|project| project.check())
+}
+
+#[tauri::command]
+pub fn upsert_plan(
+    plan: byron_studio::PlanNode,
+    state: State<'_, StudioState>,
+) -> Result<ProjectSnapshot, String> {
+    state.with_project(|project| project.upsert_plan(plan))
+}
+
+#[tauri::command]
+pub fn upsert_phase(
+    phase: byron_studio::VoicePhase,
+    state: State<'_, StudioState>,
+) -> Result<ProjectSnapshot, String> {
+    state.with_project(|project| project.upsert_phase(phase))
+}
+
+/// Editor selection annotation. `start`/`end` are DOM UTF-16 offsets; the
+/// studio facade converts them to chunk byte spans. Reattachment carries a
+/// pending `marker_reanchor` proposal id; nothing is guessed here.
+#[tauri::command]
+pub fn mark_selection(
+    selection: byron_studio::MarkerSelection,
+    state: State<'_, StudioState>,
+) -> Result<ProjectSnapshot, String> {
+    state.with_project(|project| project.mark_selection(selection))
+}
+
+#[tauri::command]
+pub fn reject_proposal(
+    id: String,
+    state: State<'_, StudioState>,
+) -> Result<ProjectSnapshot, String> {
+    let id = string_arg(&id, "id")?;
+    state.with_project(|project| project.reject_proposal(&id))
 }

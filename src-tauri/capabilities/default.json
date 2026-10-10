@@ -2,10 +2,14 @@
   "$schema": "https://schemas.tauri.app/capability/1.0.0.json",
   "identifier": "default",
   "description": "Default capabilities for Byron",
-  "windows": ["main", "host-*"],
+  "windows": [
+    "main",
+    "host-*"
+  ],
   "permissions": [
     "core:default",
     "core:window:allow-destroy",
-    "tools-frontend-host:default"
+    "tools-frontend-host:default",
+    "dialog:default"
   ]
 }
