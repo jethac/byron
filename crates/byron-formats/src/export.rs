@@ -9,11 +9,12 @@
 
 use anyhow::{bail, Context, Result};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use byron_core::model::Entity;
+use byron_core::chunker;
+use byron_core::model::{Chunk, Entity, Scene};
 use byron_core::scope::kind_str;
 use byron_core::{Scope, Store};
 
@@ -57,6 +58,138 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
+/// Replace every card string equal to the raw canonical name with the
+/// scope-appropriate display name (all nesting levels, #14 follow-up 3).
+fn gate_card(
+    card: &serde_json::Map<String, serde_json::Value>,
+    canonical: &str,
+    display: &str,
+) -> serde_json::Map<String, serde_json::Value> {
+    fn walk(v: &serde_json::Value, canonical: &str, display: &str) -> serde_json::Value {
+        match v {
+            serde_json::Value::String(s) if s == canonical => {
+                serde_json::Value::String(display.to_string())
+            }
+            serde_json::Value::Array(a) => {
+                serde_json::Value::Array(a.iter().map(|x| walk(x, canonical, display)).collect())
+            }
+            serde_json::Value::Object(o) => serde_json::Value::Object(
+                o.iter()
+                    .map(|(k, x)| (k.clone(), walk(x, canonical, display)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    match walk(&serde_json::Value::Object(card.clone()), canonical, display) {
+        serde_json::Value::Object(o) => o,
+        _ => unreachable!("walking an object yields an object"),
+    }
+}
+
+/// The text a non-Author kit may carry for `scene`: the raw scene-text
+/// prefix that covers exactly the visible chunks. Taking the prefix of the
+/// ORIGINAL text (not a join of chunk bodies) keeps hard-split paragraphs
+/// intact, so re-chunking the clipped prose reproduces the same chunk ids
+/// and marker references stay valid (#14 follow-up 4).
+fn clip_scene_text(scene: &Scene, visible: &[Chunk]) -> Result<String> {
+    let bodies = chunker::split_text(&scene.text);
+    if visible.len() > bodies.len() {
+        bail!(
+            "scene {} has {} visible chunks but the deterministic chunker yields only {} bodies",
+            scene.id,
+            visible.len(),
+            bodies.len()
+        );
+    }
+    for (c, b) in visible.iter().zip(&bodies) {
+        if c.text != *b {
+            bail!(
+                "scene {}: stored chunk text diverges from the deterministic chunker",
+                scene.id
+            );
+        }
+    }
+    if visible.len() == bodies.len() {
+        // Everything is visible: keep the byte-exact author text.
+        return Ok(scene.text.clone());
+    }
+    let cut = clip_raw_offset(&scene.text, &bodies, visible.len())?;
+    let prefix = &scene.text[..cut];
+    // Belt and braces: the prefix must re-chunk to exactly the visible
+    // bodies — anything else is refused rather than exported wrong.
+    if chunker::split_text(prefix) != bodies[..visible.len()] {
+        bail!(
+            "scene {}: clipping to the visible chunks did not reproduce them",
+            scene.id
+        );
+    }
+    Ok(prefix.to_string())
+}
+
+/// Byte offset in `text` at which the first `k` chunk bodies end. Walks the
+/// normalized paragraph stream (trimmed paragraphs joined by `\n\n`) with a
+/// raw-offset side table: group boundaries consume the `\n\n` joiner, while
+/// hard-split pieces continue mid-paragraph with no separator.
+fn clip_raw_offset(text: &str, bodies: &[String], k: usize) -> Result<usize> {
+    // Build the normalized stream plus, for every normalized character, the
+    // raw offset just after the source character that produced it.
+    let mut norm = String::new();
+    let mut raw_end: Vec<usize> = Vec::new();
+    let mut pos = 0usize;
+    let mut first = true;
+    while pos < text.len() {
+        let para_end = text[pos..]
+            .find("\n\n")
+            .map(|i| pos + i)
+            .unwrap_or(text.len());
+        let raw_para = &text[pos..para_end];
+        let t = raw_para.trim();
+        if !t.is_empty() {
+            if !first {
+                norm.push_str("\n\n");
+                let prev = raw_end.last().copied().unwrap_or(0);
+                raw_end.push(prev);
+                raw_end.push(prev);
+            }
+            let lead = raw_para.len() - raw_para.trim_start().len();
+            for (ci, ch) in t.char_indices() {
+                norm.push(ch);
+                raw_end.push(pos + lead + ci + ch.len_utf8());
+            }
+            first = false;
+        }
+        pos = if para_end >= text.len() {
+            text.len()
+        } else {
+            para_end + 2
+        };
+    }
+
+    let mut cursor = 0usize;
+    for (j, body) in bodies.iter().enumerate() {
+        let end = cursor + body.len();
+        if end > norm.len() || &norm[cursor..end] != body.as_str() {
+            bail!("scene text does not match its chunk bodies");
+        }
+        cursor = end;
+        if j + 1 == k {
+            break;
+        }
+        if norm[cursor..].starts_with("\n\n") {
+            cursor += 2;
+        }
+    }
+    raw_end
+        .get(
+            cursor
+                .checked_sub(1)
+                .ok_or_else(|| anyhow::anyhow!("empty clip"))?,
+        )
+        .copied()
+        .ok_or_else(|| anyhow::anyhow!("scene clip offset unavailable"))
+}
+
 /// Export `store` as seen through `scope` into the folder `path`.
 /// Refuses to write into an existing non-empty directory.
 pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
@@ -72,18 +205,72 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
             );
         }
     }
-    fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
+    // Nothing is created until every store row has been validated
+    // (duplicate positions, chunk divergence, ...): the target directory
+    // only appears below, after all read-only preflight passes.
 
     // ---- gather through the scope (the store applies every predicate) ----
     let entities = store.entities(scope, None)?;
     let aliases = store.aliases(scope, None)?;
     let mut facts = store.facts(scope, None, None)?;
     let threads = store.threads(scope, true)?;
-    let markers = store.markers(scope, None)?;
+    let mut markers = store.markers(scope, None)?;
     let nodes = store.nodes(scope, None)?;
     let phases = store.phases(scope, None)?;
     let mut scenes = store.scenes(scope)?;
     scenes.sort_by_key(|s| (s.position, s.id.0.clone()));
+    // Prose file names are position-derived: refuse duplicates before
+    // creating anything (#14 follow-up 2).
+    crate::markdown::ensure_unique_positions(&scenes)?;
+
+    // Non-Author scopes must never see a full scene payload at an
+    // intra-scene bound: the exported prose is the raw scene-text prefix
+    // covering exactly the visible chunks (#14 follow-up 4). A scene that
+    // was never chunked has no para structure to clip against — the store's
+    // scene-level predicate already gates it as a unit, so its text is
+    // exported as-is. A scene whose chunks exist but are all hidden by the
+    // bound is not exported at all.
+    let group = |all: Vec<Chunk>| -> HashMap<String, Vec<Chunk>> {
+        let mut m: HashMap<String, Vec<Chunk>> = HashMap::new();
+        for c in all {
+            m.entry(c.scene.as_str().to_string()).or_default().push(c);
+        }
+        m
+    };
+    let ever_chunked: HashSet<String> = group(store.chunks(&Scope::Author, None)?)
+        .into_keys()
+        .collect();
+    let scoped_chunks: Option<HashMap<String, Vec<Chunk>>> = if scope.is_author() {
+        None
+    } else {
+        Some(group(store.chunks(scope, None)?))
+    };
+    let mut prose_scenes: Vec<(&Scene, String)> = Vec::new();
+    let mut visible_chunk_ids: HashSet<String> = HashSet::new();
+    for s in &scenes {
+        let text = match &scoped_chunks {
+            None => s.text.clone(),
+            Some(map) => match map.get(s.id.as_str()) {
+                Some(cs) if !cs.is_empty() => clip_scene_text(s, cs)?,
+                _ if !ever_chunked.contains(s.id.as_str()) => s.text.clone(),
+                _ => continue, // chunks exist but none visible: body hidden
+            },
+        };
+        if let Some(map) = &scoped_chunks {
+            if let Some(cs) = map.get(s.id.as_str()) {
+                for c in cs {
+                    visible_chunk_ids.insert(c.id.as_str().to_string());
+                }
+            }
+        }
+        prose_scenes.push((s, text));
+    }
+    // Markers must reference chunks that survive the clip; a marker on a
+    // chunk hidden by the bound would fail import validation, so it is
+    // never exported either (#14 follow-up 4).
+    if !scope.is_author() {
+        markers.retain(|m| visible_chunk_ids.contains(m.span.chunk.as_str()));
+    }
 
     // Fact notes are author-only; the scoped row set may still carry them
     // for past-revealed facts, so the column is gated here at the kit edge.
@@ -121,6 +308,37 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
             }
         }
     }
+
+    // Voice-card names follow the same privacy rule as canonical names: at
+    // a non-Author scope the card must not carry a name the reader cannot
+    // know yet. The preferred display is the alias known at N (the
+    // canonical itself when that exact name is known), else the generic
+    // term (#14 follow-up 3). Author archives stay verbatim.
+    let mut card_display: BTreeMap<String, String> = BTreeMap::new();
+    if !scope.is_author() {
+        for e in &entities {
+            let known_canonical = aliases
+                .iter()
+                .any(|a| a.entity == e.id && a.name == e.canonical);
+            let name = if known_canonical {
+                e.canonical.clone()
+            } else {
+                store
+                    .alias_at(&e.id, scope)?
+                    .map(|a| a.name.clone())
+                    .unwrap_or_else(|| {
+                        canonical_out
+                            .get(e.id.as_str())
+                            .cloned()
+                            .unwrap_or_else(|| format!("[unrevealed {}]", kind_str(e.kind)))
+                    })
+            };
+            card_display.insert(e.id.as_str().to_string(), name);
+        }
+    }
+
+    // All preflight reads passed: from here on the folder is created.
+    fs::create_dir_all(path).with_context(|| format!("creating {}", path.display()))?;
 
     // ---- entities.jsonl ----
     let mut rows: Vec<String> = entities
@@ -195,10 +413,10 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
     let rows: Vec<String> = rows.into_iter().map(|(_, s)| s).collect();
     write_jsonl(&path.join("plans/tree.jsonl"), &rows)?;
 
-    // ---- prose ----
-    for s in &scenes {
+    // ---- prose (scoped exports carry only genuinely visible chunks) ----
+    for (s, text) in &prose_scenes {
         let fm = serde_json::to_string(&WireScene::from_model(s))?;
-        let body = format!("---\n{fm}\n---\n\n{}", s.text);
+        let body = format!("---\n{fm}\n---\n\n{text}");
         let p = path.join(scene_path(&s.position));
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent)?;
@@ -226,10 +444,29 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
             if !crate::wire::is_safe_id(pid) {
                 bail!("phase id {pid:?} is not a safe file name");
             }
+            // Gate every card string at non-Author scopes: any value equal
+            // to the entity's raw canonical becomes the known-alias /
+            // generic display name (Author archives stay verbatim).
+            let card = if scope.is_author() {
+                p.card.clone()
+            } else {
+                match card_display.get(p.entity.as_str()) {
+                    Some(display) => gate_card(
+                        &p.card,
+                        entities
+                            .iter()
+                            .find(|e| e.id.as_str() == p.entity.as_str())
+                            .map(|e| e.canonical.as_str())
+                            .unwrap_or_default(),
+                        display,
+                    ),
+                    None => p.card.clone(),
+                }
+            };
             let envelope = json!({
                 "spec": "chara_card_v2",
                 "spec_version": "2.0",
-                "data": p.card,
+                "data": card,
                 "extensions": {
                     "byron": {
                         "entity": p.entity.as_str(),

@@ -232,6 +232,29 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
     }
     scenes.sort_by_key(|s| (s.position, s.id.0.clone()));
 
+    // Position ownership against the live store (#14 follow-up 2): prose
+    // files are position-derived, so a staged scene may claim a position
+    // only when the same scene id already owns it (intentional update). A
+    // different id at an occupied position would silently overwrite
+    // existing prose and is rejected before any write.
+    let occupied: HashMap<Position, String> = store
+        .scenes(&Scope::Author)?
+        .into_iter()
+        .map(|s| (s.position, s.id.0.clone()))
+        .collect();
+    for s in &scenes {
+        if let Some(owner) = occupied.get(&s.position) {
+            if owner != &s.id.0 {
+                bail!(
+                    "scene position {} is already occupied by scene {owner}; \
+                     refusing to overwrite it with scene {}",
+                    s.position,
+                    s.id
+                );
+            }
+        }
+    }
+
     // duplicate ids within the folder
     let dup = |ids: Vec<&str>, what: &str| -> Result<()> {
         let mut seen = HashSet::new();

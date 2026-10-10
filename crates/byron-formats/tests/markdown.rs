@@ -198,3 +198,182 @@ fn import_markdown_missing_dir_errors() {
     let tmp = tempfile::tempdir().unwrap();
     assert!(import_markdown(&store, &tmp.path().join("nope")).is_err());
 }
+
+// ---------- #14 follow-up: atomicity, append, collisions, safe input ----------
+
+#[test]
+fn malformed_later_markdown_file_rolls_back_the_whole_import() {
+    // A valid file followed by a malformed one must leave the store exactly
+    // as it was: no partial scenes, existing data untouched.
+    let store = Store::open_memory().unwrap();
+    store.capture_note("Keep this").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let ms = tmp.path().join("ms");
+    write_file(&ms.join("a.md"), "# Good\nProse");
+    write_file(&ms.join("b.md"), "---\nnot valid metadata\n---\nBad");
+
+    assert!(import_markdown(&store, &ms).is_err());
+    assert!(
+        store.scenes(&Scope::Author).unwrap().is_empty(),
+        "a failed import must leave no partial scenes"
+    );
+    assert_eq!(store.notebook(&Scope::Author).unwrap()[0].1, "Keep this");
+}
+
+#[test]
+fn collision_in_later_markdown_file_rolls_back_earlier_files() {
+    // The first file is valid, the second front-matter file claims a
+    // position already occupied by a different scene: the whole import must
+    // fail before any write lands.
+    let store = Store::open_memory().unwrap();
+    store
+        .upsert_scene(&byron_core::model::Scene {
+            id: byron_core::SceneId::from_string("seed-scene-a"),
+            position: Position::parse("1.1.1").unwrap(),
+            title: "Seed".into(),
+            text: "Seed prose.".into(),
+            status: SceneStatus::Written,
+        })
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let ms = tmp.path().join("ms");
+    write_file(&ms.join("a.md"), "# First file\nFresh prose.");
+    write_file(
+        &ms.join("b.md"),
+        "---\n{\"scene_id\":\"other-scene-b\",\"position\":\"1.2.1\",\"title\":\"Clash\",\"status\":\"written\"}\n---\n\nClash body.",
+    );
+    // Occupy 1.2.1 with a different scene id first.
+    store
+        .upsert_scene(&byron_core::model::Scene {
+            id: byron_core::SceneId::from_string("occupant-c"),
+            position: Position::parse("1.2.1").unwrap(),
+            title: "Occupant".into(),
+            text: "Occupied.".into(),
+            status: SceneStatus::Written,
+        })
+        .unwrap();
+
+    assert!(import_markdown(&store, &ms).is_err());
+    let scenes = store.scenes(&Scope::Author).unwrap();
+    assert_eq!(scenes.len(), 2, "seed rows only; import fully rolled back");
+    assert!(scenes.iter().all(|s| s.id.0 != "other-scene-b"));
+}
+
+#[test]
+fn second_manuscript_appends_after_existing_book_one_chapters() {
+    // Importing another plain-markdown manuscript must append after the
+    // existing book-1 chapters — never restart at 1.1.1 (#14 follow-up 2).
+    let store = Store::open_memory().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    for (name, body) in [
+        ("first", "First manuscript"),
+        ("second", "Second manuscript"),
+    ] {
+        let input = tmp.path().join(name);
+        write_file(&input.join("chapter.md"), &format!("# {name}\n{body}"));
+        import_markdown(&store, &input).unwrap();
+    }
+    let scenes = store.scenes(&Scope::Author).unwrap();
+    assert_eq!(scenes.len(), 2);
+    assert_ne!(
+        scenes[0].position, scenes[1].position,
+        "position-derived prose file names would overwrite one scene"
+    );
+
+    // Both scenes must survive an archive roundtrip.
+    let out = tmp.path().join("archive");
+    byron_formats::export_series(&store, &Scope::Author, &out).unwrap();
+    let restored = Store::open_memory().unwrap();
+    byron_formats::import_series(&restored, &out).unwrap();
+    let prose: Vec<String> = restored
+        .scenes(&Scope::Author)
+        .unwrap()
+        .into_iter()
+        .map(|s| s.text)
+        .collect();
+    assert!(prose.iter().any(|t| t.contains("First manuscript")));
+    assert!(prose.iter().any(|t| t.contains("Second manuscript")));
+}
+
+#[test]
+fn front_matter_position_rules_against_existing_store() {
+    // Different scene id at an occupied position -> rejected (store
+    // untouched). Same scene id -> intentional update, applied.
+    let store = Store::open_memory().unwrap();
+    let mk = |id: &str, text: &str| {
+        format!(
+            "---\n{{\"scene_id\":\"{id}\",\"position\":\"1.1.1\",\"title\":\"T\",\"status\":\"written\"}}\n---\n\n{text}"
+        )
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let ms = tmp.path().join("ms");
+
+    write_file(&ms.join("s.md"), &mk("scene-a", "Original."));
+    import_markdown(&store, &ms).unwrap();
+    assert_eq!(store.scenes(&Scope::Author).unwrap().len(), 1);
+
+    // Different id at 1.1.1: rejected, store unchanged.
+    write_file(&ms.join("s.md"), &mk("scene-b", "Intruder."));
+    assert!(import_markdown(&store, &ms).is_err());
+    let scenes = store.scenes(&Scope::Author).unwrap();
+    assert_eq!(scenes.len(), 1);
+    assert_eq!(scenes[0].id.0, "scene-a");
+    assert_eq!(scenes[0].text, "Original.");
+
+    // Same id at 1.1.1: intentional update.
+    write_file(&ms.join("s.md"), &mk("scene-a", "Revised."));
+    import_markdown(&store, &ms).unwrap();
+    let scenes = store.scenes(&Scope::Author).unwrap();
+    assert_eq!(scenes.len(), 1);
+    assert_eq!(scenes[0].text, "Revised.");
+}
+
+#[test]
+fn markdown_import_rejects_symlinked_files_and_directories() {
+    let store = Store::open_memory().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tmp.path().join("outside");
+    write_file(&outside.join("real.md"), "# Outside\nShould not load.");
+
+    let ms = tmp.path().join("ms");
+    write_file(&ms.join("good.md"), "# Good\nProse.");
+    std::os::unix::fs::symlink(&outside.join("real.md"), &ms.join("link.md")).unwrap();
+    assert!(
+        import_markdown(&store, &ms).is_err(),
+        "symlinked manuscript files must be rejected"
+    );
+    assert!(store.scenes(&Scope::Author).unwrap().is_empty());
+
+    // A symlinked directory must not be walked either.
+    let ms2 = tmp.path().join("ms2");
+    write_file(&ms2.join("good.md"), "# Good\nProse.");
+    std::os::unix::fs::symlink(&outside, &ms2.join("linkdir")).unwrap();
+    assert!(import_markdown(&store, &ms2).is_err());
+}
+
+#[test]
+fn markdown_import_rejects_oversized_files_before_reading() {
+    // The size limit must be enforced from metadata BEFORE the file is read
+    // into memory (sparse file: cheap to create, huge to read).
+    let store = Store::open_memory().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let ms = tmp.path().join("ms");
+    let big = ms.join("big.md");
+    write_file(&big, "# Big\n");
+    let f = std::fs::OpenOptions::new().append(true).open(&big).unwrap();
+    f.set_len(byron_formats::import::MAX_FILE_BYTES + 1)
+        .unwrap();
+    drop(f);
+
+    let started = std::time::Instant::now();
+    let err = import_markdown(&store, &ms).unwrap_err();
+    assert!(
+        err.to_string().contains("limit") || err.to_string().contains("size"),
+        "expected a size-limit rejection, got: {err}"
+    );
+    assert!(
+        started.elapsed().as_secs() < 10,
+        "size must be checked before reading, not after"
+    );
+    assert!(store.scenes(&Scope::Author).unwrap().is_empty());
+}
