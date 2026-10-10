@@ -43,6 +43,7 @@ fn real_ipc_preserves_writing_canon_review_and_source_forks() {
             reject_proposal,
             fork_series,
             check_series,
+            close_series,
             get_snapshot
         ])
         .build(mock_context(noop_assets()))
@@ -86,6 +87,14 @@ fn real_ipc_preserves_writing_canon_review_and_source_forks() {
     assert_eq!(snapshot["proposals"].as_array().unwrap().len(), 1);
     let snapshot = invoke(&view, "open_series", json!({"path":source})).unwrap();
     assert_eq!(snapshot["scenes"][0]["text"], edited);
+    invoke(&view, "close_series", json!({})).unwrap();
+    assert_eq!(
+        invoke(&view, "get_snapshot", json!({})).unwrap_err(),
+        json!("No project open")
+    );
+    invoke(&view, "close_series", json!({})).unwrap();
+    let reopened = invoke(&view, "open_series", json!({"path":source})).unwrap();
+    assert_eq!(reopened["scenes"][0]["text"], edited);
     assert_eq!(snapshot["notebook"][0]["body"], "Private fix-it idea");
     let snapshot = invoke(&view, "fork_series", json!({"path":fork,"title":"Fix-it"})).unwrap();
     assert_eq!(snapshot["project"]["kind"], "fix_it");
