@@ -485,3 +485,37 @@ fn journal_survives_actual_process_restart() {
         .unwrap();
     assert!(next.generation > record.generation);
 }
+
+#[test]
+fn corrupt_generation_metadata_never_reuses_an_old_cleanup_token() {
+    for malformed in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = journal_at(dir.path());
+        let project = dir.path().join("project.byron");
+        let first = journal
+            .record(&project, "scene-safe", "old draft", "base", 0)
+            .unwrap();
+        assert!(journal
+            .discard(&project, "scene-safe", first.generation)
+            .unwrap());
+        let watermark = journal.test_entry_dir(&project).join("scene-safe.gen");
+        if malformed {
+            fs::write(&watermark, "not a generation").unwrap();
+        } else {
+            fs::remove_file(&watermark).unwrap();
+            fs::create_dir(&watermark).unwrap();
+        }
+        let result = journal.record(&project, "scene-safe", "new draft", "base", 0);
+        assert!(
+            result.is_err(),
+            "invalid/unreadable persisted generation must be visible, never reset and reuse {}",
+            first.generation
+        );
+        assert!(journal.read(&project, "scene-safe").unwrap().is_none());
+        if malformed {
+            assert_eq!(fs::read_to_string(&watermark).unwrap(), "not a generation");
+        } else {
+            assert!(watermark.is_dir());
+        }
+    }
+}

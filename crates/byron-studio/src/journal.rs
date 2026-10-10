@@ -35,6 +35,12 @@ pub const JOURNAL_VERSION: u32 = 1;
 /// Upper bound for scene ids used as journal file names.
 const MAX_SCENE_ID_LEN: usize = 128;
 
+fn next_generation(current: u64) -> Result<u64> {
+    current
+        .checked_add(1)
+        .context("Draft journal generation exhausted")
+}
+
 /// One persisted unsaved draft.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftRecord {
@@ -240,11 +246,20 @@ impl DraftJournal {
         canonical.to_string_lossy().into_owned()
     }
 
-    fn read_high_water(&self, project_path: &Path, scene_id: &str) -> u64 {
-        fs::read_to_string(self.high_water_path(project_path, scene_id))
-            .ok()
-            .and_then(|text| text.trim().parse::<u64>().ok())
-            .unwrap_or(0)
+    fn read_high_water(&self, project_path: &Path, scene_id: &str) -> Result<u64> {
+        let path = self.high_water_path(project_path, scene_id);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!("Reading draft journal generation {}", path.display())
+                })
+            }
+        };
+        text.trim()
+            .parse()
+            .with_context(|| format!("Invalid draft journal generation {}", path.display()))
     }
 
     /// Persists the generation high-water mark BEFORE any state change, so a
@@ -354,7 +369,7 @@ impl DraftJournal {
             // above) is cleared; a high-water bump keeps its generation from
             // ever matching a future entry.
             if stored.is_some() {
-                self.write_high_water(project_path, scene_id, stored_generation + 1)?;
+                self.write_high_water(project_path, scene_id, next_generation(stored_generation)?)?;
                 self.remove_entry(&entry)?;
                 sync_dir(&dir);
             }
@@ -370,9 +385,9 @@ impl DraftJournal {
         }
         // Monotonic assignment: never reuse a generation, even after deletes.
         let high_water = self
-            .read_high_water(project_path, scene_id)
+            .read_high_water(project_path, scene_id)?
             .max(stored_generation);
-        let generation = high_water + 1;
+        let generation = next_generation(high_water)?;
         let record = DraftRecord {
             version: JOURNAL_VERSION,
             project_path: project,
@@ -484,7 +499,7 @@ impl DraftJournal {
         if record.generation == expected_generation && record.draft == saved_text {
             // Bump the high-water mark first: this generation must never
             // match a future entry even if the process dies mid-clear.
-            self.write_high_water(project_path, scene_id, record.generation + 1)?;
+            self.write_high_water(project_path, scene_id, next_generation(record.generation)?)?;
             self.remove_entry(&entry)?;
             sync_dir(&self.project_dir(project_path));
             Ok(true)
@@ -514,7 +529,7 @@ impl DraftJournal {
             return Ok(false);
         };
         if record.generation == expected_generation {
-            self.write_high_water(project_path, scene_id, record.generation + 1)?;
+            self.write_high_water(project_path, scene_id, next_generation(record.generation)?)?;
             self.remove_entry(&entry)?;
             sync_dir(&self.project_dir(project_path));
             Ok(true)
