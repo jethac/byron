@@ -6,6 +6,7 @@
 //! Notebook fields (`notes`, `summary`) are never selected for non-Author
 //! scopes.
 
+pub mod checker;
 pub mod chunker;
 pub mod error;
 pub mod ids;

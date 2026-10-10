@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2997d4eabaf5d98420f4bbd05017835644aa3584f3f9de6ee52b79466622eaf6 # shrinks to aliases = [], facts = [], threads = [], nodes = [], markers = [(None, Some(0))], scene_a = Position { book: 1, chapter: 0, scene: 0, para: None }, scene_b = Position { book: 1, chapter: 0, scene: 0, para: None }, text_a = "Alpha", text_b = "Alpha"
