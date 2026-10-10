@@ -275,3 +275,24 @@ it('reloads a fork-shared thread form when the canonical project changes', () =>
   expect((screen.getByLabelText('Edit notes') as HTMLTextAreaElement).value).toBe('Fork notes');
   expect((screen.getByLabelText(/paid at/i) as HTMLInputElement).value).toBe('2.8.0');
 });
+
+
+describe('Ledger promotion form transition', () => {
+  it('keeps the promoted selection editable and settleable without selecting another thread', async () => {
+    const { fn } = fakeInvoke((_cmd, args) => {
+      const current = useProjectStore.getState().snapshot!;
+      const thread = args?.thread;
+      return { ...current, threads: current.threads.map((old) => old.id === 'T-2' ? thread : old) };
+    });
+    setApi(apiWith(fn));
+    render(<LedgerPanel />);
+    fireEvent.click(screen.getByText('Harbour lights'));
+    fireEvent.change(screen.getByLabelText(/promote at/i), { target: { value: '2.5.1' } });
+    fireEvent.click(screen.getByRole('button', { name: /promote to thread/i }));
+    await waitFor(() => expect(screen.getByLabelText(/edit title/i)).toHaveValue('Harbour lights'));
+    expect(screen.getByLabelText(/edit opened at/i)).toHaveValue('2.5.1');
+    expect(screen.getByLabelText(/edit notes/i)).toHaveValue('maybe a motif');
+    expect(screen.getByRole('button', { name: /mark paid/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /drop thread/i })).toBeEnabled();
+  });
+});

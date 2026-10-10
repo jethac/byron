@@ -68,9 +68,11 @@ export function LedgerPanel() {
   const [settleError, setSettleError] = useState<string | null>(null);
 
   const selected = snapshot?.threads.find((t) => t.id === selectedThreadId) ?? null;
+  const selectedIsBunny = selected?.status === 'bunny';
 
   // Seed the detail form from the selected thread whenever the selection
-  // changes. Failed saves re-render the same form values untouched.
+  // changes or a selected bunny becomes a positioned thread. Failed saves
+  // and unrelated snapshot updates retain the author's current form input.
   useEffect(() => {
     const thread = useProjectStore
       .getState()
@@ -90,7 +92,7 @@ export function LedgerPanel() {
     setEditError(null);
     setSettleError(null);
     setSettlePaidAt(thread?.paid_at ? positionInput(thread.paid_at) : '');
-  }, [selectedThreadId, projectPath]);
+  }, [selectedThreadId, projectPath, selectedIsBunny]);
 
   if (!snapshot) {
     return <p className="muted">Open a project to work with threads.</p>;
