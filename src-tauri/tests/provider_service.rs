@@ -6,6 +6,12 @@
 //! belongs to the coordinator lane; these tests compile it standalone with
 //! the same dependencies it will have there.
 
+#[path = "../src/commands.rs"]
+// Included so provider_commands can verify request origins against the
+// real StudioState (the same type the coordinator-owned lib registers).
+#[allow(dead_code)]
+mod commands;
+
 #[path = "../src/provider_commands.rs"]
 mod provider_commands;
 
@@ -14,7 +20,10 @@ use std::sync::Arc;
 use byron_providers::{
     ProviderConfig, ProviderKind, Role, RoleBinding, RoleSettings, SamplingParams,
 };
-use provider_commands::{ExecuteRequest, KeyStore, ProviderOperation, ProviderState};
+use commands::StudioState;
+use provider_commands::{
+    ExecuteRequest, KeyStore, ProviderOperation, ProviderState, RequestOrigin,
+};
 use serde_json::{json, Value};
 
 // ---------------------------------------------------------------- mock HTTP
@@ -214,6 +223,7 @@ fn execute_request_with_revision(
         max_output_tokens,
         messages,
         revision,
+        origin: RequestOrigin::default(),
     }
 }
 
@@ -994,11 +1004,20 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
     let dir = tempfile::tempdir().unwrap();
     let mock = mock::MockServer::start(chat_ok("Answer"));
     let app = mock_builder()
+        .manage(StudioState::new())
         .manage(ProviderState::with_key_store(
             dir.path().to_path_buf(),
             Arc::new(MemoryKeys::default()),
         ))
         .invoke_handler(tauri::generate_handler![
+            commands::create_series,
+            commands::open_series,
+            commands::fork_series,
+            commands::close_series,
+            commands::create_scene,
+            commands::save_scene,
+            commands::upsert_entity,
+            commands::upsert_fact,
             provider_commands::provider_settings,
             provider_commands::provider_save_config,
             provider_commands::provider_remove_config,
@@ -1009,6 +1028,8 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
             provider_commands::provider_delete_key,
             provider_commands::provider_execute,
             provider_commands::provider_cancel,
+            provider_commands::provider_capture_result,
+            provider_commands::provider_accept_suggestion,
         ])
         .build(mock_context(noop_assets()))
         .unwrap();
@@ -1061,6 +1082,17 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
         "settings payload shape"
     );
 
+    // Assistance runs inside a project: origin identity is required and
+    // verified against the actually open project.
+    let project_dir = tempfile::tempdir().unwrap();
+    let project_path = project_dir.path().join("origin.byron");
+    invoke(
+        &view,
+        "create_series",
+        json!({ "path": project_path, "title": "Origin", "kind": "original" }),
+    )
+    .unwrap();
+
     let response = invoke(
         &view,
         "provider_execute",
@@ -1072,6 +1104,7 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
                 "model": "test-model",
                 "max_output_tokens": 9999,
                 "revision": revision,
+                "origin": { "project_path": project_path },
                 "messages": [
                     { "role": "system", "content": "system text" },
                     { "role": "user", "content": "user question" }
@@ -1081,6 +1114,22 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
     )
     .unwrap();
     assert_eq!(response["text"], "Answer");
+    assert_eq!(response["request_id"], "ipc-1");
+    assert_eq!(
+        response["origin"]["project_path"],
+        json!(project_path.to_string_lossy())
+    );
+
+    // The executed request can be captured into its own project's
+    // notebook through the project-bound command.
+    let snapshot = invoke(
+        &view,
+        "provider_capture_result",
+        json!({ "capture": { "request_id": "ipc-1", "body": "Captured answer", "project_path": project_path
+         } }),
+    )
+    .unwrap();
+    assert_eq!(snapshot["notebook"][0]["body"], "Captured answer");
 
     // The stored key must not appear anywhere in the settings payload.
     let settings = invoke(&view, "provider_settings", json!({})).unwrap();
@@ -1095,4 +1144,715 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
 
     let removed = invoke(&view, "provider_remove_config", json!({ "name": "local" })).unwrap();
     assert!(removed["settings"]["providers"].as_object().unwrap().is_empty());
+}
+
+// ================================================== project-bound results
+
+/// End-to-end harness for the project-bound commands: real Tauri handlers,
+/// a real StudioState, on-disk SQLite projects and the fake HTTP server.
+mod bound {
+    use super::*;
+    use tauri::{
+        ipc::{CallbackFn, InvokeBody},
+        test::{
+            get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY,
+        },
+        webview::InvokeRequest,
+        WebviewWindow,
+    };
+
+    pub struct Harness {
+        pub view: WebviewWindow<MockRuntime>,
+        pub mock: mock::MockServer,
+        /// Provider settings dir and project tempdirs, kept alive for the
+        /// whole test.
+        _tempdirs: Vec<tempfile::TempDir>,
+    }
+
+    impl Harness {
+        pub fn start(responder: impl Fn(&mock::Request) -> (u16, String) + Send + Sync + 'static) -> Self {
+            let mock = mock::MockServer::start(responder);
+            let config_dir = tempfile::tempdir().unwrap();
+            let app = mock_builder()
+                .manage(StudioState::new())
+                .manage(ProviderState::with_key_store(
+                    config_dir.path().to_path_buf(),
+                    Arc::new(MemoryKeys::default()),
+                ))
+                .invoke_handler(tauri::generate_handler![
+                    commands::create_series,
+                    commands::open_series,
+                    commands::fork_series,
+                    commands::close_series,
+                    commands::create_scene,
+                    commands::save_scene,
+                    commands::upsert_entity,
+                    commands::upsert_fact,
+                    provider_commands::provider_settings,
+                    provider_commands::provider_save_config,
+                    provider_commands::provider_save_binding,
+                    provider_commands::provider_execute,
+                    provider_commands::provider_cancel,
+                    provider_commands::provider_capture_result,
+                    provider_commands::provider_accept_suggestion,
+                ])
+                .build(mock_context(noop_assets()))
+                .unwrap();
+            let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+                .build()
+                .unwrap();
+            Harness {
+                view,
+                mock,
+                _tempdirs: vec![config_dir],
+            }
+        }
+
+        pub fn invoke(&self, command: &str, body: Value) -> Result<Value, Value> {
+            get_ipc_response(
+                &self.view,
+                InvokeRequest {
+                    cmd: command.into(),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: InvokeBody::Json(body),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .map(|response| response.deserialize().unwrap())
+        }
+
+        pub fn configure(&self) {
+            self.invoke(
+                "provider_save_config",
+                json!({ "config": {
+                    "name": "local",
+                    "kind": "open_ai_compatible",
+                    "base_url": self.mock.base_url,
+                    "model": "test-model",
+                    "key_ref": null
+                } }),
+            )
+            .unwrap();
+            self.invoke(
+                "provider_save_binding",
+                json!({ "binding": {
+                    "role": "ask",
+                    "provider": "local",
+                    "model": "test-model",
+                    "budget_tokens": 512,
+                    "params": {}
+                } }),
+            )
+            .unwrap();
+            self.invoke(
+                "provider_save_binding",
+                json!({ "binding": {
+                    "role": "extractor",
+                    "provider": "local",
+                    "model": "test-model",
+                    "budget_tokens": 512,
+                    "params": {}
+                } }),
+            )
+            .unwrap();
+        }
+
+        /// Creates a project with one saved scene and one entity, via the
+        /// real commands, and returns (canonical path, scene id, scene text).
+        pub fn create_project(&mut self, name: &str) -> (String, String, String) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(name);
+            self._tempdirs.push(dir);
+            let snapshot = self
+                .invoke(
+                    "create_series",
+                    json!({ "path": path, "title": name, "kind": "original" }),
+                )
+                .unwrap();
+            let created = self
+                .invoke(
+                    "create_scene",
+                    json!({ "title": "Scene", "position": {"book":1,"chapter":1,"scene":1,"para":null} }),
+                )
+                .unwrap();
+            let scene_id = created["scenes"][0]["id"].as_str().unwrap().to_string();            let scene_text = "The pilot lands hard on the runway.";
+            self.invoke("save_scene", json!({ "id": scene_id, "text": scene_text }))
+                .unwrap();
+            self.invoke(
+                "upsert_entity",
+                json!({ "entity": { "id": "e1", "kind": "character", "canonical": "Pilot", "notes": "" } }),
+            )
+            .unwrap();
+            (snapshot["project"]["path"].as_str().unwrap().to_string(), scene_id, scene_text.to_string())
+        }
+
+        pub fn revision(&self) -> u64 {
+            self.invoke("provider_settings", json!({})).unwrap()["revision"]
+                .as_u64()
+                .unwrap()
+        }
+    }
+}
+
+fn ask_origin(project_path: &str) -> Value {
+    json!({ "project_path": project_path })
+}
+
+fn extract_origin(project_path: &str, scene_id: &str, scene_text: &str) -> Value {
+    json!({ "project_path": project_path, "scene_id": scene_id, "scene_text": scene_text })
+}
+
+fn run_execute(h: &bound::Harness, request: Value) -> Result<Value, Value> {
+    h.invoke("provider_execute", json!({ "request": request }))
+}
+
+#[test]
+fn executed_results_carry_project_origin_and_capture_into_the_own_project() {
+    let mut h = bound::Harness::start(chat_ok("Useful answer"));
+    h.configure();
+    let (path, _scene_id, _scene_text) = h.create_project("own-project");
+    let revision = h.revision();
+
+    let result = run_execute(
+        &h,
+        json!({
+            "request_id": "origin-1",
+            "operation": "ask",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": ask_origin(&path),
+            "messages": ask_messages()
+        }),
+    )
+    .expect("execute");
+    assert_eq!(result["request_id"], "origin-1");
+    assert_eq!(result["origin"]["project_path"], path.as_str());
+    assert_eq!(result["text"], "Useful answer");
+    assert_eq!(result["model"], "test-model");
+
+    // Capture into the originating project: allowed, and only there.
+    let snapshot = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "origin-1", "body": "Keep this answer", "project_path": path  } }),
+        )
+        .expect("capture into own project");
+    assert_eq!(snapshot["notebook"][0]["body"], "Keep this answer");
+}
+
+#[test]
+fn capture_rejects_after_opening_another_project_and_leaves_no_writes() {
+    let mut h = bound::Harness::start(chat_ok("Answer"));
+    h.configure();
+    let (path_a, _s, _t) = h.create_project("project-a");
+    let (_path_b, _s2, _t2) = h.create_project("project-b"); // now open
+    let revision = h.revision();
+
+    // The request belongs to project A, but B was opened afterwards — the
+    // scratch result may stay visible but must never write into B (or A).
+    let result = run_execute(
+        &h,
+        json!({
+            "request_id": "switch-1",
+            "operation": "ask",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": ask_origin(&path_a),
+            "messages": ask_messages()
+        }),
+    );
+    // create_project for B happened after the origin check would have
+    // seen A; execute itself ran while B was open, so the origin no
+    // longer matches: the backend refuses before any network call.
+    assert!(result.is_err(), "execute with a switched project must be refused");
+    let message = result.unwrap_err();
+    let text = message.as_str().unwrap_or_default().to_lowercase();
+    assert!(text.contains("changed") || text.contains("no project"), "clear error: {message}");
+
+    // No capture is possible: the request never executed.
+    let error = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "switch-1", "body": "x", "project_path": path_a  } }),
+        )
+        .expect_err("unknown request");
+    assert!(error.as_str().unwrap().contains("Unknown or expired"));
+
+    // And a capture that does match a real request cannot land in B.
+    let (path_c, _s3, _t3) = h.create_project("project-c");
+    let revision = h.revision();
+    run_execute(
+        &h,
+        json!({
+            "request_id": "switch-2",
+            "operation": "ask",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": ask_origin(&path_c),
+            "messages": ask_messages()
+        }),
+    )
+    .expect("execute against the current project");
+    let (_path_d, _s4, _t4) = h.create_project("project-d");
+    let error = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "switch-2", "body": "stolen", "project_path": path_c  } }),
+        )
+        .expect_err("capture after opening another project must be rejected");
+    assert!(
+        error.as_str().unwrap().contains("changed"),
+        "clear rejection: {error}"
+    );
+    // Project C is untouched: reopening it shows an empty notebook.
+    let reopened = h.invoke("open_series", json!({ "path": path_c })).unwrap();
+    assert_eq!(
+        reopened["notebook"].as_array().unwrap().len(),
+        0,
+        "a rejected capture must leave no writes anywhere"
+    );
+}
+
+#[test]
+fn capture_rejects_with_no_project_open_or_wrong_path() {
+    let mut h = bound::Harness::start(chat_ok("Answer"));
+    h.configure();
+    let (path, _s, _t) = h.create_project("capture-target");
+    let revision = h.revision();
+    run_execute(
+        &h,
+        json!({
+            "request_id": "cap-1",
+            "operation": "ask",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": ask_origin(&path),
+            "messages": ask_messages()
+        }),
+    )
+    .expect("execute");
+
+    // No project open (closed): nothing can be captured.
+    h.invoke("close_series", json!({})).unwrap();
+    let error = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "cap-1", "body": "note", "project_path": path  } }),
+        )
+        .expect_err("no project open");
+    assert_eq!(error, json!("No project open"));
+
+    // Wrong claimed path with a project open: rejected with no writes.
+    h.create_project("other");
+    let error = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "cap-1", "body": "note", "project_path": "/somewhere/else"  } }),
+        )
+        .expect_err("wrong path");
+    assert!(error.as_str().unwrap().contains("changed"), "{error}");
+
+    // Unknown request id: rejected.
+    let error = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "never-ran", "body": "note", "project_path": path  } }),
+        )
+        .expect_err("unknown request");
+    assert!(error.as_str().unwrap().contains("Unknown or expired"));
+}
+
+fn extraction_response() -> String {
+    json!({
+        "facts": [
+            {
+                "id": "model-supplied-fact-id",
+                "subject": "e1",
+                "predicate": "lands",
+                "object": { "literal": "on the runway" },
+                "true_from": "1.1.1",
+                "revealed_at": "1.1.1"
+            },
+            {
+                "subject": "e1",
+                "predicate": "trusts",
+                "object": { "entity": "e1" },
+                "true_from": "1.1.1",
+                "revealed_at": "1.1.1"
+            }
+        ]
+    })
+    .to_string()
+}
+
+fn run_extract(h: &bound::Harness, request_id: &str, path: &str, scene_id: &str, scene_text: &str) -> Value {
+    let revision = h.revision();
+    run_execute(
+        h,
+        json!({
+            "request_id": request_id,
+            "operation": "extract",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 512,
+            "revision": revision,
+            "origin": extract_origin(path, scene_id, scene_text),
+            "messages": [
+                { "role": "system", "content": "extract" },
+                { "role": "user", "content": scene_text }
+            ]
+        }),
+    )
+    .expect("extract execute")
+}
+
+fn accept(index: usize, path: &str, scene_id: &str, scene_text: &str) -> Value {
+    json!({
+        "request_id": "extract-1",
+        "suggestion_index": index,
+        "suggestion": {
+            "subject": "e1",
+            "predicate": if index == 0 { "lands" } else { "trusts" },
+            "object": if index == 0 {
+                json!({ "literal": "on the runway" })
+            } else {
+                json!({ "entity": "e1" })
+            },
+            "true_from": { "book": 1, "chapter": 1, "scene": 1 },
+            "revealed_at": { "book": 1, "chapter": 1, "scene": 1 }
+        },
+        "project_path": path,
+        "scene_id": scene_id,
+        "scene_text": scene_text
+    })
+}
+
+#[test]
+fn accepting_a_suggestion_creates_a_new_backend_fact_with_trusted_provenance() {
+    let mut h = bound::Harness::start(|_request| {
+        (
+            200,
+            json!({ "choices": [{ "message": { "content": extraction_response() } }], "model": "test-model" })
+                .to_string(),
+        )
+    });
+    h.configure();
+    let (path, scene_id, scene_text) = h.create_project("extract-target");
+    run_extract(&h, "extract-1", &path, &scene_id, &scene_text);
+
+    let snapshot = h
+        .invoke("provider_accept_suggestion", json!({ "accept": accept(0, &path, &scene_id, &scene_text) }))
+        .expect("accept");
+    let facts = snapshot["facts"].as_array().unwrap();
+    assert_eq!(facts.len(), 1, "exactly one new fact");
+    let fact = &facts[0];
+    // The model-supplied id is never honored: a fresh backend id.
+    assert_ne!(fact["id"], "model-supplied-fact-id");
+    assert!(fact["id"].as_str().unwrap().len() >= 26, "ULID-shaped id");
+    assert_eq!(fact["confidence"], "proposed");
+    assert_eq!(
+        fact["provenance"],
+        json!({ "extracted": { "model": "test-model", "chunk": null } })
+    );
+    assert_eq!(fact["subject"], "e1");
+    assert_eq!(fact["predicate"], "lands");
+    assert_eq!(fact["object"], json!({ "literal": "on the runway" }));
+
+    // A second acceptance of the same suggestion is refused.
+    let error = h
+        .invoke("provider_accept_suggestion", json!({ "accept": accept(0, &path, &scene_id, &scene_text) }))
+        .expect_err("double accept");
+    assert!(error.as_str().unwrap().contains("already"), "{error}");
+
+    // The other suggestion can still be accepted individually.
+    let snapshot = h
+        .invoke("provider_accept_suggestion", json!({ "accept": accept(1, &path, &scene_id, &scene_text) }))
+        .expect("accept second");
+    assert_eq!(snapshot["facts"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn accepting_rejects_after_manual_edit_or_project_switch_with_no_writes() {
+    let mut h = bound::Harness::start(|_request| {
+        (
+            200,
+            json!({ "choices": [{ "message": { "content": extraction_response() } }], "model": "test-model" })
+                .to_string(),
+        )
+    });
+    h.configure();
+    let (path, scene_id, scene_text) = h.create_project("extract-edit");
+    run_extract(&h, "extract-1", &path, &scene_id, &scene_text);
+
+    // Manual edit + save of the source scene: the suggestion must not apply.
+    h.invoke(
+        "save_scene",
+        json!({ "id": scene_id, "text": "The pilot lands hard on the runway. EDITED." }),
+    )
+    .unwrap();
+    let error = h
+        .invoke("provider_accept_suggestion", json!({ "accept": accept(0, &path, &scene_id, &scene_text) }))
+        .expect_err("edited source");
+    assert!(
+        error.as_str().unwrap().contains("edited"),
+        "clear rejection: {error}"
+    );
+
+    // Restore the exact saved text: acceptance works again (identity verified).
+    h.invoke("save_scene", json!({ "id": scene_id, "text": scene_text })).unwrap();
+    let snapshot = h
+        .invoke("provider_accept_suggestion", json!({ "accept": accept(0, &path, &scene_id, &scene_text) }))
+        .expect("accept after restoring the scene");
+    assert_eq!(snapshot["facts"].as_array().unwrap().len(), 1);
+
+    // Project switch: the remaining suggestion cannot be written elsewhere.
+    let (_other, _s2, _t2) = h.create_project("extract-other");
+    let error = h
+        .invoke("provider_accept_suggestion", json!({ "accept": accept(1, &path, &scene_id, &scene_text) }))
+        .expect_err("wrong project");
+    assert!(error.as_str().unwrap().contains("changed"), "{error}");
+
+    // Closed project: rejected.
+    h.invoke("close_series", json!({})).unwrap();
+    let error = h
+        .invoke("provider_accept_suggestion", json!({ "accept": accept(1, &path, &scene_id, &scene_text) }))
+        .expect_err("no project");
+    assert_eq!(error, json!("No project open"));
+}
+
+#[test]
+fn accepting_rejects_non_extraction_requests_and_invalid_entity_references() {
+    let mut h = bound::Harness::start(|_request| {
+        (
+            200,
+            json!({ "choices": [{ "message": { "content": extraction_response() } }], "model": "test-model" })
+                .to_string(),
+        )
+    });
+    h.configure();
+    let (path, scene_id, scene_text) = h.create_project("extract-validate");
+
+    // An ask request can never be accepted into canon.
+    let revision = h.revision();
+    run_execute(
+        &h,
+        json!({
+            "request_id": "ask-only",
+            "operation": "ask",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": ask_origin(&path),
+            "messages": ask_messages()
+        }),
+    )
+    .expect("ask");
+    let mut wrong_operation = accept(0, &path, &scene_id, &scene_text);
+    wrong_operation["request_id"] = json!("ask-only");
+    let error = h
+        .invoke("provider_accept_suggestion", json!({ "accept": wrong_operation }))
+        .expect_err("ask is not extract");
+    assert!(error.as_str().unwrap().contains("extraction"), "{error}");
+
+    // Extraction with an unknown subject entity: rejected, nothing written.
+    run_extract(&h, "extract-1", &path, &scene_id, &scene_text);
+    let mut ghost = accept(0, &path, &scene_id, &scene_text);
+    ghost["suggestion"]["subject"] = json!("ghost-entity");
+    let ghost_error = h
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": ghost }),
+        )
+        .expect_err("unknown subject");
+    assert!(
+        ghost_error.as_str().unwrap().contains("does not exist"),
+        "entity validation error: {ghost_error}"
+    );
+
+    // The rejected acceptance must not have burned the suggestion: a valid
+    // acceptance of the same index still works.
+    let snapshot = h
+        .invoke("provider_accept_suggestion", json!({ "accept": accept(0, &path, &scene_id, &scene_text) }))
+        .expect("valid acceptance after a rejected one");
+    assert_eq!(snapshot["facts"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn execute_rejects_a_stale_or_missing_project_origin_before_http() {
+    let mut h = bound::Harness::start(chat_ok("unused"));
+    h.configure();
+    let (_path, _s, _t) = h.create_project("origin-guard");
+    let revision = h.revision();
+
+    // No project context at all: refused.
+    let error = run_execute(
+        &h,
+        json!({
+            "request_id": "origin-0",
+            "operation": "ask",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": { "project_path": "" },
+            "messages": ask_messages()
+        }),
+    )
+    .expect_err("empty origin");
+    assert!(error.as_str().unwrap().contains("project"), "{error}");
+    assert!(h.mock.requests().is_empty(), "no network without a project");
+
+    // A project path that is not the open one: refused.
+    let error = run_execute(
+        &h,
+        json!({
+            "request_id": "origin-2",
+            "operation": "ask",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": ask_origin("/not/the/open/project"),
+            "messages": ask_messages()
+        }),
+    )
+    .expect_err("wrong origin");
+    assert!(error.as_str().unwrap().contains("changed"), "{error}");
+    assert!(h.mock.requests().is_empty(), "stale origin must not reach the network");
+
+    // Scene text changed after the preview: refused before HTTP.
+    let (path, scene_id, _scene_text) = h.create_project("origin-scene");
+    h.invoke(
+        "save_scene",
+        json!({ "id": scene_id, "text": "The scene changed after the preview." }),
+    )
+    .unwrap();
+    let revision = h.revision();
+    let error = run_execute(
+        &h,
+        json!({
+            "request_id": "origin-3",
+            "operation": "critique",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": extract_origin(&path, &scene_id, "The old preview text."),
+            "messages": [
+                { "role": "user", "content": "critique" }
+            ]
+        }),
+    )
+    .expect_err("scene changed after preview");
+    assert!(error.as_str().unwrap().contains("edited"), "{error}");
+    assert!(h.mock.requests().is_empty(), "stale scene must not reach the network");
+}
+
+/// The coordinator-mandated race: a response still in flight while the
+/// project is switched (open/fork). The delayed completion must not be
+/// capturable into the wrong project.
+#[test]
+fn delayed_response_cannot_be_captured_after_open_or_fork() {
+    // A server that answers only after a delay, so the switch happens
+    // while the request is genuinely in flight.
+    let mut h = bound::Harness::start(|_request| {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        (200, json!({ "choices": [{ "message": { "content": "Late answer" } }], "model": "test-model" }).to_string())
+    });
+    h.configure();
+    let (path_a, _s, _t) = h.create_project("race-a");
+    let revision = h.revision();
+    let request = json!({
+        "request_id": "race-1",
+        "operation": "ask",
+        "provider": "local",
+        "model": "test-model",
+        "max_output_tokens": 64,
+        "revision": revision,
+        "origin": ask_origin(&path_a),
+        "messages": ask_messages()
+    });
+
+    let view = h.view.clone();
+    let handle = std::thread::spawn(move || {
+        use tauri::{
+            ipc::{CallbackFn, InvokeBody},
+            test::{get_ipc_response, INVOKE_KEY},
+            webview::InvokeRequest,
+        };
+        get_ipc_response(
+            &view,
+            InvokeRequest {
+                cmd: "provider_execute".into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: InvokeBody::Json(json!({ "request": request })),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|response| response.deserialize::<Value>().unwrap())
+    });
+
+    // Wait for the request to actually reach the server, then fork the
+    // open project (replacing the studio state exactly like open would).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.mock.requests().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "request never reached the server");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let fork_dir = tempfile::tempdir().unwrap();
+    let fork_path = fork_dir.path().join("race-fork");
+    let forked = h
+        .invoke(
+            "fork_series",
+            json!({ "path": fork_path, "title": "Fork" }),
+        )
+        .expect("fork while request is in flight");
+    assert_eq!(forked["project"]["kind"], "fix_it");
+    let forked_path = forked["project"]["path"].as_str().unwrap().to_string();
+
+    // The response completes after the fork. Its origin still points at
+    // the forked-from project, so a capture must reject on either path.
+    let result = handle.join().expect("execute thread").expect("execute");
+    assert_eq!(result["text"], "Late answer");
+
+    let error = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "race-1", "body": "late", "project_path": path_a  } }),
+        )
+        .expect_err("capture after fork must be rejected");
+    assert!(error.as_str().unwrap().contains("changed"), "{error}");
+    let error = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "race-1", "body": "late", "project_path": forked_path  } }),
+        )
+        .expect_err("capture into the fork must be rejected");
+    assert!(error.as_str().unwrap().contains("changed"), "{error}");
+
+    // Reopening the original project (unchanged scene) makes a safe
+    // capture possible again — explicitly identified, verified.
+    h.invoke("open_series", json!({ "path": path_a })).unwrap();
+    let snapshot = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "race-1", "body": "late", "project_path": path_a  } }),
+        )
+        .expect("capture is safe again inside the identified original project");
+    assert_eq!(snapshot["notebook"][0]["body"], "late");
 }

@@ -17,7 +17,7 @@
 //! - Every error is a plain, redacted string: no URL credentials, no key
 //!   values, no provider response bodies.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -25,9 +25,12 @@ use byron_providers::{
     CompletionRequest, CompletionResponse, Message, OpenAiCompatibleProvider, Provider,
     ProviderConfig, Role, RoleBinding, RoleSettings,
 };
+use byron_studio::{Confidence, Fact, FactObject, ProjectSnapshot, Provenance, StudioProject};
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::{spawn, JoinHandle};
 use tauri::State;
+
+use crate::commands::StudioState;
 
 /// Hard cap on the total character count of all approved messages. The
 /// frontend bounds its context further; this is the backend backstop.
@@ -84,6 +87,109 @@ pub struct ExecuteRequest {
     /// revision has moved on.
     #[serde(default)]
     pub revision: u64,
+    /// Where the approved context came from: the canonical project path
+    /// and, for critique/extraction, the exact saved scene the preview
+    /// sent. Recorded with the result so a scratch entry can never be
+    /// captured or accepted into a different project or edited scene.
+    pub origin: RequestOrigin,
+}
+
+/// The project/scene identity a prepared request belongs to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestOrigin {
+    /// Canonical project path at prepare time. Empty means "no project
+    /// was open", which the backend refuses to execute against.
+    pub project_path: String,
+    /// Critique/extraction only: the scene the saved text came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_id: Option<String>,
+    /// Critique/extraction only: the exact saved scene text that was
+    /// shown in the preview and sent to the provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_text: Option<String>,
+}
+
+/// The outcome of an executed request, returned to the caller. Carries
+/// the originating identity so the frontend's scratch entries are
+/// visibly project-bound, and so delayed captures/acceptances can be
+/// validated against the executed request instead of frontend claims.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExecutedResult {
+    pub request_id: String,
+    pub operation: ProviderOperation,
+    pub origin: RequestOrigin,
+    pub provider: String,
+    pub model: String,
+    pub text: String,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+}
+
+/// Backend record of a completed request, used to validate delayed
+/// captures and suggestion acceptances. `model` is the model the
+/// backend actually sent to — the trusted provenance value.
+#[derive(Debug)]
+struct ExecutedRecord {
+    origin: RequestOrigin,
+    operation: ProviderOperation,
+    model: String,
+    accepted: Mutex<HashSet<usize>>,
+}
+
+/// Bounded session memory of executed requests.
+const EXECUTED_HISTORY: usize = 64;
+
+/// Request to capture a completed response into the active project's
+/// notebook. `project_path` must echo the request's originating project;
+/// the backend verifies both against the actually open project under the
+/// studio lock before writing anything.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CaptureRequest {
+    pub request_id: String,
+    pub body: String,
+    pub project_path: String,
+}
+
+/// One extraction suggestion as parsed by the frontend. Entity ids,
+/// positions and text are model output: they are validated against the
+/// project and never trusted (no ids, no existing-fact updates).
+#[derive(Debug, Clone, Deserialize)]
+pub struct SuggestionPayload {
+    pub subject: String,
+    pub predicate: String,
+    pub object: SuggestionObject,
+    pub true_from: SuggestionPosition,
+    pub revealed_at: SuggestionPosition,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum SuggestionObject {
+    Entity { entity: String },
+    Literal { literal: String },
+}
+
+/// Canon positions are `book.chapter.scene` — no paragraph index.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct SuggestionPosition {
+    pub book: u16,
+    pub chapter: u32,
+    pub scene: u16,
+}
+
+/// Request to accept one extraction suggestion into canon. All identity
+/// fields are verified under the studio lock against the executed
+/// request and the actually saved scene before any write.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AcceptSuggestion {
+    pub request_id: String,
+    pub suggestion_index: usize,
+    pub suggestion: SuggestionPayload,
+    pub project_path: String,
+    pub scene_id: String,
+    /// The scene text the author believes is saved; must match both the
+    /// request origin and the project's current saved text.
+    pub scene_text: String,
 }
 
 /// The current settings plus the opaque revision of the effective
@@ -163,6 +269,10 @@ pub struct ProviderService {
     /// silently discarding the author's configuration.
     load_error: Mutex<Option<String>>,
     in_flight: Mutex<HashMap<String, InFlight>>,
+    /// Session memory of completed requests, keyed by request id, used to
+    /// validate delayed capture/acceptance identities.
+    executed: Mutex<HashMap<String, ExecutedRecord>>,
+    executed_order: Mutex<VecDeque<String>>,
 }
 
 #[derive(Clone)]
@@ -230,6 +340,8 @@ impl ProviderService {
             keys,
             load_error: Mutex::new(load_error),
             in_flight: Mutex::new(HashMap::new()),
+            executed: Mutex::new(HashMap::new()),
+            executed_order: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -392,7 +504,7 @@ impl ProviderService {
     /// Execute an author-approved request. The approved `messages` go out
     /// verbatim; provider, model, budget and temperature come from the live
     /// role binding, and the echo is validated against it first.
-    pub async fn execute(&self, request: ExecuteRequest) -> anyhow::Result<CompletionResponse> {
+    pub async fn execute(&self, request: ExecuteRequest) -> anyhow::Result<ExecutedResult> {
         anyhow::ensure!(
             !request.request_id.trim().is_empty(),
             "Provider request is missing its identifier"
@@ -488,9 +600,83 @@ impl ProviderService {
             .expect("in-flight lock")
             .remove(&request_id);
 
-        match outcome {
-            Ok(result) => result,
+        let response: CompletionResponse = match outcome {
+            Ok(result) => result?,
             Err(_closed) => anyhow::bail!("Provider request cancelled"),
+        };
+
+        let result = ExecutedResult {
+            request_id,
+            operation: request.operation,
+            origin: request.origin,
+            provider: request.provider,
+            model: binding.model.clone(),
+            text: response.text.clone(),
+            input_tokens: response.input_tokens,
+            output_tokens: response.output_tokens,
+        };
+        self.record_executed(
+            result.request_id.clone(),
+            ExecutedRecord {
+                origin: result.origin.clone(),
+                operation: result.operation,
+                model: binding.model,
+                accepted: Mutex::new(HashSet::new()),
+            },
+        );
+        Ok(result)
+    }
+
+    /// Remember a completed request so delayed captures and acceptances
+    /// can be validated against what was actually executed (never against
+    /// frontend or model claims). Bounded: the oldest records expire.
+    fn record_executed(&self, request_id: String, record: ExecutedRecord) {
+        let mut executed = self.executed.lock().expect("executed lock");
+        let mut order = self.executed_order.lock().expect("executed order lock");
+        if !executed.contains_key(&request_id) {
+            order.push_back(request_id.clone());
+            while order.len() > EXECUTED_HISTORY {
+                if let Some(oldest) = order.pop_front() {
+                    executed.remove(&oldest);
+                }
+            }
+        }
+        executed.insert(request_id, record);
+    }
+
+    /// A snapshot of a completed request's identity, for validating a
+    /// delayed capture or acceptance.
+    fn executed_identity(&self, request_id: &str) -> Option<(RequestOrigin, ProviderOperation)> {
+        let executed = self.executed.lock().expect("executed lock");
+        executed
+            .get(request_id)
+            .map(|record| (record.origin.clone(), record.operation))
+    }
+
+    /// The trusted model of a completed request — the one the backend
+    /// actually sent to, not a frontend or model echo.
+    fn executed_model(&self, request_id: &str) -> Option<String> {
+        let executed = self.executed.lock().expect("executed lock");
+        executed.get(request_id).map(|record| record.model.clone())
+    }
+
+    /// Marks one suggestion index as accepted. Returns false when the
+    /// index was already accepted, so a repeated acceptance can never
+    /// create a duplicate fact.
+    fn mark_suggestion_accepted(&self, request_id: &str, index: usize) -> bool {
+        let executed = self.executed.lock().expect("executed lock");
+        match executed.get(request_id) {
+            Some(record) => record.accepted.lock().expect("accepted lock").insert(index),
+            None => false,
+        }
+    }
+
+    /// Un-marks a suggestion acceptance after a failed canon write, so a
+    /// transient error does not burn the author's acceptance.
+    fn unmark_suggestion_accepted(&self, request_id: &str, index: usize) {
+        let executed = self.executed.lock().expect("executed lock");
+        if let Some(record) = executed.get(request_id) {
+            record.accepted.lock().expect("accepted lock").remove(&index);
         }
     }
 
@@ -628,7 +814,12 @@ pub async fn provider_delete_key(
 pub async fn provider_execute(
     request: ExecuteRequest,
     state: State<'_, ProviderState>,
-) -> Result<CompletionResponse, String> {
+    studio: State<'_, StudioState>,
+) -> Result<ExecutedResult, String> {
+    // Snapshot check under a short-lived studio lock, released before any
+    // network activity: the prepared request must still belong to the
+    // actually open project and scene.
+    verify_origin(&studio, &request.origin)?;
     let service = Arc::clone(&state.0);
     service
         .execute(request)
@@ -639,4 +830,186 @@ pub async fn provider_execute(
 #[tauri::command]
 pub fn provider_cancel(id: String, state: State<'_, ProviderState>) -> Result<bool, String> {
     Ok(state.0.cancel(id.trim()))
+}
+
+// ------------------------------------------------- project-bound results
+
+/// Verifies, under a short-lived studio lock, that the origin a prepared
+/// request carries still matches the actually open project — and, for
+/// critique/extraction, that the saved scene text is exactly what the
+/// preview showed. No lock is held past this call.
+fn verify_origin(studio: &StudioState, origin: &RequestOrigin) -> Result<(), String> {
+    if origin.project_path.trim().is_empty() {
+        return Err("No project is open — assistance needs the project context".to_string());
+    }
+    let guard = studio
+        .0
+        .lock()
+        .map_err(|_| "studio state poisoned".to_string())?;
+    let project = guard.as_ref().ok_or_else(|| "No project open".to_string())?;
+    ensure_same_project(project, &origin.project_path)?;
+    if let (Some(scene_id), Some(expected)) = (&origin.scene_id, &origin.scene_text) {
+        verify_saved_scene(project, scene_id, expected)?;
+    }
+    Ok(())
+}
+
+/// The project a request belongs to must be exactly the project that is
+/// open now — same canonical path, no substitutions.
+fn ensure_same_project(project: &StudioProject, expected_path: &str) -> Result<(), String> {
+    if project.path().as_os_str() != std::path::Path::new(expected_path).as_os_str() {
+        return Err(
+            "The project changed since this request was prepared — reopen the project and prepare the request again"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// The saved scene must still be exactly the text the preview sent.
+fn verify_saved_scene(
+    project: &StudioProject,
+    scene_id: &str,
+    expected_text: &str,
+) -> Result<(), String> {
+    use byron_studio::SceneId;
+    let scene = project
+        .store()
+        .scene(&SceneId::from_string(scene_id))
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "The scene this request was prepared for no longer exists".to_string())?;
+    if scene.text != expected_text {
+        return Err(
+            "The scene was edited since this request was prepared — review the request and prepare it again"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Captures a completed provider response into the notebook of the
+/// project it belongs to. The request identity, the caller's project
+/// path and the actually open project must all agree under the studio
+/// lock; anything else is rejected with no writes.
+#[tauri::command]
+pub fn provider_capture_result(
+    capture: CaptureRequest,
+    state: State<'_, ProviderState>,
+    studio: State<'_, StudioState>,
+) -> Result<ProjectSnapshot, String> {
+    let body = capture.body.trim().to_string();
+    if body.is_empty() {
+        return Err("Note cannot be empty".to_string());
+    }
+    let (origin, _operation) = state
+        .0
+        .executed_identity(capture.request_id.trim())
+        .ok_or_else(|| "Unknown or expired provider request — nothing was captured".to_string())?;
+
+    let guard = studio
+        .0
+        .lock()
+        .map_err(|_| "studio state poisoned".to_string())?;
+    let project = guard.as_ref().ok_or_else(|| "No project open".to_string())?;
+    ensure_same_project(project, &origin.project_path)?;
+    ensure_same_project(project, &capture.project_path)?;
+    project.capture_note(&body).map_err(|error| error.to_string())
+}
+
+/// Accepts one extraction suggestion into canon. Under the studio lock,
+/// the executed request, the caller's identity and the saved scene must
+/// all match; the backend then creates a brand-new fact with a
+/// backend-generated id, trusted executed-request provenance and
+/// `proposed` confidence. Model-supplied ids are ignored and existing
+/// facts are never updated.
+#[tauri::command]
+pub fn provider_accept_suggestion(
+    accept: AcceptSuggestion,
+    state: State<'_, ProviderState>,
+    studio: State<'_, StudioState>,
+) -> Result<ProjectSnapshot, String> {
+    let (origin, operation) = state
+        .0
+        .executed_identity(accept.request_id.trim())
+        .ok_or_else(|| "Unknown or expired provider request — nothing was accepted".to_string())?;
+    if operation != ProviderOperation::Extract {
+        return Err("Only extraction responses can be accepted into canon".to_string());
+    }
+
+    let guard = studio
+        .0
+        .lock()
+        .map_err(|_| "studio state poisoned".to_string())?;
+    let project = guard.as_ref().ok_or_else(|| "No project open".to_string())?;
+    ensure_same_project(project, &origin.project_path)?;
+    ensure_same_project(project, &accept.project_path)?;
+
+    let origin_scene = origin.scene_id.clone();
+    if origin_scene.as_deref() != Some(accept.scene_id.trim()) {
+        return Err(
+            "The scene this suggestion was extracted from is not the scene you are looking at — prepare the extraction again"
+                .to_string(),
+        );
+    }
+    verify_saved_scene(project, &accept.scene_id, &accept.scene_text)?;
+    verify_saved_scene(project, &accept.scene_id, origin.scene_text.as_deref().unwrap_or(""))?;
+
+    if !state
+        .0
+        .mark_suggestion_accepted(&accept.request_id, accept.suggestion_index)
+    {
+        return Err("This suggestion has already been accepted".to_string());
+    }
+
+    let fact = build_accepted_fact(&accept.suggestion, &state.0, &accept.request_id);
+    match project.upsert_fact(fact) {
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) => {
+            state
+                .0
+                .unmark_suggestion_accepted(&accept.request_id, accept.suggestion_index);
+            Err(error.to_string())
+        }
+    }
+}
+
+/// Builds the canon fact for an accepted suggestion: a fresh
+/// backend-generated id, trusted executed-request model provenance, and
+/// `proposed` confidence. The author promotes it explicitly later.
+fn build_accepted_fact(
+    suggestion: &SuggestionPayload,
+    service: &Arc<ProviderService>,
+    request_id: &str,
+) -> Fact {
+    use byron_studio::{EntityId, FactId, Position};
+    let model = service
+        .executed_model(request_id)
+        .unwrap_or_default();
+    let to_position = |position: &SuggestionPosition| {
+        Position::new(position.book, position.chapter, position.scene)
+    };
+    Fact {
+        id: FactId::new(),
+        subject: EntityId::from_string(suggestion.subject.trim()),
+        predicate: suggestion.predicate.trim().to_string(),
+        object: match &suggestion.object {
+            SuggestionObject::Entity { entity } => {
+                FactObject::Entity(EntityId::from_string(entity.trim()))
+            }
+            SuggestionObject::Literal { literal } => {
+                FactObject::Literal(literal.trim().to_string())
+            }
+        },
+        true_from: to_position(&suggestion.true_from),
+        true_until: None,
+        revealed_at: to_position(&suggestion.revealed_at),
+        known_by: Vec::new(),
+        provenance: Provenance::Extracted {
+            model,
+            chunk: None,
+        },
+        confidence: Confidence::Proposed,
+        note: String::new(),
+        when: None,
+    }
 }
