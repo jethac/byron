@@ -6,8 +6,8 @@ pub mod commands;
 
 pub mod divergence_commands;
 pub mod provider_commands;
-pub mod translator_return_commands;
 pub mod recovery_commands;
+pub mod translator_return_commands;
 
 /// The production command registry, reused by native IPC workflow tests.
 pub fn invoke_handler<R: tauri::Runtime>(
