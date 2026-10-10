@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 mod divergences;
 mod selection;
+pub mod translator_returns;
 
 pub use divergences::{
     DivergenceDecisionInput, DivergenceDecisionState, DivergenceFactLabels, DivergenceKind,
