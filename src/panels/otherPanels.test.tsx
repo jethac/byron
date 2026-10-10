@@ -70,9 +70,10 @@ describe('panels with backend-pending operations', () => {
     expect(screen.queryByText(/pending the formats backend/i)).toBeNull();
   });
 
-  it('Providers explains its unavailable state', () => {
+  it('Providers explains that assistance is optional and needs configuration', () => {
     useProjectStore.getState().hydrate(emptySnapshot());
     render(<ProvidersPanel />);
-    expect(screen.getByText(/role bindings/i)).toBeTruthy();
+    expect(screen.getByText(/no provider configured/i)).toBeTruthy();
+    expect(screen.getAllByText(/optional/i).length).toBeGreaterThan(0);
   });
 });
