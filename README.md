@@ -110,3 +110,7 @@ Reader, Translator, or Drafter kit into a populated author project is refused to
 protect full prose and unredacted canon. Use an Author archive for project updates;
 scoped interchange remains supported into a separate empty store. New exports
 record their scope in both the manifest and kit metadata.
+
+Scoped scene Markdown carries the same provenance: importing its copied prose
+into an existing same-ID scene is refused, while new-scene/empty-project imports
+remain available. Full Author and published manuscript round trips are unchanged.

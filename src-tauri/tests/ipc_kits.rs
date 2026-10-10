@@ -594,4 +594,12 @@ fn scoped_kit_import_cannot_truncate_live_author_prose() {
         "got {error}"
     );
     assert_eq!(invoke(&view, "get_snapshot", json!({})).unwrap(), before);
+    let error = invoke(
+        &view,
+        "import_manuscript",
+        json!({"path":kit.join("prose")}),
+    )
+    .unwrap_err();
+    assert!(error.as_str().unwrap().contains("scoped"), "got {error}");
+    assert_eq!(invoke(&view, "get_snapshot", json!({})).unwrap(), before);
 }

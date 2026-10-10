@@ -363,6 +363,8 @@ pub struct WireNotebook {
 /// single-line JSON object between `---` markers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireScene {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_scope: Option<byron_core::Scope>,
     pub scene_id: String,
     pub position: String,
     #[serde(default)]
@@ -373,6 +375,7 @@ pub struct WireScene {
 impl WireScene {
     pub fn from_model(s: &byron_core::model::Scene) -> Self {
         Self {
+            export_scope: None,
             scene_id: s.id.as_str().to_string(),
             position: pos_to_string(&s.position),
             title: s.title.clone(),

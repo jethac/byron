@@ -54,10 +54,12 @@ pub fn import_markdown(store: &Store, dir: &Path) -> Result<usize> {
     // position is owned by its id (a different id may not claim it).
     let mut occupied: HashMap<Position, String> = HashMap::new();
     let mut base_chapter: u32 = 0;
+    let mut existing_ids = HashSet::new();
     for s in store.scenes(&Scope::Author)? {
         if s.position.book == 1 {
             base_chapter = base_chapter.max(s.position.chapter);
         }
+        existing_ids.insert(s.id.0.clone());
         occupied.insert(s.position, s.id.0.clone());
     }
 
@@ -74,6 +76,14 @@ pub fn import_markdown(store: &Store, dir: &Path) -> Result<usize> {
         if text.starts_with("---\n") {
             let (fm, body) = parse_front_matter_scene(&text)
                 .with_context(|| format!("in {}", file.display()))?;
+            if fm
+                .export_scope
+                .as_ref()
+                .is_some_and(|scope| !scope.is_author())
+                && existing_ids.contains(&fm.scene_id)
+            {
+                bail!("Cannot replace an existing author scene with scoped kit prose. Import a full Author archive or a full manuscript; import scoped fragments only as new scenes in a separate project.");
+            }
             let pos = Position::parse(&fm.position)
                 .with_context(|| format!("in {}: bad position", file.display()))?;
             if !used_ids.insert(fm.scene_id.clone()) {

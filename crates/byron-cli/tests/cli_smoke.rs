@@ -530,6 +530,12 @@ fn canon_sync_refuses_scoped_kit_without_truncating_author_scene() {
     );
     assert_eq!(code, 1, "scoped merge must refuse: {error}");
     assert!(error.contains("Author archive"), "{error}");
+    let (code, _, error) = run(
+        dir.path(),
+        &["import", "md", "reader-kit/prose", "--project", "project"],
+    );
+    assert_eq!(code, 1, "scoped Markdown replacement must refuse: {error}");
+    assert!(error.contains("scoped"), "{error}");
     let store = byron_core::Store::open(dir.path().join("project/canon.db")).unwrap();
     let scenes = store.scenes(&byron_core::Scope::Author).unwrap();
     assert_eq!(scenes.len(), 1);

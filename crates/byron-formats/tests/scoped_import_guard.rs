@@ -97,3 +97,38 @@ fn malformed_or_conflicting_scope_metadata_is_rejected_even_for_empty_store() {
         assert!(fresh.scenes(&Scope::Author).unwrap().is_empty());
     }
 }
+
+#[test]
+fn copied_scoped_prose_cannot_bypass_guard_via_markdown_import() {
+    let (store, _) = manuscript();
+    let before = store.scenes(&Scope::Author).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let kit = dir.path().join("reader");
+    export_series(
+        &store,
+        &Scope::Reader {
+            upto: Position::para_pos(1, 1, 1, 1),
+        },
+        &kit,
+    )
+    .unwrap();
+    let copied = dir.path().join("copied-manuscript");
+    std::fs::create_dir(&copied).unwrap();
+    std::fs::copy(
+        kit.join("prose/book-01/ch-000001/scene-0001.md"),
+        copied.join("scene.md"),
+    )
+    .unwrap();
+    let error = byron_formats::import_markdown(&store, &copied)
+        .expect_err("copied scoped prose must not replace the original");
+    assert!(error.to_string().contains("scoped"), "{error:#}");
+    assert_eq!(
+        json_of(&store.scenes(&Scope::Author).unwrap()),
+        json_of(&before)
+    );
+    let fresh = Store::open_memory().unwrap();
+    byron_formats::import_markdown(&fresh, &copied).unwrap();
+    assert!(!fresh.scenes(&Scope::Author).unwrap()[0]
+        .text
+        .contains("Hidden later"));
+}

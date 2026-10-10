@@ -415,7 +415,11 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
 
     // ---- prose (scoped exports carry only genuinely visible chunks) ----
     for (s, text) in &prose_scenes {
-        let fm = serde_json::to_string(&WireScene::from_model(s))?;
+        let mut scene_metadata = WireScene::from_model(s);
+        if !scope.is_author() {
+            scene_metadata.export_scope = Some(scope.clone());
+        }
+        let fm = serde_json::to_string(&scene_metadata)?;
         let body = format!("---\n{fm}\n---\n\n{text}");
         let p = path.join(scene_path(&s.position));
         if let Some(parent) = p.parent() {
