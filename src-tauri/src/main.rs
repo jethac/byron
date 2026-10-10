@@ -37,6 +37,8 @@ fn main() {
             byron_lib::commands::import_kit,
             byron_lib::commands::import_manuscript,
             byron_lib::commands::publish_markdown,
+            byron_lib::commands::publish_html,
+            byron_lib::commands::publish_docx,
             byron_lib::commands::diff_kits,
             byron_lib::commands::checkpoint_project,
             byron_lib::commands::checkpoint_log,

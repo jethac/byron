@@ -436,6 +436,34 @@ pub fn publish_markdown(
     })
 }
 
+/// Publish the Author-scope manuscript as one self-contained HTML file
+/// (`manuscript.html`). Same fresh-destination rule as `publish_markdown`.
+#[tauri::command]
+pub fn publish_html(out: String, state: State<'_, StudioState>) -> Result<PublishReport, String> {
+    let out = string_arg(&out, "out")?;
+    state.with_project(|project| {
+        let out_path = std::path::Path::new(&out);
+        byron_formats::publish_html(project.store(), out_path)?;
+        Ok(PublishReport {
+            path: out.to_string(),
+        })
+    })
+}
+
+/// Publish the Author-scope manuscript as a real OOXML DOCX
+/// (`manuscript.docx`). Same fresh-destination rule as `publish_markdown`.
+#[tauri::command]
+pub fn publish_docx(out: String, state: State<'_, StudioState>) -> Result<PublishReport, String> {
+    let out = string_arg(&out, "out")?;
+    state.with_project(|project| {
+        let out_path = std::path::Path::new(&out);
+        byron_formats::publish_docx(project.store(), out_path)?;
+        Ok(PublishReport {
+            path: out.to_string(),
+        })
+    })
+}
+
 /// Structural kit diff by id; a pure file operation like `byron kit diff`.
 #[tauri::command]
 pub fn diff_kits(a: String, b: String) -> Result<Vec<KitDiffWire>, String> {
@@ -554,10 +582,33 @@ pub fn checkpoint_log(
 }
 
 /// The pending human-readable changes as a unified patch, if a repository
-/// exists. Excluded paths (databases, secrets) never appear.
+/// exists. The derived human-readable exports are refreshed from the
+/// CURRENT saved store state first (same safe staging swap as
+/// `checkpoint_project`, never a commit), so a saved scene or canon edit
+/// after the last checkpoint is visible even though SQLite itself is
+/// excluded from history. With no repository yet, the byron-git "no
+/// repository" error is surfaced without creating derived directories as a
+/// side effect of a failing diff. Excluded paths (databases, secrets) never
+/// appear.
 #[tauri::command]
 pub fn checkpoint_diff(state: State<'_, StudioState>) -> Result<String, String> {
-    state.with_project(|project| byron_git::diff(project.path()))
+    state.with_project(|project| {
+        // byron-git roots the repository exactly at the project path
+        // (`path/.git`); matching that contract keeps a diff-without-
+        // checkpoint from leaving anything behind.
+        anyhow::ensure!(
+            project.path().join(".git").exists(),
+            "no repository at {}; run init or checkpoint first",
+            project.path().display()
+        );
+        refresh_derived_dir(project.path(), "archive", |out| {
+            byron_formats::export_series(project.store(), &byron_studio::Scope::Author, out)
+        })?;
+        refresh_derived_dir(project.path(), "manuscript", |out| {
+            byron_formats::publish_markdown(project.store(), out)
+        })?;
+        byron_git::diff(project.path())
+    })
 }
 
 #[cfg(test)]

@@ -41,6 +41,8 @@ fn app() -> tauri::App<MockRuntime> {
             import_kit,
             import_manuscript,
             publish_markdown,
+            publish_html,
+            publish_docx,
             diff_kits,
             checkpoint_project,
             checkpoint_log,
@@ -300,16 +302,46 @@ fn kit_export_import_publish_diff_and_checkpoints_roundtrip() {
         invoke(&view, "checkpoint_diff", json!({})).unwrap(),
         json!("")
     );
-    // …and a pure SQLite save does not create pending human-readable noise.
+
+    // …but it reflects the CURRENT saved state, not the last checkpoint
+    // (#21 ruling): save new Unicode prose and change canon, and the pending
+    // diff must show both — with no history recorded and the database
+    // intact. The refresh before diffing never commits.
     invoke(
         &view,
         "save_scene",
-        json!({"id": scene, "text": "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n\nFourth."}),
+        json!({"id": scene, "text": "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n\nFourth. 海の上 — 東方から。🌊"}),
     )
     .unwrap();
+    invoke(
+        &view,
+        "upsert_entity",
+        json!({"entity": {"id": "pilot", "kind": "character", "canonical": "Pilot", "notes": "Private research, updated"}}),
+    )
+    .unwrap();
+    let pending = invoke(&view, "checkpoint_diff", json!({})).unwrap();
+    let pending = pending.as_str().unwrap();
+    assert!(
+        pending.contains("manuscript/prose/book-01/ch-000001/scene-0001.md"),
+        "the saved prose change must appear in the pending diff: {pending}"
+    );
+    assert!(
+        pending.contains("海の上"),
+        "the new Unicode prose must appear: {pending}"
+    );
+    assert!(
+        pending.contains("archive/entities.jsonl"),
+        "the canon change must appear in the refreshed archive: {pending}"
+    );
+    let log = invoke(&view, "checkpoint_log", json!({"limit": 10})).unwrap();
     assert_eq!(
-        invoke(&view, "checkpoint_diff", json!({})).unwrap(),
-        json!("")
+        log.as_array().unwrap().len(),
+        1,
+        "diffing must never record history"
+    );
+    assert!(
+        project.join("canon.db").is_file(),
+        "the source database stays intact"
     );
 
     // A second checkpoint refreshes archive/manuscript and appends history.
@@ -342,6 +374,61 @@ fn kit_export_import_publish_diff_and_checkpoints_roundtrip() {
 }
 
 #[test]
+fn publish_html_and_docx_native_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap().join("series.byron");
+    let app = app();
+    let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    seed(&view, &project);
+
+    // ---- native HTML publication writes the single manuscript.html artifact ----
+    let html_out = dir.path().join("html");
+    let report = invoke(&view, "publish_html", json!({"out": html_out})).unwrap();
+    assert!(report["path"].as_str().unwrap().contains("html"));
+    let html = std::fs::read_to_string(html_out.join("manuscript.html")).unwrap();
+    assert!(
+        html.contains("First paragraph."),
+        "scene prose present: {html}"
+    );
+    assert!(html.contains("Opening"), "scene heading present: {html}");
+    assert!(
+        !html.contains("---\n"),
+        "no markdown front matter leaks into HTML"
+    );
+
+    // ---- native DOCX publication writes a real OOXML ZIP ----
+    let docx_out = dir.path().join("docx");
+    invoke(&view, "publish_docx", json!({"out": docx_out})).unwrap();
+    let docx = std::fs::read(docx_out.join("manuscript.docx")).unwrap();
+    assert!(
+        docx.starts_with(b"PK\x03\x04"),
+        "a real ZIP container, got {:?}",
+        &docx[..8.min(docx.len())]
+    );
+    assert!(docx.len() > 1000, "a substantive document, not a stub");
+
+    // ---- destination refusal preserved for both formats ----
+    let error = invoke(&view, "publish_html", json!({"out": html_out})).unwrap_err();
+    assert!(
+        error
+            .as_str()
+            .unwrap()
+            .contains("refusing to publish into non-empty"),
+        "got {error}"
+    );
+    let error = invoke(&view, "publish_docx", json!({"out": docx_out})).unwrap_err();
+    assert!(
+        error
+            .as_str()
+            .unwrap()
+            .contains("refusing to publish into non-empty"),
+        "got {error}"
+    );
+}
+
+#[test]
 fn kit_commands_require_an_open_project() {
     let dir = tempfile::tempdir().unwrap();
     let app = app();
@@ -363,6 +450,14 @@ fn kit_commands_require_an_open_project() {
     );
     assert_eq!(
         invoke(&view, "checkpoint_project", json!({"message": "orphan"})).unwrap_err(),
+        json!("No project open")
+    );
+    assert_eq!(
+        invoke(&view, "publish_html", json!({"out": dir.path().join("h")})).unwrap_err(),
+        json!("No project open")
+    );
+    assert_eq!(
+        invoke(&view, "publish_docx", json!({"out": dir.path().join("d")})).unwrap_err(),
         json!("No project open")
     );
 }
