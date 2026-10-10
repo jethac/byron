@@ -242,6 +242,44 @@ describe('coordinator delayed restore response', () => {
     expect(screen.queryByTestId('restore-notice')).toBeNull();
   });
 
+  it('drops a delayed restore response after batched away-and-back project transitions', async () => {
+    install();
+    let complete!: (value: ProjectSnapshot) => void;
+    let invoked = false;
+    const response = new Promise<ProjectSnapshot>((resolve) => { complete = resolve; });
+    setRecoveryApi(recoveryWith((cmd) => {
+      if (cmd === 'restore_checkpoint') { invoked = true; return response; }
+      return Promise.resolve(null);
+    }));
+    render(<CheckpointHistory />);
+    const row = (await screen.findByText(/first checkpoint/)).closest('li') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: /restore/i }));
+    const dialog = screen.getByTestId('restore-dialog');
+    fireEvent.change(within(dialog).getByLabelText(/destination folder/i), { target: { value: RESTORED_PATH } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Restore here' }));
+    await waitFor(() => expect(invoked).toBe(true));
+    // Away to a newer project, then back to the original one, where the
+    // author has since written a fresh unsaved draft. The response is
+    // address-equal to the origin again — it must still be dropped.
+    act(() => {
+      openDifferentProject('/tmp/newer.byron', 'Newer', { id: 'B1', text: 'newer saved' });
+      useProjectStore.getState().hydrate(
+        emptySnapshot({
+          project: { path: PROJECT_PATH, title: 'P1', kind: 'original', source_path: null },
+          scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 1 }, title: 'One', text: 'current prose' })],
+        }),
+      );
+      useEditorStore.getState().reset();
+      useEditorStore.getState().openScene({ id: 'S1', title: 'One', text: 'current prose' });
+      useEditorStore.getState().edit('fresh draft on the original project');
+    });
+    await act(async () => { complete(restoredSnapshot); await response; });
+    expect(useProjectStore.getState().project?.path).toBe(PROJECT_PATH);
+    expect(useEditorStore.getState().draft).toBe('fresh draft on the original project');
+    expect(useEditorStore.getState().activeSceneId).toBe('S1');
+    expect(screen.queryByTestId('restore-notice')).toBeNull();
+  });
+
   it('a project switch while the pre-restore save is in flight never initiates the restore IPC', async () => {
     const calls = install();
     render(<CheckpointHistory />);

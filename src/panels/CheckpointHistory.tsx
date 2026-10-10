@@ -46,8 +46,26 @@ export function CheckpointHistory() {
   // Operation origin: any project transition — open, fork, restore, close,
   // or away-and-back — advances this epoch, so an in-flight checkpoint,
   // diff or restore can never surface into a project it did not belong to,
-  // even when the path matches again (switch-back).
+  // even when the path matches again (switch-back). The epoch advances at
+  // the store transition itself (synchronous subscription below), not at
+  // effect-flush time: React coalesces a batched away-and-back into one
+  // commit whose path ends where it started, which the passive identity
+  // effect can never re-run on.
   const projectEpoch = useRef(0);
+
+  useEffect(() => {
+    // Synchronous transition ownership (#94 batched-transition ruling): the
+    // store notifies on EVERY project-path change — including transitions
+    // React batches away so the committed path never differs — advancing the
+    // operation epoch and invalidating stale log reads before any response
+    // can resolve. Unsubscribes cleanly on unmount. The identity effect
+    // keeps its UI reset/reload duty; operation identity never waits on it.
+    return useProjectStore.subscribe((state, previous) => {
+      if ((state.project?.path ?? null) === (previous.project?.path ?? null)) return;
+      loadGeneration.current += 1;
+      projectEpoch.current += 1;
+    });
+  }, []);
 
   const loadLog = useCallback(async () => {
     const generation = ++loadGeneration.current;
