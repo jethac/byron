@@ -24,6 +24,14 @@ byron-studio = { path = "../crates/byron-studio" }
 # checkpoints, authorized for this lane per coordination issue #21.
 byron-formats = { path = "../crates/byron-formats" }
 byron-git = { path = "../crates/byron-git" }
+# Optional model assistance (assistance lane, issue #2): compatible/Ollama
+# adapters, role bindings without key material.
+byron-providers = { path = "../crates/byron-providers" }
+# Cancellation + blocking offload for provider calls.
+tokio = { workspace = true }
+# OS keychain (Secret Service on Linux, Keychain on macOS, Credential
+# Manager on Windows). Keys never live in project files.
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
 # Tauri
 tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"
