@@ -44,7 +44,7 @@ fn is_excluded_name(name: &str) -> bool {
     if excluded_files.iter().any(|f| name.eq_ignore_ascii_case(f)) {
         return true;
     }
-    if name.starts_with(".env") {
+    if name.to_ascii_lowercase().starts_with(".env") {
         return true;
     }
     let excluded_extensions = [
@@ -72,12 +72,17 @@ fn is_excluded_name(name: &str) -> bool {
 }
 
 /// Decide whether a repository-relative path may be committed. Paths use
-/// forward slashes as produced by git.
+/// forward slashes as produced by git. *Every* path component is checked:
+/// a directory whose name looks like a secret (`.env-private/`,
+/// `private.key/`) hides everything beneath it.
 fn is_excluded(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .map(is_excluded_name)
-        .unwrap_or(true)
+    path.components().any(|component| {
+        component
+            .as_os_str()
+            .to_str()
+            .map(is_excluded_name)
+            .unwrap_or(true)
+    })
 }
 
 /// Open the repository rooted exactly at `path`, creating one if needed.
@@ -135,8 +140,10 @@ fn head_tree(repo: &Repository) -> anyhow::Result<Option<Tree<'_>>> {
 }
 
 /// Stage the pending human-readable state: new and modified files are added,
-/// removed files are dropped from the index. Excluded paths are left alone
-/// in both directions.
+/// removed files are dropped from the index, and any excluded entry —
+/// including one staged by hand before this crate ran — is purged from the
+/// index so it can never appear in a checkpoint tree. Working files are
+/// never touched and existing history is never rewritten.
 fn stage_human_readable(repo: &Repository) -> anyhow::Result<()> {
     let mut index = repo.index()?;
     let mut add_filter = |path: &Path, _spec: &[u8]| -> i32 {
@@ -149,10 +156,46 @@ fn stage_human_readable(repo: &Repository) -> anyhow::Result<()> {
     index.add_all(["*"], IndexAddOption::DEFAULT, Some(&mut add_filter))?;
     // `add_all` covers additions and modifications; `update_all` processes
     // deletions the same way. Excluded paths are skipped so, for example, a
-    // canon.db tracked by hand outside this crate stays untouched.
+    // canon.db tracked by hand outside this crate stays untouched — until
+    // the purge below enforces the exclusion invariant on the tree.
     index.update_all(["*"], Some(&mut add_filter))?;
+    purge_excluded_entries(&mut index)?;
     index.write()?;
     Ok(())
+}
+
+/// Remove every excluded entry from the index. `remove_path` only edits the
+/// index: the working file stays on disk untouched. All stages of a path are
+/// removed at once, so conflict entries are covered too.
+fn purge_excluded_entries(index: &mut git2::Index) -> anyhow::Result<()> {
+    let excluded: Vec<std::path::PathBuf> = index
+        .iter()
+        .filter(|entry| {
+            entry.path.split(|byte| *byte == b'/').any(|component| {
+                std::str::from_utf8(component)
+                    .map(is_excluded_name)
+                    .unwrap_or(true)
+            })
+        })
+        .map(|entry| index_entry_path(&entry))
+        .collect();
+    for path in excluded {
+        index.remove_path(&path)?;
+    }
+    Ok(())
+}
+
+/// Convert an index entry path (forward-slash bytes) into a platform path.
+fn index_entry_path(entry: &git2::IndexEntry) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&entry.path))
+    }
+    #[cfg(not(unix))]
+    {
+        std::path::PathBuf::from(String::from_utf8_lossy(&entry.path).into_owned())
+    }
 }
 
 /// Build the tree reflecting the staged index.
