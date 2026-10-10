@@ -153,6 +153,7 @@ export function DeskPanel() {
   };
 
   return (
+    <div className="desk-frame">
     <div className="desk">
       <section className="desk-scenes" aria-label="Scenes">
         <h3>Scenes</h3>
@@ -311,6 +312,7 @@ export function DeskPanel() {
         cancelText="Keep editing"
         variant="danger"
       />
+    </div>
     </div>
   );
 }
