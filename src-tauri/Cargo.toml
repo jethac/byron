@@ -1,0 +1,39 @@
+[package]
+name = "byron"
+version = "0.1.0"
+description = "Byron - author studio for serialized fiction"
+authors = ["Byron Contributors"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/jethac/byron"
+edition = "2021"
+rust-version = "1.88.0"
+
+[lib]
+name = "byron_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# Coordinator-owned studio facade over byron-core; created per coordination
+# issue #92. Cargo builds for this crate block until that lands.
+byron-studio = { path = "../crates/byron-studio" }
+# Tauri
+tauri = { version = "2", features = ["devtools"] }
+# Native multi-window docking from the shared stack, pinned to the same
+# immutable commit as @jethac/tools-frontend-stack in package.json.
+tools-frontend-host-tauri = { git = "https://github.com/splatterfacegames/jethaforge", rev = "239eb1fb6161640ff4adf39b5d66a2a6f7d20664" }
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Error handling
+anyhow = "1"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+# This crate is its own workspace on purpose: the byron root workspace must
+# not change for the desktop shell, and src-tauri does not belong to it.
+[workspace]
