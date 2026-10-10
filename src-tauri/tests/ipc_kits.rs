@@ -495,3 +495,67 @@ fn malformed_kit_import_preserves_entire_project_snapshot() {
         "malformed kit must leave every project lane intact"
     );
 }
+
+#[test]
+fn cross_process_snapshot_reader() {
+    let Some(path) = std::env::var_os("BYRON_WAL_TEST_PROJECT") else {
+        return;
+    };
+    let output = std::env::var_os("BYRON_WAL_TEST_OUTPUT").unwrap();
+    let project = byron_studio::StudioProject::open(std::path::Path::new(&path)).unwrap();
+    std::fs::write(
+        output,
+        serde_json::to_vec(&project.snapshot().unwrap()).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn checkpoint_keeps_live_sqlite_wal_visible_to_other_processes() {
+    let dir = tempfile::tempdir().unwrap();
+    let application = app();
+    let view = tauri::WebviewWindowBuilder::new(
+        &application,
+        "main",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .build()
+    .unwrap();
+    let path = dir.path().join("project");
+    seed(&view, &path);
+    let read = || {
+        let output = dir.path().join("child-snapshot.json");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "cross_process_snapshot_reader", "--nocapture"])
+            .env("BYRON_WAL_TEST_PROJECT", &path)
+            .env("BYRON_WAL_TEST_OUTPUT", &output)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        serde_json::from_slice::<Value>(&std::fs::read(output).unwrap()).unwrap()
+    };
+    let expected = invoke(&view, "get_snapshot", json!({})).unwrap();
+    assert_eq!(
+        read(),
+        expected,
+        "fresh writer must be visible before checkpoint"
+    );
+    invoke(
+        &view,
+        "checkpoint_project",
+        json!({"message":"Synthetic WAL checkpoint"}),
+    )
+    .unwrap();
+    assert_eq!(
+        read(),
+        expected,
+        "checkpoint must preserve external visibility"
+    );
+    invoke(&view,"upsert_entity",json!({"entity":{"id":"pilot","kind":"character","canonical":"After checkpoint mutation","notes":"private"}})).unwrap();
+    let expected = invoke(&view, "get_snapshot", json!({})).unwrap();
+    assert_eq!(
+        read(),
+        expected,
+        "mutation after checkpoint and child close must remain durable and externally visible"
+    );
+}
