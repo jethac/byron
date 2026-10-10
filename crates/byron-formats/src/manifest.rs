@@ -39,11 +39,9 @@ pub struct ProjectManifest {
     pub extensions: serde_json::Map<String, serde_json::Value>,
 }
 
-fn check_manifest(format: &str, version: &str) -> Result<()> {
-    if format != CANON_FORMAT && format != PROJECT_FORMAT {
-        bail!(
-            "unknown manifest format {format:?} (expected {CANON_FORMAT:?} or {PROJECT_FORMAT:?})"
-        );
+fn check_manifest(expected: &str, format: &str, version: &str) -> Result<()> {
+    if format != expected {
+        bail!("unknown manifest format {format:?} (expected {expected:?})");
     }
     if version != FORMAT_VERSION {
         bail!(
@@ -68,7 +66,7 @@ pub fn read_canon_manifest(dir: &Path) -> Result<CanonManifest> {
     let path = dir.join("byron.json");
     let m: CanonManifest = serde_json::from_value(read_json_file(&path)?)
         .with_context(|| format!("invalid manifest {}", path.display()))?;
-    check_manifest(&m.format, &m.version)
+    check_manifest(CANON_FORMAT, &m.format, &m.version)
         .map_err(|e| anyhow::anyhow!("{e} ({})", path.display()))?;
     Ok(m)
 }
@@ -88,7 +86,7 @@ pub fn read_project_manifest(root: &Path) -> Result<ProjectManifest> {
     let path = root.join("byron.json");
     let m: ProjectManifest = serde_json::from_value(read_json_file(&path)?)
         .with_context(|| format!("invalid manifest {}", path.display()))?;
-    check_manifest(&m.format, &m.version)
+    check_manifest(PROJECT_FORMAT, &m.format, &m.version)
         .map_err(|e| anyhow::anyhow!("{e} ({})", path.display()))?;
     if m.title.trim().is_empty() {
         bail!("project manifest {} has an empty title", path.display());

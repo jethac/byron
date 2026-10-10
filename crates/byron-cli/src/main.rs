@@ -1,10 +1,9 @@
 //! byron CLI — the M0 deliverable (TDD Appendix A): project init, Markdown
-//! import, canon add/sync, facts-at, scoped kit export/diff, leaktest.
-//! `byron check` reports the checker as not available until the checker
-//! lane integrates; it never pretends success.
+//! import, canon add/sync, facts-at, scoped kit export/diff, leaktest, and
+//! the deterministic continuity check over `byron_core::checker`.
 //!
-//! Exit codes: 0 ok, 1 runtime error, 2 usage (clap), 3 checker not
-//! available. `kit diff` follows diff(1): 0 identical, 1 differences.
+//! Exit codes: 0 ok (or no findings), 1 runtime error or findings found,
+//! 2 usage (clap). `kit diff` follows diff(1): 0 identical, 1 differences.
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -23,15 +22,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create a project folder: byron.json + .byron/canon.db
+    /// Create a project folder: byron.json + canon.db
     Init {
-        /// Project directory to create
+        /// Project directory to create (must be empty)
         dir: PathBuf,
         /// Series title
         #[arg(long)]
         title: String,
-        /// Series kind (e.g. novel, fixit)
-        #[arg(long, default_value = "novel")]
+        /// Project kind: original | reference | fix_it
+        #[arg(long, default_value = "original")]
         kind: String,
     },
     /// Import a manuscript
@@ -66,12 +65,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: KitCmd,
     },
-    /// Continuity checker (not available until the checker lane integrates)
+    /// Continuity check (deterministic; byron_core::checker)
     Check {
         /// Project directory
         #[arg(long, default_value = ".")]
         project: PathBuf,
-        /// Chapter range a..b (accepted for forward compatibility)
+        /// Chapter range from..until (e.g. 3..7 or 1.3.1..1.7.9);
+        /// default: the whole store
         #[arg(long)]
         range: Option<String>,
     },
@@ -238,11 +238,33 @@ fn run(cmd: Cmd) -> Result<Exit> {
         }
         Cmd::Kit { cmd } => run_kit(cmd),
         Cmd::Check { project, range } => {
-            // Validate the project, then report availability honestly.
-            let _p = byron_formats::open_project(&project)?;
-            let _ = range;
-            eprintln!("check: not available yet — the continuity checker lane has not been integrated (byron_core::checker pending, see jethac/byron#92)");
-            Ok(Exit::Code(3))
+            let p = byron_formats::open_project(&project)?;
+            let findings = match range.as_deref() {
+                None => byron_core::checker::check(&p.store, &Scope::Author)?,
+                Some(r) => {
+                    let (a, b) = r.split_once("..").ok_or_else(|| {
+                        anyhow::anyhow!("--range must be `from..until`, e.g. 3..7 (got {r:?})")
+                    })?;
+                    let from = parse_range_side(a.trim(), true)
+                        .with_context(|| format!("bad --range start {a:?}"))?;
+                    let until = parse_range_side(b.trim(), false)
+                        .with_context(|| format!("bad --range end {b:?}"))?;
+                    byron_core::checker::check_range(&p.store, &Scope::Author, &from, &until)?
+                }
+            };
+            if findings.is_empty() {
+                println!("check: no findings");
+                return Ok(Exit::Ok);
+            }
+            for f in &findings {
+                println!("{}", serde_json::to_string(f)?);
+            }
+            println!(
+                "check: {} finding{}",
+                findings.len(),
+                if findings.len() == 1 { "" } else { "s" }
+            );
+            Ok(Exit::Code(1))
         }
         Cmd::Leaktest { project } => {
             let p = byron_formats::open_project(&project)?;
@@ -307,9 +329,10 @@ fn run_canon(cmd: CanonCmd) -> Result<Exit> {
             let r = byron_formats::import_series(&p.store, &canon)
                 .with_context(|| format!("syncing from {}", canon.display()))?;
             println!(
-                "synced from {}: {} entities, {} aliases, {} facts, {} threads, {} markers, {} scenes, {} plan nodes, {} phases",
+                "synced from {}: {} entities, {} aliases, {} facts, {} threads, {} markers, {} scenes, {} plan nodes, {} phases, {} notebook, {} proposals",
                 canon.display(),
-                r.entities, r.aliases, r.facts, r.threads, r.markers, r.scenes, r.nodes, r.phases
+                r.entities, r.aliases, r.facts, r.threads, r.markers, r.scenes, r.nodes, r.phases,
+                r.notebook, r.proposals
             );
             Ok(Exit::Ok)
         }
@@ -519,6 +542,20 @@ fn resolve_entity(store: &Store, name: &str) -> Result<EntityId> {
         }
     }
     bail!("no entity matches {name:?} (id, canonical name, or alias)")
+}
+
+/// A range side is either a chapter number (`3` — the whole chapter) or a
+/// full position (`1.3.2`). Bare chapter numbers expand to chapter bounds.
+fn parse_range_side(s: &str, is_start: bool) -> Result<Position> {
+    if !s.contains('.') {
+        let c: u32 = s.parse().with_context(|| format!("chapter number {s:?}"))?;
+        return if is_start {
+            Ok(Position::new(1, c, 1))
+        } else {
+            Ok(Position::end_of_chapter(1, c))
+        };
+    }
+    Position::parse(s).map_err(Into::into)
 }
 
 /// Reverse a zero-padded `book.chapter.scene[.para]` sort key into the

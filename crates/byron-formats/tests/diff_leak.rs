@@ -49,6 +49,36 @@ fn diff_rejects_non_interchange_folders() {
 }
 
 #[test]
+fn diff_covers_derived_kit_files() {
+    let (store, _rich) = rich_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.byron");
+    let b = tmp.path().join("b.byron");
+    export_series(&store, &reader(9, 9), &a).unwrap();
+    export_series(&store, &reader(9, 9), &b).unwrap();
+
+    // Tamper one derived file in b.
+    let glossary = b.join("glossary.tbx");
+    let text = std::fs::read_to_string(&glossary).unwrap();
+    std::fs::write(&glossary, text.replace("Alice", "Alicia")).unwrap();
+
+    let diff = diff_kits(&a, &b).unwrap();
+    assert!(
+        diff.iter()
+            .any(|e| e.id.contains("glossary") && e.change == DiffChange::Changed),
+        "derived files must be diffed: {diff:?}"
+    );
+    // Removing one is also visible.
+    std::fs::remove_file(b.join("lorebook.json")).unwrap();
+    let diff = diff_kits(&a, &b).unwrap();
+    assert!(
+        diff.iter()
+            .any(|e| e.id.contains("lorebook") && e.change == DiffChange::Removed),
+        "{diff:?}"
+    );
+}
+
+#[test]
 fn leaktest_passes_on_clean_fixture() {
     let (store, _rich) = rich_store();
     let tmp = tempfile::tempdir().unwrap();

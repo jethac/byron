@@ -77,6 +77,70 @@ fn wrong_format_rejected() {
 }
 
 #[test]
+fn project_manifest_is_not_an_interchange_manifest() {
+    // Type-specific readers must reject the other format (#14 correction 5).
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("mixed");
+    write_file(
+        &dir.join("byron.json"),
+        r#"{"format":"byron-project","version":"0.1","title":"X","kind":"original"}"#,
+    );
+    let err = byron_formats::read_canon_manifest(&dir).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("byron-canon") || msg.contains("format"),
+        "interchange reader must reject a project manifest: {msg}"
+    );
+    let store = Store::open_memory().unwrap();
+    let err = import_series(&store, &dir).unwrap_err();
+    assert!(
+        err.to_string().contains("byron-canon") || err.to_string().contains("format"),
+        "{err}"
+    );
+}
+
+#[test]
+fn interchange_manifest_is_not_a_project_manifest() {
+    // Type-specific readers must reject the other format (#14 correction 5).
+    // The manifest carries title/kind as extension keys so it would
+    // deserialize as a project manifest; only the format check rejects it.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("kit.byron");
+    write_file(
+        &dir.join("byron.json"),
+        r#"{"format":"byron-canon","version":"0.1","series":{},"title":"X","kind":"original"}"#,
+    );
+    let err = match byron_formats::read_project_manifest(&dir) {
+        Err(e) => e,
+        Ok(_) => panic!("project reader must reject an interchange manifest"),
+    };
+    let msg = err.to_string();
+    assert!(
+        msg.contains("byron-project"),
+        "project reader must reject an interchange manifest: {msg}"
+    );
+    let err = match byron_formats::open_project(&dir) {
+        Err(e) => e,
+        Ok(_) => panic!("open_project must reject an interchange folder"),
+    };
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("byron-project"),
+        "open_project must reject an interchange folder: {msg}"
+    );
+}
+
+#[test]
+fn unknown_entries_in_private_lanes_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = export_rich(tmp.path());
+    write_file(&kit.join("notebook/stray.txt"), "x");
+    let store = Store::open_memory().unwrap();
+    let err = import_series(&store, &kit).unwrap_err();
+    assert!(err.to_string().contains("stray"), "{err}");
+}
+
+#[test]
 fn malformed_jsonl_rejected_before_writes() {
     let tmp = tempfile::tempdir().unwrap();
     let kit = export_rich(tmp.path());

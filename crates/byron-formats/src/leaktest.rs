@@ -184,6 +184,49 @@ pub fn run_leaktest(store: &Store, scopes: &[Scope], work_dir: &Path) -> Result<
                 format!("ungated:\n{}", marker_leaks.join("\n"))
             },
         });
+
+        // ---- 6. private lanes never leave the author archive ----
+        let mut private_leaks: Vec<String> = Vec::new();
+        for (rel, _) in &files {
+            if rel == "notebook/captures.jsonl" || rel == "review/proposals.jsonl" {
+                private_leaks.push(format!("{rel} present in a non-Author kit"));
+            }
+        }
+        // Notebook capture bodies and archived proposal notes must not
+        // surface in any exported file.
+        for (_, body, _) in store.notebook(&Scope::Author)? {
+            if body.len() < 8 {
+                continue;
+            }
+            for (rel, text) in &files {
+                if contains_word(text, &body) {
+                    private_leaks.push(format!("{rel}: notebook capture {body:?}"));
+                }
+            }
+        }
+        for r in store.proposal_records(&Scope::Author)? {
+            if let Some(note) = r.payload.get("note").and_then(|n| n.as_str()) {
+                if note.len() < 8 {
+                    continue;
+                }
+                for (rel, text) in &files {
+                    if contains_word(text, note) {
+                        private_leaks.push(format!("{rel}: proposal {} note {note:?}", r.id));
+                    }
+                }
+            }
+        }
+        private_leaks.sort();
+        private_leaks.dedup();
+        report.results.push(LeakCheck {
+            name: format!("{tag}: no private lanes"),
+            passed: private_leaks.is_empty(),
+            detail: if private_leaks.is_empty() {
+                "notebook and review archives are absent and their text is not exported".to_string()
+            } else {
+                format!("leaked:\n{}", private_leaks.join("\n"))
+            },
+        });
     }
 
     if report.results.is_empty() {

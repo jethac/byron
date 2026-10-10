@@ -2,7 +2,10 @@
 //! (TDD §5). JSONL rows are sorted by id for stable structural diffs; prose
 //! is Markdown with single-line JSON front matter; voice phases are
 //! SillyTavern V2 card envelopes. Non-Author scopes additionally gate
-//! entity canonical names (a canonical can itself be a spoiler, TDD §3.2).
+//! entity canonical names (a canonical can itself be a spoiler, TDD §3.2)
+//! and author-only fact notes. Derived kit artifacts (glossary, register,
+//! lorebook) are generated from scoped records only. Author archives carry
+//! the private notebook and review lanes; no non-Author export does.
 
 use anyhow::{bail, Context, Result};
 use serde_json::json;
@@ -16,8 +19,8 @@ use byron_core::{Scope, Store};
 
 use crate::manifest::{CanonManifest, CANON_FORMAT, FORMAT_VERSION};
 use crate::wire::{
-    pos_to_string, scope_tag, WireAlias, WireFact, WireMarker, WireNode, WirePhase, WireScene,
-    WireThread,
+    pos_to_string, scope_tag, WireAlias, WireFact, WireMarker, WireNode, WireNotebook, WirePhase,
+    WireScene, WireThread,
 };
 
 pub(crate) const GENERATOR: &str = concat!("byron-formats ", env!("CARGO_PKG_VERSION"));
@@ -36,6 +39,22 @@ fn scene_path(scene_pos: &byron_core::Position) -> std::path::PathBuf {
         "prose/book-{:02}/ch-{:06}/scene-{:04}.md",
         scene_pos.book, scene_pos.chapter, scene_pos.scene
     ))
+}
+
+/// Minimal XML text escaping for the TBX glossary.
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Export `store` as seen through `scope` into the folder `path`.
@@ -58,13 +77,21 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
     // ---- gather through the scope (the store applies every predicate) ----
     let entities = store.entities(scope, None)?;
     let aliases = store.aliases(scope, None)?;
-    let facts = store.facts(scope, None, None)?;
+    let mut facts = store.facts(scope, None, None)?;
     let threads = store.threads(scope, true)?;
     let markers = store.markers(scope, None)?;
     let nodes = store.nodes(scope, None)?;
     let phases = store.phases(scope, None)?;
     let mut scenes = store.scenes(scope)?;
     scenes.sort_by_key(|s| (s.position, s.id.0.clone()));
+
+    // Fact notes are author-only; the scoped row set may still carry them
+    // for past-revealed facts, so the column is gated here at the kit edge.
+    if !scope.is_author() {
+        for f in &mut facts {
+            f.note.clear();
+        }
+    }
 
     // Canonical names may themselves be spoilers: outside Author scope a
     // canonical is kept only when an alias with that exact name is known at
@@ -220,6 +247,11 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
         }
     }
 
+    // ---- derived kit artifacts (scoped records only) ----
+    write_glossary(path, &entities, &aliases, &canonical_out)?;
+    write_register(path, &aliases)?;
+    write_lorebook(path, &entities, &aliases, &facts, &canonical_out)?;
+
     // ---- byron.json (manifest; genericisation lexicon rides along) ----
     let mut extensions = serde_json::Map::new();
     if !generic_names.is_empty() {
@@ -236,8 +268,10 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
     };
     crate::manifest::write_canon_manifest(path, &manifest)?;
 
-    // ---- kit.json (kits only; author backups carry no kit manifest) ----
-    if !scope.is_author() {
+    // ---- private author lanes (never in a kit) ----
+    if scope.is_author() {
+        write_private_lanes(store, path)?;
+    } else {
         let kit = json!({
             "scope": scope,
             "generator": GENERATOR,
@@ -246,5 +280,174 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
     }
 
     store.record_kit(scope, None, Some(&path.to_string_lossy()))?;
+    Ok(())
+}
+
+// ---------- derived artifacts ----------
+
+fn write_glossary(
+    path: &Path,
+    entities: &[Entity],
+    aliases: &[byron_core::model::Alias],
+    canonical_out: &BTreeMap<String, String>,
+) -> Result<()> {
+    let mut body = String::new();
+    let mut sorted: Vec<&Entity> = entities.iter().collect();
+    sorted.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    for e in sorted {
+        let mut terms: Vec<String> = aliases
+            .iter()
+            .filter(|a| a.entity == e.id)
+            .map(|a| a.name.clone())
+            .collect();
+        if let Some(c) = canonical_out.get(e.id.as_str()) {
+            terms.push(c.clone());
+        }
+        terms.sort();
+        terms.dedup();
+        if terms.is_empty() {
+            continue;
+        }
+        body.push_str(&format!(
+            "    <termEntry id=\"{}\">\n      <descrip type=\"definition\">{}</descrip>\n      \
+             <langSet xml:lang=\"en\">\n",
+            xml_escape(e.id.as_str()),
+            xml_escape(kind_str(e.kind))
+        ));
+        for t in &terms {
+            body.push_str(&format!(
+                "        <tig><term>{}</term></tig>\n",
+                xml_escape(t)
+            ));
+        }
+        body.push_str("      </langSet>\n    </termEntry>\n");
+    }
+    let doc = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <martif type=\"TBX\" xml:lang=\"en\">\n\
+         <martifHeader>\n  <fileDesc>\n    <titleStmt><title>Byron glossary</title></titleStmt>\n\
+         \x20   <sourceDesc><p>{GENERATOR}</p></sourceDesc>\n  </fileDesc>\n</martifHeader>\n\
+         <text><body>\n{body}</body></text>\n</martif>\n"
+    );
+    fs::write(path.join("glossary.tbx"), doc)
+        .with_context(|| format!("writing {}", path.join("glossary.tbx").display()))
+}
+
+fn write_register(path: &Path, aliases: &[byron_core::model::Alias]) -> Result<()> {
+    let mut by_entity: BTreeMap<&str, Vec<&byron_core::model::Alias>> = BTreeMap::new();
+    for a in aliases {
+        by_entity.entry(a.entity.as_str()).or_default().push(a);
+    }
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    for (eid, list) in by_entity {
+        let mut terms: Vec<serde_json::Value> = list
+            .iter()
+            .map(|a| {
+                json!({
+                    "name": a.name,
+                    "register": a.register,
+                    "known_from": pos_to_string(&a.known_from),
+                })
+            })
+            .collect();
+        terms.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        out.push(json!({"entity": eid, "terms": terms}));
+    }
+    let yaml = serde_yaml::to_string(&out)?;
+    fs::write(path.join("register.yaml"), yaml)
+        .with_context(|| format!("writing {}", path.join("register.yaml").display()))
+}
+
+fn write_lorebook(
+    path: &Path,
+    entities: &[Entity],
+    aliases: &[byron_core::model::Alias],
+    facts: &[byron_core::model::Fact],
+    canonical_out: &BTreeMap<String, String>,
+) -> Result<()> {
+    let mut entries = serde_json::Map::new();
+    let mut sorted: Vec<&Entity> = entities.iter().collect();
+    sorted.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    for (uid, e) in sorted.into_iter().enumerate() {
+        let uid = uid as u64;
+        let display = canonical_out
+            .get(e.id.as_str())
+            .cloned()
+            .unwrap_or_else(|| e.canonical.clone());
+        let mut keys: Vec<String> = aliases
+            .iter()
+            .filter(|a| a.entity == e.id)
+            .map(|a| a.name.clone())
+            .collect();
+        keys.push(display.clone());
+        keys.sort();
+        keys.dedup();
+        let mut content = format!("{}: {}", kind_str(e.kind), display);
+        for f in facts.iter().filter(|f| f.subject == e.id) {
+            let object = match &f.object {
+                byron_core::model::FactObject::Literal(l) => l.clone(),
+                byron_core::model::FactObject::Entity(o) => canonical_out
+                    .get(o.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| o.0.clone()),
+            };
+            content.push_str(&format!("\n{}: {}", f.predicate, object));
+            if !f.note.is_empty() {
+                content.push_str(&format!("\nnote: {}", f.note));
+            }
+        }
+        entries.insert(
+            uid.to_string(),
+            json!({
+                "uid": uid,
+                "key": keys,
+                "keysecondary": [],
+                "content": content,
+                "comment": display,
+                "constant": false,
+                "selective": false,
+                "enabled": true,
+                "byron_entity": e.id.as_str(),
+            }),
+        );
+    }
+    let doc = json!({ "entries": entries, "generator": GENERATOR });
+    fs::write(path.join("lorebook.json"), serde_json::to_vec_pretty(&doc)?)
+        .with_context(|| format!("writing {}", path.join("lorebook.json").display()))
+}
+
+// ---------- private author lanes ----------
+
+fn write_private_lanes(store: &Store, path: &Path) -> Result<()> {
+    // Notebook captures with their stable ids and capture dates.
+    let captures = store.notebook(&Scope::Author)?;
+    let mut rows: Vec<(String, String)> = captures
+        .iter()
+        .map(|(id, body, created)| {
+            serde_json::to_string(&WireNotebook {
+                id: id.clone(),
+                body: body.clone(),
+                created_at: created.clone(),
+            })
+            .map(|s| (format!("{created}{id}"), s))
+        })
+        .collect::<serde_json::Result<_>>()?;
+    rows.sort();
+    let rows: Vec<String> = rows.into_iter().map(|(_, s)| s).collect();
+    fs::create_dir_all(path.join("notebook"))?;
+    write_jsonl(&path.join("notebook/captures.jsonl"), &rows)?;
+
+    // Review proposals of EVERY status (archived ones still carry notes).
+    let records = store.proposal_records(&Scope::Author)?;
+    let mut rows: Vec<(String, String)> = records
+        .iter()
+        .map(|r| {
+            serde_json::to_string(r).map(|s| (format!("{}{}", r.created_at, r.id.as_str()), s))
+        })
+        .collect::<serde_json::Result<_>>()?;
+    rows.sort();
+    let rows: Vec<String> = rows.into_iter().map(|(_, s)| s).collect();
+    fs::create_dir_all(path.join("review"))?;
+    write_jsonl(&path.join("review/proposals.jsonl"), &rows)?;
     Ok(())
 }

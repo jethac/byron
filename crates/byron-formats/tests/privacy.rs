@@ -165,3 +165,155 @@ fn non_author_export_writes_kit_manifest_author_does_not() {
         "author backups are not kits"
     );
 }
+
+#[test]
+fn author_only_fact_notes_never_leave_non_author_kits() {
+    // A fact may be visible at N while its note stays author-only: the
+    // note column must be gated in the kit, not just the row (#14
+    // correction 6: author notes never leak).
+    let (store, rich) = rich_store();
+    // The seeded "is_secretly" fact is revealed at 1.3.1 with the author
+    // note "the big reveal". A reader kit at 1.9.9 sees the fact.
+    let facts = store
+        .facts(&reader(9, 9), Some(&rich.fixture.alice), None)
+        .unwrap();
+    assert!(
+        facts.iter().any(|f| f.note == "the big reveal"),
+        "fixture must actually carry a visible-with-note fact"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = tmp.path().join("kit.byron");
+    export_series(&store, &reader(9, 9), &kit).unwrap();
+    let facts_file = std::fs::read_to_string(kit.join("facts.jsonl")).unwrap();
+    assert!(
+        !facts_file.contains("the big reveal"),
+        "fact notes are author-only: {facts_file}"
+    );
+    let rows: Vec<serde_json::Value> = facts_file
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    for r in &rows {
+        assert_eq!(r["note"], "", "fact note column must be empty in kits");
+    }
+
+    // The same holds across every derived file, scanned whole.
+    let text = folder_text(&kit);
+    for file in ["glossary.tbx", "register.yaml", "lorebook.json"] {
+        let body = std::fs::read_to_string(kit.join(file))
+            .unwrap_or_else(|e| panic!("{file} must exist in kits: {e}"));
+        assert!(!body.contains("the big reveal"), "{file} leaked a note");
+    }
+    assert!(
+        !text.contains("the big reveal"),
+        "no file in a reader kit may carry an author fact note"
+    );
+}
+
+#[test]
+fn derived_kit_files_consume_scoped_records_only() {
+    let (store, _rich) = rich_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = tmp.path().join("kit.byron");
+    export_series(&store, &reader(2, 1), &kit).unwrap();
+
+    // glossary.tbx: valid TBX with only names known at N.
+    let tbx = std::fs::read_to_string(kit.join("glossary.tbx")).unwrap();
+    assert!(tbx.contains("martif"), "TBX structure: {tbx}");
+    assert!(tbx.contains("Alice"), "alias known at N is a term");
+    assert!(
+        !tbx.contains("Captain Vane"),
+        "alias revealed later must not appear in the glossary"
+    );
+
+    // register.yaml: registers for scoped aliases only.
+    let reg = std::fs::read_to_string(kit.join("register.yaml")).unwrap();
+    assert!(reg.contains("intimate"), "scoped register present: {reg}");
+    assert!(!reg.contains("public"), "unscoped alias register absent");
+
+    // lorebook.json: SillyTavern-shaped entries from scoped facts.
+    let lb: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(kit.join("lorebook.json")).unwrap())
+            .expect("lorebook must be valid JSON");
+    let entries = lb["entries"].as_object().expect("entries object");
+    assert!(!entries.is_empty(), "scoped entities produce entries");
+    let dumped = serde_json::to_string(&lb).unwrap();
+    assert!(!dumped.contains("is_secretly"), "future facts excluded");
+    assert!(dumped.contains("occupation"), "revealed facts included");
+}
+
+#[test]
+fn translator_cards_rebuild_examples_from_scoped_chunks_only() {
+    // examples_from_prose: the card's mes_example must be rebuilt from
+    // chunks at or before N, never from later prose (#14 correction 6).
+    let (store, rich) = rich_store();
+    let phase = store
+        .phases(&Scope::Author, Some(&rich.fixture.alice))
+        .unwrap()
+        .remove(0);
+    let mut card = phase.card.clone();
+    card.insert(
+        "system_prompt".into(),
+        serde_json::json!("SECRET direction"),
+    );
+    card.insert("mes_example".into(), serde_json::json!("STALE EXAMPLE"));
+    let mut updated = phase.clone();
+    updated.card = card;
+    updated.examples_from_prose = true;
+    store.upsert_phase(&updated).unwrap();
+
+    // Tag prose chunks with the entity: scene 1 (visible at N) and scene 2
+    // (after N). Only the visible one may feed rebuilt examples.
+    for scene_id in [&rich.fixture.scene1, &rich.fixture.scene2] {
+        let chunk = store
+            .chunk_ids_for_scene(scene_id)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        byron_core::chunker::tag_chunk_entity(&store, &chunk, &rich.fixture.alice).unwrap();
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let kit = tmp.path().join("kit.byron");
+    export_series(&store, &reader(2, 1), &kit).unwrap();
+
+    let voice = walk_voice_cards(&kit);
+    let dumped: String = voice
+        .iter()
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    assert!(!dumped.contains("system_prompt"), "prompt never exported");
+    assert!(!dumped.contains("SECRET direction"));
+    assert!(
+        !dumped.contains("STALE EXAMPLE"),
+        "examples must be rebuilt, not carried stale"
+    );
+    assert!(
+        dumped.contains("Alice stepped off the boat"),
+        "rebuilt from prose at or before N"
+    );
+    assert!(
+        !dumped.contains("Captain Vane,\" Bob breathed"),
+        "never from later prose"
+    );
+}
+
+fn walk_voice_cards(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().map(|x| x == "json").unwrap_or(false) {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&root.join("style/voice"), &mut out);
+    out
+}

@@ -1,7 +1,7 @@
 //! byron-formats: canon interchange for Byron (TDD §5).
 //!
 //! Owns the versioned `.byron` interchange folder (export/import), the
-//! project folder layout (`byron.json` + `.byron/canon.db`), Markdown
+//! project folder layout (`byron.json` + `canon.db`), lossless Markdown
 //! manuscript import/publish, kit diff, and the kit leak-test harness.
 //! Format validation lives here; byron-core is consumed, never modified.
 
@@ -23,4 +23,6 @@ pub use manifest::{
     CanonManifest, ProjectManifest, CANON_FORMAT, FORMAT_VERSION, PROJECT_FORMAT,
 };
 pub use markdown::{import_markdown, publish_markdown};
-pub use project::{create_project, open_project, Project};
+pub use project::{
+    canon_db_path, create_project, open_project, validate_kind, Project, PROJECT_KINDS,
+};

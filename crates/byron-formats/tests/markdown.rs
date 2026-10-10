@@ -104,35 +104,91 @@ fn publish_then_reimport_roundtrips_titles_and_text() {
     import_markdown(&fresh, &out).unwrap();
     let mut a = store.scenes(&Scope::Author).unwrap();
     let mut b = fresh.scenes(&Scope::Author).unwrap();
-    a.sort_by_key(|s| (s.position, s.title.clone()));
-    b.sort_by_key(|s| (s.position, s.title.clone()));
+    a.sort_by_key(|s| (s.position, s.id.0.clone()));
+    b.sort_by_key(|s| (s.position, s.id.0.clone()));
     assert_eq!(a.len(), b.len());
     for (x, y) in a.iter().zip(b.iter()) {
         assert_eq!(x.title, y.title);
         assert_eq!(x.text, y.text, "text must roundtrip verbatim");
-        assert_eq!(x.position, y.position);
+        assert_eq!(x.position, y.position, "positions must be preserved");
+        assert_eq!(x.id, y.id, "scene ids must be preserved");
     }
 }
 
 #[test]
-fn publish_rejects_hash_leading_prose_lines() {
+fn publish_is_lossless_for_hash_headings_unicode_and_whitespace() {
+    // Arbitrary author prose: `#` headings, Unicode, leading/trailing
+    // blank lines and trailing spaces must all survive publish + re-import
+    // byte-exactly (#14 correction 3 — publish must never reject Markdown).
+    let store = Store::open_memory().unwrap();
+    let texts = [
+        "Fine paragraph.\n\n# not a heading, a plot\n\nMore prose.",
+        "Zoë 🌊 arrived at 东京 café.\n\nThe tide — Naïve — kept its promise.   \n",
+        "\n\nLeading blank lines and\ttabs are content.\n",
+        "Ends without newline",
+        "line one\r\n\r\nline three",
+        "###\n\nA line of only hashes is still prose here.",
+    ];
+    for (i, text) in texts.iter().enumerate() {
+        store
+            .upsert_scene(&byron_core::model::Scene {
+                id: byron_core::SceneId::new(),
+                position: Position::parse(&format!("1.{}.1", i + 1)).unwrap(),
+                title: format!("Scene {i} 中文"),
+                text: (*text).into(),
+                status: SceneStatus::Written,
+            })
+            .unwrap();
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("published");
+    publish_markdown(&store, &out).unwrap();
+
+    let fresh = Store::open_memory().unwrap();
+    let n = import_markdown(&fresh, &out).unwrap();
+    assert_eq!(n, texts.len(), "one scene per published file");
+    let mut a = store.scenes(&Scope::Author).unwrap();
+    let mut b = fresh.scenes(&Scope::Author).unwrap();
+    a.sort_by_key(|s| (s.position, s.id.0.clone()));
+    b.sort_by_key(|s| (s.position, s.id.0.clone()));
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(b.iter()) {
+        assert_eq!(x.id, y.id);
+        assert_eq!(x.position, y.position);
+        assert_eq!(x.title, y.title);
+        assert_eq!(x.status, y.status);
+        assert_eq!(x.text, y.text, "prose must roundtrip byte-exactly");
+    }
+}
+
+#[test]
+fn publish_refuses_nonempty_target_and_writes_front_matter_files() {
     let store = Store::open_memory().unwrap();
     store
         .upsert_scene(&byron_core::model::Scene {
             id: byron_core::SceneId::new(),
             position: Position::parse("1.1.1").unwrap(),
-            title: "Tricky".into(),
-            text: "Fine paragraph.\n\n# not a heading, a plot\n".into(),
+            title: "One".into(),
+            text: "Hello.".into(),
             status: SceneStatus::Written,
         })
         .unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("pub");
-    let err = publish_markdown(&store, &out).unwrap_err();
-    assert!(err.to_string().contains('#'), "{err}");
+    publish_markdown(&store, &out).unwrap();
+    // Published scenes carry explicit ids/positions in front matter.
+    let published = std::fs::read_dir(out.join("prose/book-01/ch-000001"))
+        .unwrap()
+        .count();
+    assert_eq!(published, 1);
+    let body = std::fs::read_to_string(out.join("prose/book-01/ch-000001/scene-0001.md")).unwrap();
+    assert!(body.starts_with("---\n{"), "front matter first: {body}");
+
+    let before = out.clone();
+    assert!(publish_markdown(&store, &out).is_err(), "non-empty refused");
     assert!(
-        !out.exists() || std::fs::read_dir(&out).unwrap().next().is_none(),
-        "no partial output may be written"
+        std::fs::read_dir(&before).unwrap().count() > 0,
+        "target untouched"
     );
 }
 

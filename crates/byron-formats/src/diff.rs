@@ -47,14 +47,15 @@ pub fn diff_kits(a: &Path, b: &Path) -> Result<Vec<KitDiffEntry>> {
     diff_table(&sa, &sb, "plans", &mut out); // plans/tree.jsonl
     diff_table(&sa, &sb, "phases", &mut out);
 
-    // prose: keyed by relative path, compared by content bytes
-    let prose_of = |s: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, Vec<u8>> {
+    // Derived artifacts and prose: keyed by relative path, compared by
+    // content bytes.
+    let content_of = |s: &BTreeMap<String, Vec<u8>>| -> BTreeMap<String, Vec<u8>> {
         s.iter()
-            .filter(|(k, _)| k.starts_with("prose/"))
+            .filter(|(k, _)| k.starts_with("prose/") || DERIVED_FILES.contains(&k.as_str()))
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
     };
-    let (pa, pb) = (prose_of(&sa), prose_of(&sb));
+    let (pa, pb) = (content_of(&sa), content_of(&sb));
     for k in pa
         .keys()
         .chain(pb.keys())
@@ -66,14 +67,22 @@ pub fn diff_kits(a: &Path, b: &Path) -> Result<Vec<KitDiffEntry>> {
             (Some(x), Some(y)) if x != y => DiffChange::Changed,
             _ => continue,
         };
+        let table = if k.starts_with("prose/") {
+            "prose"
+        } else {
+            "derived"
+        };
         out.push(KitDiffEntry {
-            table: "prose".to_string(),
+            table: table.to_string(),
             id: k.clone(),
             change,
         });
     }
     Ok(out)
 }
+
+/// Derived kit artifacts, regenerated from canon on export.
+const DERIVED_FILES: &[&str] = &["glossary.tbx", "register.yaml", "lorebook.json"];
 
 /// Full folder snapshot: relative path -> bytes, with interchange-level
 /// validation (manifest must be present and understood).

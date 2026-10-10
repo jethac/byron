@@ -44,11 +44,24 @@ fn init_creates_project_and_refuses_clobber() {
     let tmp = tempfile::tempdir().unwrap();
     assert_ok(tmp.path(), &["init", "series", "--title", "Zoë's 故事"]);
     assert!(tmp.path().join("series/byron.json").exists());
-    assert!(tmp.path().join("series/.byron/canon.db").exists());
+    assert!(
+        tmp.path().join("series/canon.db").exists(),
+        "one shared live database at <project>/canon.db"
+    );
+    assert!(!tmp.path().join("series/.byron").exists());
 
     let (code, _, err) = run(tmp.path(), &["init", "series", "--title", "again"]);
     assert_ne!(code, 0);
-    assert!(err.contains("exists"), "{err}");
+    assert!(err.contains("exists") || err.contains("non-empty"), "{err}");
+
+    // Project kinds are the facade set; unknown kinds are refused.
+    let (code, _, err) = run(
+        tmp.path(),
+        &["init", "bad", "--title", "B", "--kind", "novel"],
+    );
+    assert_eq!(code, 1, "unknown kind must fail: {err}");
+    assert!(err.contains("original"), "{err}");
+    assert!(!tmp.path().join("bad/canon.db").exists());
 }
 
 #[test]
@@ -69,7 +82,7 @@ fn full_pipeline_import_facts_kit_leaktest_diff() {
 
     assert_ok(
         tmp.path(),
-        &["init", "proj", "--title", "Storm", "--kind", "novel"],
+        &["init", "proj", "--title", "Storm", "--kind", "original"],
     );
     let n = assert_ok(
         tmp.path(),
@@ -176,14 +189,55 @@ fn full_pipeline_import_facts_kit_leaktest_diff() {
         "scope gating shows as entity change: {out}"
     );
 
-    // checker not integrated yet: exit 3, no pretend success
-    let (code, out, err) = run(tmp.path(), &["check", "--project", "proj"]);
-    assert_eq!(code, 3);
-    let text = format!("{out}{err}");
-    assert!(
-        text.contains("not available") || text.contains("not integrated"),
-        "{text}"
+    // checker lane integrated: real findings, real exit statuses
+    let (code, out, _) = run(tmp.path(), &["check", "--project", "proj"]);
+    assert_eq!(code, 0, "clean project checks clean: {out}");
+
+    // An alias the prose uses before its reveal must be found.
+    assert_ok(
+        tmp.path(),
+        &[
+            "canon",
+            "add",
+            "alias",
+            "--project",
+            "proj",
+            "--entity",
+            "Mara",
+            "--name",
+            "The Stormcaller",
+            "--known-from",
+            "9.9.9",
+        ],
     );
+    std::fs::create_dir_all(ms.join("more")).unwrap();
+    std::fs::write(
+        ms.join("more/01-caller.md"),
+        "The Stormcaller waited, though no one knew the name yet.",
+    )
+    .unwrap();
+    assert_ok(
+        tmp.path(),
+        &[
+            "import",
+            "md",
+            ms.join("more").to_str().unwrap(),
+            "--project",
+            "proj",
+        ],
+    );
+    let (code, out, err) = run(tmp.path(), &["check", "--project", "proj"]);
+    assert_eq!(code, 1, "findings must exit 1");
+    let text = format!("{out}{err}");
+    assert!(text.contains("early_reveal"), "{text}");
+    assert!(text.contains("Stormcaller"), "{text}");
+
+    // Range checking accepts a..b and still finds the in-range issue.
+    let (code, out, _) = run(
+        tmp.path(),
+        &["check", "--project", "proj", "--range", "1..99"],
+    );
+    assert_eq!(code, 1, "{out}");
 }
 
 #[test]

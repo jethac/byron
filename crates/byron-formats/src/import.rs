@@ -2,10 +2,16 @@
 //!
 //! The whole folder is parsed and validated (manifest version, strict
 //! file-name patterns, referential integrity against staged∪store rows)
-//! BEFORE any store write; only then are rows applied in dependency order.
-//! byron-core exposes no cross-repo transaction, so a failure during apply
-//! can leave partial rows — validation-first is the mitigation that keeps
-//! malformed input from touching the store at all.
+//! BEFORE any store write; only then are rows applied in dependency order,
+//! inside `Store::atomic` so an apply-time failure rolls the whole import
+//! back instead of leaving partial rows (#14 correction 2).
+//!
+//! Author archives additionally carry `notebook/captures.jsonl` and
+//! `review/proposals.jsonl`; archived payloads (e.g. marker_reanchor with a
+//! removed chunk) are applied verbatim as archive data and are NOT validated
+//! like live markers (#14 correction 4). Derived kit artifacts
+//! (glossary.tbx, register.yaml, lorebook.json) are recognised and ignored:
+//! they are regenerated from canon on the next export.
 
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -17,11 +23,13 @@ use byron_core::ids::EntityId;
 use byron_core::model::{
     Alias, CharacterCardData, Entity, Fact, FactObject, Marker, PlanNode, Scene, Thread, VoicePhase,
 };
-use byron_core::{Position, Scope, Store};
+use byron_core::repo::queue::ProposalRecord;
+use byron_core::{Error as CoreError, Position, Scope, Store};
 
 use crate::manifest::read_canon_manifest;
 use crate::wire::{
-    is_safe_id, WireAlias, WireFact, WireMarker, WireNode, WirePhase, WireScene, WireThread,
+    is_safe_id, WireAlias, WireFact, WireMarker, WireNode, WireNotebook, WirePhase, WireScene,
+    WireThread,
 };
 
 /// Any single interchange file larger than this is rejected.
@@ -37,6 +45,8 @@ pub struct ImportReport {
     pub scenes: usize,
     pub nodes: usize,
     pub phases: usize,
+    pub notebook: usize,
+    pub proposals: usize,
 }
 
 #[derive(Default)]
@@ -55,6 +65,8 @@ struct Staged {
     phases: Vec<VoicePhase>,
     scenes: Vec<Scene>,
     generics: BTreeMap<String, String>,
+    notebook: Vec<WireNotebook>,
+    proposals: Vec<ProposalRecord>,
 }
 
 /// Import an interchange folder into `store` (upsert semantics; existing
@@ -70,6 +82,18 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
         let comps: Vec<&str> = rel.split('/').collect();
         match comps.as_slice() {
             ["byron.json"] | ["kit.json"] => Ok(()),
+            // Derived artifacts: regenerated from canon on the next export.
+            ["glossary.tbx"] | ["register.yaml"] | ["lorebook.json"] => Ok(()),
+            ["notebook", "captures.jsonl"] => {
+                let rows = read_jsonl(full).context("notebook/captures.jsonl")?;
+                jsonl.insert("notebook", rows);
+                Ok(())
+            }
+            ["review", "proposals.jsonl"] => {
+                let rows = read_jsonl(full).context("review/proposals.jsonl")?;
+                jsonl.insert("proposals", rows);
+                Ok(())
+            }
             [name] if is_table(name) => {
                 let table: &'static str = match *name {
                     "entities.jsonl" => "entities",
@@ -351,6 +375,50 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
         ensure_ref(&entity_ids, "generic_names", eid, "entity", eid)?;
     }
 
+    // private archive lanes (Author backups only)
+    let notebook: Vec<WireNotebook> = jsonl
+        .remove("notebook")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| {
+            let w: WireNotebook =
+                serde_json::from_value(v).context("notebook/captures.jsonl row")?;
+            if w.id.is_empty() || w.created_at.trim().is_empty() {
+                bail!("notebook rows need an id and a capture date");
+            }
+            Ok(w)
+        })
+        .collect::<Result<_>>()?;
+    let proposals: Vec<ProposalRecord> = jsonl
+        .remove("proposals")
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| {
+            let r: ProposalRecord =
+                serde_json::from_value(v).context("review/proposals.jsonl row")?;
+            if r.id.as_str().is_empty()
+                || r.kind.trim().is_empty()
+                || !r.rank.is_finite()
+                || r.created_at.trim().is_empty()
+            {
+                bail!("proposal records need id, kind, finite rank and a creation date");
+            }
+            Ok(r)
+        })
+        .collect::<Result<_>>()?;
+    // Duplicate private ids within the folder.
+    dup(
+        notebook.iter().map(|n| n.id.as_str()).collect(),
+        "notebook entry",
+    )?;
+    dup(
+        proposals
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect::<Vec<&str>>(),
+        "proposal",
+    )?;
+
     let staged = Staged {
         entities,
         aliases,
@@ -361,9 +429,24 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
         phases,
         scenes,
         generics,
+        notebook,
+        proposals,
     };
 
-    // ---- apply in dependency order ----
+    // ---- apply atomically: any failure rolls the whole import back ----
+    let report = store
+        .atomic(|s| {
+            apply_staged(s, &staged)
+                .map_err(|e| CoreError::Other(format!("import apply failed: {e:#}")))
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(report)
+}
+
+/// Apply every staged row inside the caller's transaction. All errors are
+/// core errors so `Store::atomic` can roll back cleanly.
+fn apply_staged(store: &Store, staged: &Staged) -> std::result::Result<ImportReport, CoreError> {
+    let other = |msg: String| CoreError::Other(msg);
     for e in &staged.entities {
         store.upsert_entity(e)?;
     }
@@ -382,24 +465,29 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
     }
     for m in &staged.markers {
         let chunk = store.chunk(&m.span.chunk)?.ok_or_else(|| {
-            anyhow::anyhow!(
+            other(format!(
                 "marker {} references chunk {} which does not exist after re-chunking",
-                m.id,
-                m.span.chunk
-            )
+                m.id, m.span.chunk
+            ))
         })?;
         if m.span.byte_start > m.span.byte_end || m.span.byte_end > chunk.text.len() {
-            bail!(
+            return Err(other(format!(
                 "marker {} span {}..{} out of bounds for chunk text ({} bytes)",
                 m.id,
                 m.span.byte_start,
                 m.span.byte_end,
                 chunk.text.len()
-            );
+            )));
         }
         store.insert_marker(m)?;
     }
-    for n in toposort_nodes(&staged.nodes, &node_ids)? {
+    let node_ids: HashSet<String> = store
+        .nodes(&Scope::Author, None)?
+        .into_iter()
+        .map(|n| n.id.0)
+        .chain(staged.nodes.iter().map(|n| n.id.0.clone()))
+        .collect();
+    for n in toposort_nodes(&staged.nodes, &node_ids).map_err(|e| other(e.to_string()))? {
         store.insert_node(&n)?;
     }
     for p in &staged.phases {
@@ -411,6 +499,17 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
             store.set_generic(&eid, term)?;
         }
     }
+    // Private lanes land inside the same transaction (Author archives only;
+    // kit folders simply do not carry these files).
+    for n in &staged.notebook {
+        store.upsert_notebook_entry(&n.id, &n.body, &n.created_at)?;
+    }
+    for r in &staged.proposals {
+        // Archived payloads are applied verbatim: a marker_reanchor record
+        // may reference a chunk that no longer exists, and that is not a
+        // live-marker validation failure (#14 correction 4).
+        store.upsert_proposal_record(r)?;
+    }
 
     Ok(ImportReport {
         entities: staged.entities.len(),
@@ -421,6 +520,8 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
         scenes: staged.scenes.len(),
         nodes: staged.nodes.len(),
         phases: staged.phases.len(),
+        notebook: staged.notebook.len(),
+        proposals: staged.proposals.len(),
     })
 }
 
@@ -624,7 +725,12 @@ fn walk_folder(root: &Path, f: &mut dyn FnMut(&str, &Path) -> Result<()>) -> Res
                 bail!("{child_rel} is a symlink; interchange folders must not contain links");
             }
             if ft.is_dir() {
-                if rel.is_empty() && !matches!(name.as_str(), "prose" | "plans" | "style") {
+                if rel.is_empty()
+                    && !matches!(
+                        name.as_str(),
+                        "prose" | "plans" | "style" | "notebook" | "review"
+                    )
+                {
                     bail!("unexpected directory in interchange folder: {child_rel}");
                 }
                 walk(&child, &child_rel, f)?;

@@ -351,6 +351,14 @@ impl WirePhase {
     }
 }
 
+/// Row of `notebook/captures.jsonl` (Author-only archive lane).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireNotebook {
+    pub id: String,
+    pub body: String,
+    pub created_at: String,
+}
+
 /// Front matter of `prose/book-NN/ch-NNNNNN/scene-NNNN.md`, serialised as a
 /// single-line JSON object between `---` markers.
 #[derive(Debug, Clone, Serialize, Deserialize)]

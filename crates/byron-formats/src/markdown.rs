@@ -4,13 +4,17 @@
 //! chapters numbered in filename order over heading-style files only);
 //! `#`-heading lines start a new scene whose title is the heading text.
 //! A file that begins with `---` front matter is treated as a single-scene
-//! file (positions/ids taken from the front matter, so exported interchange
-//! prose can be re-imported). Non-`.md` files are ignored.
+//! file (positions/ids taken from the front matter, so published scenes and
+//! exported interchange prose can be re-imported exactly). Non-`.md` files
+//! are ignored.
 //!
-//! Publish: the inverse at Author scope — one `ch-NNNNNN.md` per chapter
-//! with `## <title>` per scene. Text is written verbatim; re-import is
-//! exact when scene text has no `#`-leading lines and no leading/trailing
-//! blank lines (import normalises those away in heading-style files).
+//! Publish (lossless, #14 correction 3): one front-matter scene file per
+//! scene, laid out like interchange prose
+//! (`prose/book-NN/ch-NNNNNN/scene-NNNN.md`). Scene text is written
+//! byte-exactly — arbitrary Markdown (`#` headings), Unicode and
+//! leading/trailing whitespace are all preserved — and the front matter
+//! carries the scene id/position/title/status, so publish → re-import is an
+//! exact roundtrip. Published output is also a valid interchange prose tree.
 
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
@@ -190,9 +194,11 @@ fn parse_front_matter_scene(content: &str) -> Result<(WireScene, String)> {
     Ok((fm, text.to_string()))
 }
 
-/// Publish the Author-scope manuscript. Validates every scene first; a
-/// `#`-leading line in scene text would corrupt re-import, so publishing
-/// refuses (with the offending position) before writing anything.
+/// Publish the Author-scope manuscript losslessly: one front-matter scene
+/// file per scene under `prose/book-NN/ch-NNNNNN/scene-NNNN.md`. Prose is
+/// written byte-exactly (arbitrary `#` headings, Unicode, whitespace);
+/// front matter preserves ids/positions/titles/status for an exact
+/// re-import. Refuses to write into an existing non-empty directory.
 pub fn publish_markdown(store: &Store, out: &Path) -> Result<()> {
     if out.exists() {
         let non_empty = fs::read_dir(out)
@@ -209,49 +215,19 @@ pub fn publish_markdown(store: &Store, out: &Path) -> Result<()> {
     let mut scenes = store.scenes(&Scope::Author)?;
     scenes.sort_by_key(|s| (s.position, s.id.0.clone()));
 
-    for s in &scenes {
-        for line in s.text.lines() {
-            if heading_text(line).is_some() {
-                bail!(
-                    "scene at {} has a `#`-leading line, which cannot round-trip \
-                     through published Markdown; edit the scene text first",
-                    s.position
-                );
-            }
-        }
-    }
-    let multi_book = scenes.iter().any(|s| s.position.book != 1);
-
-    let mut by_chapter: std::collections::BTreeMap<(u16, u32), Vec<&Scene>> = Default::default();
-    for s in &scenes {
-        by_chapter
-            .entry((s.position.book, s.position.chapter))
-            .or_default()
-            .push(s);
-    }
     fs::create_dir_all(out)?;
-    for ((book, chapter), scenes) in by_chapter {
-        let rel = if multi_book {
-            format!("book-{book:02}/ch-{chapter:06}.md")
-        } else {
-            format!("ch-{chapter:06}.md")
-        };
+    for s in &scenes {
+        let fm = serde_json::to_string(&WireScene::from_model(s))?;
+        let body = format!("---\n{fm}\n---\n\n{}", s.text);
+        let rel = format!(
+            "prose/book-{:02}/ch-{:06}/scene-{:04}.md",
+            s.position.book, s.position.chapter, s.position.scene
+        );
         let p = out.join(rel);
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut doc = String::new();
-        for s in scenes {
-            if !doc.is_empty() {
-                doc.push_str("\n\n");
-            }
-            doc.push_str("## ");
-            doc.push_str(&s.title);
-            doc.push_str("\n\n");
-            doc.push_str(&s.text);
-        }
-        doc.push('\n');
-        fs::write(&p, doc).with_context(|| format!("writing {}", p.display()))?;
+        fs::write(&p, body).with_context(|| format!("writing {}", p.display()))?;
     }
     Ok(())
 }
