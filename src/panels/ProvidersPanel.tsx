@@ -285,11 +285,17 @@ function ExtractionCard({ entry }: { entry: ScratchEntry }) {
 
 function ScratchCard({ entry }: { entry: ScratchEntry }) {
   const dismiss = useProviderStore((s) => s.dismissScratch);
-  const markCaptured = useProviderStore((s) => s.markCaptured);
-  const captureNote = useProjectStore((s) => s.captureNote);
+  const captureResult = useProviderStore((s) => s.captureResult);
+  const projectError = useProjectStore((s) => s.error);
   const [captureBody, setCaptureBody] = useState(entry.response?.text ?? '');
 
   const responseText = entry.response?.text ?? null;
+  const originLabel = [
+    entry.origin.project_path,
+    entry.origin.scene_id ? `scene ${entry.origin.scene_id}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <div className="stack scratch-card" data-request-id={entry.id}>
@@ -298,7 +304,9 @@ function ScratchCard({ entry }: { entry: ScratchEntry }) {
         <span className="muted">{entry.provider} · {entry.model}</span>
         {entry.captured && <span className="muted">Saved to notebook.</span>}
       </div>
+      <p className="muted" data-testid="scratch-origin">Belongs to project {originLabel}. It cannot be captured or accepted into a different project.</p>
       {entry.error && <p role="alert" className="error-line">{entry.error}</p>}
+      {entry.operation !== 'extract' && projectError && <p role="alert" className="error-line">{projectError}</p>}
       {responseText !== null && (
         <>
           {entry.operation === 'extract' ? (
@@ -324,11 +332,7 @@ function ScratchCard({ entry }: { entry: ScratchEntry }) {
               <Button
                 type="button"
                 disabled={!captureBody.trim()}
-                onClick={() => {
-                  void captureNote(captureBody.trim()).then((ok) => {
-                    if (ok) markCaptured(entry.id);
-                  });
-                }}
+                onClick={() => void captureResult(entry.id, captureBody.trim())}
               >
                 Save to notebook
               </Button>
@@ -351,6 +355,7 @@ export function ProvidersPanel() {
   const load = useProviderStore((s) => s.load);
   const removeProvider = useProviderStore((s) => s.removeProvider);
   const snapshot = useProjectStore((s) => s.snapshot);
+  const settingsRevision = useProviderStore((s) => s.settingsRevision);
   const editorSceneId = useEditorStore((s) => s.activeSceneId);
 
   const [operation, setOperation] = useState<ProviderOperation>('ask');
@@ -375,18 +380,46 @@ export function ProvidersPanel() {
   const providerNames = useMemo(() => Object.keys(settings?.providers ?? {}), [settings]);
 
   const prepare = () => {
-    if (!settings || !snapshot) return;
+    if (!settings || !snapshot || settingsRevision === null) return;
     const requestId = ulid();
     if (operation === 'ask') {
       const position = parsePositionInput(positionInput) ?? { book: 1, chapter: 1, scene: 1 };
-      setPreview(buildAskPreview({ question, position, snapshot, settings, requestId }));
+      setPreview(
+        buildAskPreview({
+          question,
+          position,
+          snapshot,
+          settings,
+          requestId,
+          projectPath: snapshot.project.path,
+          revision: settingsRevision,
+        }),
+      );
       return;
     }
     if (!activeScene) return;
     if (operation === 'critique') {
-      setPreview(buildCritiquePreview({ scene: activeScene, snapshot, settings, requestId }));
+      setPreview(
+        buildCritiquePreview({
+          scene: activeScene,
+          snapshot,
+          settings,
+          requestId,
+          projectPath: snapshot.project.path,
+          revision: settingsRevision,
+        }),
+      );
     } else {
-      setPreview(buildExtractionPreview({ scene: activeScene, snapshot, settings, requestId }));
+      setPreview(
+        buildExtractionPreview({
+          scene: activeScene,
+          snapshot,
+          settings,
+          requestId,
+          projectPath: snapshot.project.path,
+          revision: settingsRevision,
+        }),
+      );
     }
   };
 

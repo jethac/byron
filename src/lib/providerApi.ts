@@ -73,14 +73,51 @@ export interface ExecuteRequestWire {
   provider: string;
   model: string;
   max_output_tokens: number;
+  /** Opaque settings revision the request was prepared against. */
+  revision: number;
+  /** The project (and scene) the approved context was built from. */
+  origin: RequestOriginWire;
   messages: ProviderMessage[];
 }
 
+/** Where a prepared request came from: canonical project path, and for
+ * critique/extraction the exact saved scene text that was sent. */
+export interface RequestOriginWire {
+  project_path: string;
+  scene_id?: string;
+  scene_text?: string;
+}
+
 export interface ProviderResultWire {
+  request_id: string;
+  operation: ProviderOperation;
+  origin: RequestOriginWire;
+  provider: string;
   text: string;
   model: string;
   input_tokens: number | null;
   output_tokens: number | null;
+}
+
+/** Settings plus the opaque revision of the effective configuration. */
+export interface SettingsViewWire {
+  settings: ProviderSettingsWire;
+  revision: number;
+}
+
+export interface CaptureResultWire {
+  request_id: string;
+  body: string;
+  project_path: string;
+}
+
+export interface AcceptSuggestionWire {
+  request_id: string;
+  suggestion_index: number;
+  suggestion: ExtractionSuggestion;
+  project_path: string;
+  scene_id: string;
+  scene_text: string;
 }
 
 /** The operation each assistance flow binds to. */
@@ -112,9 +149,15 @@ export interface RequestPreview {
   requestId: string;
   operation: ProviderOperation;
   provider: string;
+  /** Effective endpoint the request would be sent to. */
+  endpoint: string;
   model: string;
   budgetTokens: number;
   temperature: number | null;
+  /** Opaque settings revision this request is valid against. */
+  revision: number;
+  /** Project (and scene) the approved context was built from. */
+  origin: RequestOriginWire;
   /** Human-readable statement of exactly what will be sent, and to whom. */
   contextSummary: string;
   /** The full payload the author is approving. */
@@ -174,6 +217,8 @@ function buildPreview(params: {
   requestId: string;
   operation: ProviderOperation;
   settings: ProviderSettingsWire;
+  revision: number;
+  origin: RequestOriginWire;
   system: string;
   user: string;
   contextSummary: string;
@@ -189,9 +234,12 @@ function buildPreview(params: {
     requestId: params.requestId,
     operation: params.operation,
     provider: provider?.name ?? binding?.provider ?? '',
+    endpoint: provider?.base_url ?? '',
     model: binding?.model ?? '',
     budgetTokens: binding?.budget_tokens ?? 0,
     temperature: binding?.params.temperature ?? null,
+    revision: params.revision,
+    origin: params.origin,
     contextSummary: params.contextSummary,
     messages: [
       { role: 'system', content: params.system },
@@ -204,12 +252,32 @@ function buildPreview(params: {
   };
 }
 
+/** The effective endpoint/temperature/budget line shown with every
+ * preview, so the author approves a whole configuration, not just a
+ * provider/model name. */
+function configurationSummary(
+  settings: ProviderSettingsWire,
+  operation: ProviderOperation,
+): string {
+  const binding = bindingFor(settings, operation);
+  const provider = providerFor(settings, binding);
+  const parts = [
+    `endpoint ${provider?.base_url ?? '—'}`,
+    `model ${binding?.model ?? '—'}`,
+    `budget ${binding?.budget_tokens ?? 0} tokens`,
+    `temperature ${binding?.params.temperature ?? 'default'}`,
+  ];
+  return parts.join(', ');
+}
+
 export function buildAskPreview(params: {
   question: string;
   position: Position;
   snapshot: ProjectSnapshot;
   settings: ProviderSettingsWire;
   requestId: string;
+  projectPath: string;
+  revision: number;
 }): RequestPreview {
   const question = params.question.trim();
   const facts = establishedFacts(params.snapshot, params.position);
@@ -227,9 +295,10 @@ export function buildAskPreview(params: {
     .join('\n');
 
   const summary = [
-    `Operation: ask`,
+    'Operation: ask',
     `Provider: ${providerFor(params.settings, bindingFor(params.settings, 'ask'))?.name ?? '—'}`,
-    `Model: ${bindingFor(params.settings, 'ask')?.model ?? '—'}`,
+    `Configuration: ${configurationSummary(params.settings, 'ask')}`,
+    `Project: ${params.projectPath}`,
     facts.length > 0
       ? `Includes ${facts.length} established canon fact${facts.length === 1 ? '' : 's'} (limit ${MAX_FACTS}).`
       : 'No canon facts at this position.',
@@ -239,6 +308,8 @@ export function buildAskPreview(params: {
     requestId: params.requestId,
     operation: 'ask',
     settings: params.settings,
+    revision: params.revision,
+    origin: { project_path: params.projectPath },
     system:
       'You answer questions about the author’s series using only the canon facts provided. If the facts do not answer the question, say exactly that — never answer from your own knowledge.',
     user,
@@ -276,6 +347,8 @@ export function buildCritiquePreview(params: {
   snapshot: ProjectSnapshot;
   settings: ProviderSettingsWire;
   requestId: string;
+  projectPath: string;
+  revision: number;
 }): RequestPreview {
   // Critique always reads the scene as saved in the project, never the
   // editor's live draft; the author's draft is never sent or altered.
@@ -293,7 +366,8 @@ export function buildCritiquePreview(params: {
   const summary = [
     'Operation: critique',
     `Provider: ${providerFor(params.settings, bindingFor(params.settings, 'critique'))?.name ?? '—'}`,
-    `Model: ${bindingFor(params.settings, 'critique')?.model ?? '—'}`,
+    `Configuration: ${configurationSummary(params.settings, 'critique')}`,
+    `Project: ${params.projectPath}`,
     `Sends the saved text of scene “${params.scene.title}” (${sceneText.truncated ? 'truncated' : `${params.scene.text.length} characters`})`,
     findings.length > 0 ? `and ${findings.length} existing finding${findings.length === 1 ? '' : 's'}.` : '.',
     'Your unsaved draft is not sent.',
@@ -303,6 +377,14 @@ export function buildCritiquePreview(params: {
     requestId: params.requestId,
     operation: 'critique',
     settings: params.settings,
+    revision: params.revision,
+    origin: {
+      project_path: params.projectPath,
+      scene_id: params.scene.id,
+      // The full saved text is the evidence the acceptance guard checks
+      // later, even when the request itself was truncated for size.
+      scene_text: params.scene.text,
+    },
     system:
       'You are a candid fiction critique assistant. Comment only on the material provided; do not invent scenes or canon.',
     user,
@@ -316,6 +398,8 @@ export function buildExtractionPreview(params: {
   snapshot: ProjectSnapshot;
   settings: ProviderSettingsWire;
   requestId: string;
+  projectPath: string;
+  revision: number;
 }): RequestPreview {
   const sceneText = truncate(params.scene.text, MAX_SCENE_CHARS);
   const entities: Entity[] = params.snapshot.entities.slice(0, MAX_ENTITIES);
@@ -334,7 +418,8 @@ export function buildExtractionPreview(params: {
   const summary = [
     'Operation: extraction',
     `Provider: ${providerFor(params.settings, bindingFor(params.settings, 'extract'))?.name ?? '—'}`,
-    `Model: ${bindingFor(params.settings, 'extract')?.model ?? '—'}`,
+    `Configuration: ${configurationSummary(params.settings, 'extract')}`,
+    `Project: ${params.projectPath}`,
     `Sends the saved text of scene “${params.scene.title}” (${sceneText.truncated ? 'truncated' : `${params.scene.text.length} characters`})`,
     entities.length > 0 ? `and ${entities.length} registered entities (limit ${MAX_ENTITIES}).` : '.',
     'Suggestions stay in review until you accept each one; nothing is written to canon automatically.',
@@ -344,6 +429,12 @@ export function buildExtractionPreview(params: {
     requestId: params.requestId,
     operation: 'extract',
     settings: params.settings,
+    revision: params.revision,
+    origin: {
+      project_path: params.projectPath,
+      scene_id: params.scene.id,
+      scene_text: params.scene.text,
+    },
     system:
       'You extract structured canon facts from fiction prose. Respond with the requested JSON and nothing else.',
     user,
@@ -441,26 +532,33 @@ export function parseExtraction(text: string): ExtractionParse {
   return { suggestions, invalidCount, parseError: null };
 }
 
-/** Shapes an accepted suggestion into the canon `Fact` payload. */
-export function suggestionToFact(
+/** Shapes an accepted suggestion into the project-bound acceptance
+ * request. The backend — never this frontend, never the model — decides
+ * the fact id, provenance and confidence. */
+export function acceptanceRequest(
   suggestion: ExtractionSuggestion,
-  params: { factId: string; model: string },
-): Fact {
+  identity: {
+    requestId: string;
+    suggestionIndex: number;
+    origin: RequestOriginWire;
+  },
+): AcceptSuggestionWire {
+  if (!identity.origin.scene_id || identity.origin.scene_text === undefined) {
+    throw new Error('Extraction acceptance needs the originating scene identity');
+  }
   return {
-    id: params.factId,
-    subject: suggestion.subject,
-    predicate: suggestion.predicate,
-    object: suggestion.object.entity
-      ? { entity: suggestion.object.entity }
-      : { literal: suggestion.object.literal ?? '' },
-    true_from: suggestion.true_from,
-    true_until: null,
-    revealed_at: suggestion.revealed_at,
-    known_by: [],
-    provenance: { extracted: { model: params.model, chunk: null } },
-    confidence: 'proposed',
-    note: '',
-    when: null,
+    request_id: identity.requestId,
+    suggestion_index: identity.suggestionIndex,
+    suggestion: {
+      subject: suggestion.subject,
+      predicate: suggestion.predicate,
+      object: suggestion.object,
+      true_from: suggestion.true_from,
+      revealed_at: suggestion.revealed_at,
+    },
+    project_path: identity.origin.project_path,
+    scene_id: identity.origin.scene_id,
+    scene_text: identity.origin.scene_text,
   };
 }
 
@@ -489,23 +587,23 @@ export class ProviderApi {
     }
   }
 
-  getSettings(): Promise<ProviderSettingsWire> {
+  getSettings(): Promise<SettingsViewWire> {
     return this.call('provider_settings');
   }
 
-  saveProvider(config: ProviderConfigWire): Promise<ProviderSettingsWire> {
+  saveProvider(config: ProviderConfigWire): Promise<SettingsViewWire> {
     return this.call('provider_save_config', { config });
   }
 
-  removeProvider(name: string): Promise<ProviderSettingsWire> {
+  removeProvider(name: string): Promise<SettingsViewWire> {
     return this.call('provider_remove_config', { name });
   }
 
-  saveBinding(binding: RoleBindingWire): Promise<ProviderSettingsWire> {
+  saveBinding(binding: RoleBindingWire): Promise<SettingsViewWire> {
     return this.call('provider_save_binding', { binding });
   }
 
-  removeBinding(role: ProviderRoleName): Promise<ProviderSettingsWire> {
+  removeBinding(role: ProviderRoleName): Promise<SettingsViewWire> {
     return this.call('provider_remove_binding', { role });
   }
 
@@ -527,6 +625,11 @@ export class ProviderApi {
       throw new Error('Malformed provider response');
     }
     return {
+      request_id: typeof raw['request_id'] === 'string' ? raw['request_id'] : request.request_id,
+      operation: request.operation,
+      origin:
+        isRecord(raw['origin']) ? (raw['origin'] as unknown as RequestOriginWire) : request.origin,
+      provider: typeof raw['provider'] === 'string' ? raw['provider'] : request.provider,
       text: raw['text'],
       model: raw['model'],
       input_tokens: typeof raw['input_tokens'] === 'number' ? raw['input_tokens'] : null,
@@ -536,6 +639,18 @@ export class ProviderApi {
 
   cancel(requestId: string): Promise<boolean> {
     return this.call('provider_cancel', { id: requestId });
+  }
+
+  /** Captures a completed response into the notebook of the project it
+   * belongs to; the backend verifies the project under its lock. */
+  captureResult(capture: CaptureResultWire): Promise<ProjectSnapshot> {
+    return this.call('provider_capture_result', { capture });
+  }
+
+  /** Accepts one extraction suggestion; the backend verifies the project,
+   * scene and request identity and builds the fact itself. */
+  acceptSuggestion(accept: AcceptSuggestionWire): Promise<ProjectSnapshot> {
+    return this.call('provider_accept_suggestion', { accept });
   }
 }
 

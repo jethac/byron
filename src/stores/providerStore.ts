@@ -5,21 +5,20 @@
  * acceptance in the panel, via the project store's normal apply path.
  */
 import { create } from 'zustand';
-import { getApi } from './apiHolder';
 import { useProjectStore } from './projectStore';
 import {
+  acceptanceRequest,
   getProviderApi,
   parseExtraction,
-  suggestionToFact,
   type ExtractionParse,
   type ProviderConfigWire,
   type ProviderOperation,
   type ProviderResultWire,
   type ProviderSettingsWire,
+  type RequestOriginWire,
   type RequestPreview,
   type RoleBindingWire,
 } from '../lib/providerApi';
-import { ulid } from '../lib/ulid';
 
 export interface ScratchEntry {
   /** Same id as the request that produced it. */
@@ -28,6 +27,8 @@ export interface ScratchEntry {
   provider: string;
   model: string;
   preview: RequestPreview;
+  /** The project (and scene) this result belongs to. */
+  origin: RequestOriginWire;
   response: ProviderResultWire | null;
   /** Redacted backend error; the response was discarded. */
   error: string | null;
@@ -40,6 +41,8 @@ export interface ScratchEntry {
 
 export interface ProviderState {
   settings: ProviderSettingsWire | null;
+  /** Opaque revision of the settings the current previews prepare against. */
+  settingsRevision: number | null;
   /** Backend reported settings-file problem (corrupt/unreadable). */
   loadError: string | null;
   /** Last error from a settings or key operation. */
@@ -63,7 +66,12 @@ export interface ProviderState {
   cancelActive(): Promise<void>;
   dismissScratch(id: string): void;
   markCaptured(id: string): void;
-  /** Writes one accepted suggestion as a proposed, extracted-provenance fact. */
+  /** Captures a completed response into its own project's notebook via
+   * the project-bound backend command (wrong-project writes are refused
+   * by the backend under the studio lock). */
+  captureResult(id: string, body: string): Promise<boolean>;
+  /** Accepts one extraction suggestion through the project-bound backend
+   * command; the backend builds the fact with trusted provenance. */
   acceptSuggestion(id: string, index: number): Promise<boolean>;
   rejectSuggestion(id: string, index: number): void;
   clearError(): void;
@@ -75,6 +83,7 @@ function errorOf(error: unknown): string {
 
 export const useProviderStore = create<ProviderState>((set, get) => ({
   settings: null,
+  settingsRevision: null,
   loadError: null,
   error: null,
   busy: false,
@@ -85,8 +94,8 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   async load() {
     set({ busy: true, error: null });
     try {
-      const settings = await getProviderApi().getSettings();
-      set({ settings, busy: false, loadError: null });
+      const view = await getProviderApi().getSettings();
+      set({ settings: view.settings, settingsRevision: view.revision, busy: false, loadError: null });
     } catch (error) {
       set({ error: errorOf(error), busy: false });
     }
@@ -105,8 +114,8 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   async saveProvider(config) {
     set({ busy: true, error: null });
     try {
-      const settings = await getProviderApi().saveProvider(config);
-      set({ settings, busy: false });
+      const view = await getProviderApi().saveProvider(config);
+      set({ settings: view.settings, settingsRevision: view.revision, busy: false });
       return true;
     } catch (error) {
       set({ error: errorOf(error), busy: false });
@@ -117,8 +126,8 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   async removeProvider(name) {
     set({ busy: true, error: null });
     try {
-      const settings = await getProviderApi().removeProvider(name);
-      set({ settings, busy: false });
+      const view = await getProviderApi().removeProvider(name);
+      set({ settings: view.settings, settingsRevision: view.revision, busy: false });
       return true;
     } catch (error) {
       set({ error: errorOf(error), busy: false });
@@ -129,8 +138,8 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   async saveBinding(binding) {
     set({ busy: true, error: null });
     try {
-      const settings = await getProviderApi().saveBinding(binding);
-      set({ settings, busy: false });
+      const view = await getProviderApi().saveBinding(binding);
+      set({ settings: view.settings, settingsRevision: view.revision, busy: false });
       return true;
     } catch (error) {
       set({ error: errorOf(error), busy: false });
@@ -141,8 +150,8 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   async removeBinding(role) {
     set({ busy: true, error: null });
     try {
-      const settings = await getProviderApi().removeBinding(role);
-      set({ settings, busy: false });
+      const view = await getProviderApi().removeBinding(role);
+      set({ settings: view.settings, settingsRevision: view.revision, busy: false });
       return true;
     } catch (error) {
       set({ error: errorOf(error), busy: false });
@@ -187,6 +196,8 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
         provider: preview.provider,
         model: preview.model,
         max_output_tokens: preview.budgetTokens,
+        revision: preview.revision,
+        origin: preview.origin,
         messages: preview.messages,
       });
       if (preview.operation === 'extract') parse = parseExtraction(response.text);
@@ -202,6 +213,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
             provider: preview.provider,
             model: preview.model,
             preview,
+            origin: preview.origin,
             response,
             error: failure,
             captured: false,
@@ -235,13 +247,32 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
     }));
   },
 
+  async captureResult(id, body) {
+    const entry = get().scratch.find((candidate) => candidate.id === id);
+    if (!entry) return false;
+    const ok = await useProjectStore
+      .getState()
+      .apply(() =>
+        getProviderApi().captureResult({
+          request_id: entry.id,
+          body,
+          project_path: entry.origin.project_path,
+        }),
+      );
+    if (ok) get().markCaptured(id);
+    return ok;
+  },
+
   async acceptSuggestion(id, index) {
     const entry = get().scratch.find((candidate) => candidate.id === id);
     const suggestion = entry?.parse?.suggestions[index];
-    const model = entry?.response?.model ?? entry?.preview.model ?? '';
     if (!entry || !suggestion) return false;
-    const fact = suggestionToFact(suggestion, { factId: ulid(), model });
-    const ok = await useProjectStore.getState().apply(() => getApi().upsertFact(fact));
+    const request = acceptanceRequest(suggestion, {
+      requestId: entry.id,
+      suggestionIndex: index,
+      origin: entry.origin,
+    });
+    const ok = await useProjectStore.getState().apply(() => getProviderApi().acceptSuggestion(request));
     if (ok) {
       set((state) => ({
         scratch: state.scratch.map((candidate) =>
@@ -269,6 +300,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
 export function resetProviderStore(): void {
   useProviderStore.setState({
     settings: null,
+    settingsRevision: null,
     loadError: null,
     error: null,
     busy: false,

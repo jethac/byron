@@ -68,10 +68,18 @@ function install(harness: Harness) {
   const record = (cmd: string, args?: Record<string, unknown>): Promise<unknown> => {
     harness.calls.push({ cmd, args });
     if (harness.respond) return Promise.resolve(harness.respond(cmd, args));
-    if (cmd === 'provider_settings') return Promise.resolve(SETTINGS);
+    if (cmd === 'provider_settings') {
+      return Promise.resolve({ settings: SETTINGS, revision: 7 });
+    }
     if (cmd === 'provider_key_status') return Promise.resolve(false);
     if (cmd === 'get_snapshot' || cmd === 'upsert_fact' || cmd === 'capture_note') {
       return Promise.resolve(projectSnapshot());
+    }
+    if (cmd === 'provider_capture_result' || cmd === 'provider_accept_suggestion') {
+      return Promise.resolve(projectSnapshot());
+    }
+    if (cmd.startsWith('provider_save_') || cmd.startsWith('provider_remove_')) {
+      return Promise.resolve({ settings: SETTINGS, revision: 8 });
     }
     return Promise.resolve(null);
   };
@@ -82,7 +90,7 @@ function install(harness: Harness) {
 function seedStores(snapshot = projectSnapshot()) {
   useProjectStore.getState().hydrate(snapshot);
   resetProviderStore();
-  useProviderStore.setState({ settings: SETTINGS });
+  useProviderStore.setState({ settings: SETTINGS, settingsRevision: 7 });
   useEditorStore.getState().openScene({ id: SCENE.id, title: SCENE.title, text: SCENE.text });
   useEditorStore.getState().markSaved(SCENE.text);
 }
@@ -207,7 +215,15 @@ describe('explicit ask flow', () => {
 
     await waitFor(() => expect(calls.some((c) => c.cmd === 'provider_execute')).toBe(true));
     const executeCall = calls.find((c) => c.cmd === 'provider_execute')!;
-    expect(executeCall.args).toMatchObject({ request: { operation: 'ask', provider: 'local', model: 'test-model' } });
+    expect(executeCall.args).toMatchObject({
+      request: {
+        operation: 'ask',
+        provider: 'local',
+        model: 'test-model',
+        revision: 7,
+        origin: { project_path: useProjectStore.getState().project?.path },
+      },
+    });
     await waitFor(() => expect(screen.getAllByText('The pilot flies the jet.').length).toBeGreaterThan(0));
     // The response never enters the editor draft.
     expect(useEditorStore.getState().draft).toBe(SCENE.text);
@@ -228,7 +244,7 @@ describe('explicit ask flow', () => {
     expect(screen.getAllByText(/no canon facts/i).length).toBeGreaterThan(0);
   });
 
-  it('captures a response into the notebook only when asked', async () => {
+  it('captures a response only when asked, through the project-bound command', async () => {
     const calls: FakeCall[] = [];
     install({
       calls,
@@ -236,6 +252,7 @@ describe('explicit ask flow', () => {
         if (cmd === 'provider_execute') {
           return { text: 'Useful answer', model: 'test-model', input_tokens: 1, output_tokens: 1 };
         }
+        if (cmd === 'provider_capture_result') return projectSnapshot();
         return undefined;
       },
     });
@@ -247,9 +264,20 @@ describe('explicit ask flow', () => {
     fireEvent.click(screen.getByRole('button', { name: /send to local/i }));
     await waitFor(() => expect(screen.getAllByText('Useful answer').length).toBeGreaterThan(0));
 
+    // The scratch card states which project the result belongs to.
+    expect(screen.getByTestId('scratch-origin').textContent).toContain('project');
+
     fireEvent.click(screen.getByRole('button', { name: /save to notebook/i }));
-    await waitFor(() => expect(calls.some((c) => c.cmd === 'capture_note')).toBe(true));
-    expect(calls.find((c) => c.cmd === 'capture_note')?.args).toMatchObject({ body: 'Useful answer' });
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'provider_capture_result')).toBe(true));
+    const capture = calls.find((c) => c.cmd === 'provider_capture_result')!;
+    expect(capture.args).toMatchObject({
+      capture: {
+        request_id: expect.any(String),
+        body: 'Useful answer',
+        project_path: useProjectStore.getState().project?.path,
+      },
+    });
+    expect(calls.some((c) => c.cmd === 'capture_note')).toBe(false);
   });
 
   it('cancels an in-flight request', async () => {
@@ -310,7 +338,7 @@ describe('extraction flow', () => {
     ],
   });
 
-  it('lists suggestions and writes a fact only on individual acceptance', async () => {
+  it('writes a fact only on individual acceptance, through the guarded command', async () => {
     const calls: FakeCall[] = [];
     install({
       calls,
@@ -318,7 +346,7 @@ describe('extraction flow', () => {
         if (cmd === 'provider_execute') {
           return { text: extractionResponse, model: 'extract-model', input_tokens: 10, output_tokens: 20 };
         }
-        if (cmd === 'upsert_fact') return projectSnapshot();
+        if (cmd === 'provider_accept_suggestion') return projectSnapshot();
         return undefined;
       },
     });
@@ -332,13 +360,21 @@ describe('extraction flow', () => {
 
     // Accept the first suggestion only.
     fireEvent.click(screen.getAllByRole('button', { name: /accept/i })[0]!);
-    await waitFor(() => expect(calls.some((c) => c.cmd === 'upsert_fact')).toBe(true));
-    const factCall = calls.find((c) => c.cmd === 'upsert_fact')!;
-    const fact = (factCall.args as { fact: { confidence: string; provenance: unknown } }).fact;
-    expect(fact.confidence).toBe('proposed');
-    expect(fact.provenance).toEqual({ extracted: { model: 'extract-model', chunk: null } });
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'provider_accept_suggestion')).toBe(true));
+    const acceptCall = calls.find((c) => c.cmd === 'provider_accept_suggestion')!;
+    const accept = (acceptCall.args as { accept: Record<string, unknown> }).accept;
+    // The request identity and originating scene travel with the
+    // suggestion; the backend builds the fact itself, so no fact payload
+    // is invented here.
+    expect(typeof accept['request_id']).toBe('string');
+    expect(accept['suggestion_index']).toBe(0);
+    expect(accept['project_path']).toBe(useProjectStore.getState().project?.path);
+    expect(accept['scene_id']).toBe(SCENE.id);
+    expect(accept['scene_text']).toBe(SCENE.text);
+    expect((accept['suggestion'] as Record<string, unknown>)['subject']).toBe('e1');
+    expect(calls.some((c) => c.cmd === 'upsert_fact')).toBe(false);
     // Only one acceptance happened; the other suggestion still waits.
-    expect(calls.filter((c) => c.cmd === 'upsert_fact').length).toBe(1);
+    expect(calls.filter((c) => c.cmd === 'provider_accept_suggestion').length).toBe(1);
     expect(screen.getAllByRole('button', { name: /accept/i }).length).toBe(1);
   });
 
@@ -362,7 +398,39 @@ describe('extraction flow', () => {
     await waitFor(() => expect(screen.getAllByRole('button', { name: /reject/i }).length).toBe(2));
     fireEvent.click(screen.getAllByRole('button', { name: /reject/i })[0]!);
     expect(calls.some((c) => c.cmd === 'upsert_fact')).toBe(false);
+    expect(calls.some((c) => c.cmd === 'provider_accept_suggestion')).toBe(false);
     expect(screen.getAllByRole('button', { name: /reject/i }).length).toBe(1);
+  });
+
+  it('surfaces backend acceptance rejections and keeps the suggestion pending', async () => {
+    const calls: FakeCall[] = [];
+    install({
+      calls,
+      respond: (cmd) => {
+        if (cmd === 'provider_execute') {
+          return { text: extractionResponse, model: 'extract-model', input_tokens: 10, output_tokens: 20 };
+        }
+        if (cmd === 'provider_accept_suggestion') {
+          throw new Error('The scene was edited since this request was prepared');
+        }
+        return undefined;
+      },
+    });
+    seedStores();
+    render(<ProvidersPanel />);
+
+    fireEvent.change(screen.getByLabelText('Operation'), { target: { value: 'extract' } });
+    fireEvent.click(screen.getByRole('button', { name: /prepare request/i }));
+    fireEvent.click(screen.getByRole('button', { name: /send to local/i }));
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /accept/i }).length).toBe(2));
+
+    fireEvent.click(screen.getAllByRole('button', { name: /accept/i })[0]!);
+    await waitFor(() =>
+      expect(screen.getAllByRole('alert').some((alert) => /scene was edited/i.test(alert.textContent ?? ''))).toBe(true),
+    );
+    // The suggestion stays pending for a fresh extraction.
+    expect(screen.getAllByRole('button', { name: /accept/i }).length).toBe(2);
+    expect(calls.filter((c) => c.cmd === 'provider_accept_suggestion').length).toBe(1);
   });
 
   it('shows a parse error and the raw response when extraction output is unusable', async () => {
