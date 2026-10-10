@@ -5,7 +5,7 @@
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { QueuePanel, REMOVE_LINK } from './QueuePanel';
+import { QueuePanel, REMOVE_LINK, linkSelectValue } from './QueuePanel';
 import { useProjectStore } from '../stores/projectStore';
 import { setApi } from '../stores/apiHolder';
 import { apiWith } from '../lib/ipc';
@@ -91,7 +91,9 @@ describe('QueuePanel reattach link controls (#100)', () => {
     setApi(apiWith(fn));
     hydrate({ proposals: [linkedProposal()] });
     render(<QueuePanel />);
-    fireEvent.change(screen.getByLabelText(/reattach thread link/i), { target: { value: 'T2' } });
+    fireEvent.change(screen.getByLabelText(/reattach thread link/i), {
+      target: { value: linkSelectValue('T2') },
+    });
     const editor = screen.getByRole('textbox', { name: /reattach selection/i }) as HTMLTextAreaElement;
     editor.setSelectionRange(0, 6);
     fireEvent.click(screen.getByRole('button', { name: /reattach to selection/i }));
@@ -117,5 +119,45 @@ describe('QueuePanel reattach link controls (#100)', () => {
     expect(selection.fact).toBeNull();
     expect(selection.clear_fact).toBe(true);
     expect(selection.clear_thread).toBeUndefined();
+  });
+
+  it('sends a link whose id collides with the old remove sentinel verbatim, never as a clear', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    // A validly imported thread/fact id that equals the legacy sentinel:
+    // selecting it must replace the link with that exact id.
+    hydrate({
+      proposals: [linkedProposal()],
+      threads: [
+        { id: '__clear__', title: 'Colliding thread', status: 'open', load_bearing: false, entities: [], notes: '', opened_at: null, paid_at: null, max_gap: null },
+      ],
+      facts: [
+        {
+          id: '__clear__',
+          subject: 'E1',
+          predicate: 'status',
+          object: { literal: 'grounded' },
+          true_from: { book: 1, chapter: 1, scene: 0 },
+          revealed_at: { book: 1, chapter: 1, scene: 0 },
+          known_by: [],
+          provenance: 'author',
+          confidence: 'asserted',
+          note: '',
+          when: null,
+        },
+      ],
+    });
+    render(<QueuePanel />);
+    fireEvent.change(screen.getByLabelText(/reattach thread link/i), { target: { value: 'link:__clear__' } });
+    fireEvent.change(screen.getByLabelText(/reattach fact link/i), { target: { value: 'link:__clear__' } });
+    const editor = screen.getByRole('textbox', { name: /reattach selection/i }) as HTMLTextAreaElement;
+    editor.setSelectionRange(0, 6);
+    fireEvent.click(screen.getByRole('button', { name: /reattach to selection/i }));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'mark_selection')).toBe(true));
+    const selection = calls.find((c) => c.cmd === 'mark_selection')?.args?.selection as Record<string, unknown>;
+    expect(selection.thread).toBe('__clear__');
+    expect(selection.fact).toBe('__clear__');
+    expect(selection.clear_thread).toBeUndefined();
+    expect(selection.clear_fact).toBeUndefined();
   });
 });

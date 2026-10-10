@@ -16,8 +16,20 @@ import { factLabel, threadLabel } from '../lib/planContext';
 import { TranslatorReturnPanel } from './TranslatorReturnPanel';
 import type { Finding, MarkerKind, ReviewProposal } from '@contract/snapshot';
 
-/** Select sentinel meaning "remove this link" (reattachment only). */
-export const REMOVE_LINK = '__clear__';
+/**
+ * Reattach link select values are tagged so no valid thread/fact id can
+ * collide with a control (#100 review M3): '' keeps the original link,
+ * REMOVE_LINK clears it, and `link:<id>` selects the link with that exact
+ * id — an id itself is never a control value, and any unrecognised value
+ * degrades to keep rather than accidentally clearing or replacing.
+ */
+export const REMOVE_LINK = 'clear';
+const LINK_PREFIX = 'link:';
+
+/** The select value that chooses the link with exactly `id`. */
+export function linkSelectValue(id: string): string {
+  return LINK_PREFIX + id;
+}
 
 function findingLine(finding: Finding): string {
   const at = finding.position
@@ -38,19 +50,20 @@ function readReanchor(proposal: ReviewProposal): ReanchorPayload {
 }
 
 /**
- * Maps the reattach link select to the wire fields (#100): '' keeps the
- * original link, a thread/fact id replaces it, REMOVE_LINK clears it.
+ * Maps the reattach link select to the wire fields (#100): the empty value
+ * keeps the original link, REMOVE_LINK clears it, and a tagged link value
+ * replaces it with the exact decoded id.
  */
 function linkFields(choice: string): { thread?: string | null; clear_thread?: boolean } {
   if (choice === REMOVE_LINK) return { thread: null, clear_thread: true };
-  if (choice === '') return {};
-  return { thread: choice };
+  if (choice.startsWith(LINK_PREFIX)) return { thread: choice.slice(LINK_PREFIX.length) };
+  return {};
 }
 
 function factLinkFields(choice: string): { fact?: string | null; clear_fact?: boolean } {
   if (choice === REMOVE_LINK) return { fact: null, clear_fact: true };
-  if (choice === '') return {};
-  return { fact: choice };
+  if (choice.startsWith(LINK_PREFIX)) return { fact: choice.slice(LINK_PREFIX.length) };
+  return {};
 }
 
 function ReattachControl({ proposal }: { proposal: ReviewProposal }) {
@@ -140,7 +153,10 @@ function ReattachControl({ proposal }: { proposal: ReviewProposal }) {
                   ? `Keep original link: ${threadLabel(snapshot, originalThread)}`
                   : 'No thread link',
               },
-              ...snapshot.threads.map((t) => ({ value: t.id, label: threadLabel(snapshot, t.id) })),
+              ...snapshot.threads.map((t) => ({
+                value: linkSelectValue(t.id),
+                label: threadLabel(snapshot, t.id),
+              })),
               ...(originalThread ? [{ value: REMOVE_LINK, label: 'Remove link' }] : []),
             ]}
           />
@@ -155,7 +171,10 @@ function ReattachControl({ proposal }: { proposal: ReviewProposal }) {
                   ? `Keep original link: ${factLabel(snapshot, originalFact)}`
                   : 'No fact link',
               },
-              ...snapshot.facts.map((f) => ({ value: f.id, label: factLabel(snapshot, f.id) })),
+              ...snapshot.facts.map((f) => ({
+                value: linkSelectValue(f.id),
+                label: factLabel(snapshot, f.id),
+              })),
               ...(originalFact ? [{ value: REMOVE_LINK, label: 'Remove link' }] : []),
             ]}
           />

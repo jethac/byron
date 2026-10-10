@@ -17,8 +17,8 @@ export function inPlanSpan(p: Position, span: [Position, Position | null]): bool
 
 /**
  * Plan nodes covering `position`, innermost first: latest span start, then
- * earliest span end, then id — the same "innermost wins" ordering the
- * checker uses for beat coverage.
+ * earliest span end, then GREATEST id first — exactly the tiebreak the
+ * checker's beat rule applies when choosing the reporting node.
  */
 export function coveringPlanNodes(plans: PlanNode[], position: Position): PlanNode[] {
   return plans
@@ -37,7 +37,7 @@ export function coveringPlanNodes(plans: PlanNode[], position: Position): PlanNo
               ? -1
               : comparePositions(aEnd, bEnd);
       if (until !== 0) return until;
-      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      return b.id < a.id ? -1 : b.id > a.id ? 1 : 0;
     });
 }
 

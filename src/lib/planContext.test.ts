@@ -67,6 +67,12 @@ describe('coveringPlanNodes', () => {
     const open = node({ id: 'ROOT', label: 'Root', span: [pos(1, 0, 0), null] });
     expect(coveringPlanNodes([open], pos(9, 9, 9)).map((n) => n.id)).toEqual(['ROOT']);
   });
+
+  it('breaks equal-span ties by greatest id first, matching the checker', () => {
+    const a = node({ id: 'A', label: 'Tie A', span: [pos(1, 1, 1), pos(1, 1, 3)] });
+    const b = node({ id: 'B', label: 'Tie B', span: [pos(1, 1, 1), pos(1, 1, 3)] });
+    expect(coveringPlanNodes([a, b], pos(1, 1, 2)).map((n) => n.id)).toEqual(['B', 'A']);
+  });
 });
 
 describe('link labels', () => {
