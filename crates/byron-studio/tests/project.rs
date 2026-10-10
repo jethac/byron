@@ -278,6 +278,8 @@ fn editor_selection_uses_utf16_and_anchors_the_correct_repeated_phrase() {
         thread: None,
         fact: None,
         proposal_id: None,
+        clear_thread: false,
+        clear_fact: false,
     };
     let snapshot = p.mark_selection(selection).unwrap();
     assert_eq!(snapshot.markers[0].span.byte_start, 22);
@@ -292,6 +294,8 @@ fn editor_selection_uses_utf16_and_anchors_the_correct_repeated_phrase() {
         thread: None,
         fact: None,
         proposal_id: None,
+        clear_thread: false,
+        clear_fact: false,
     };
     assert!(p.mark_selection(invalid).is_err());
     assert_eq!(p.snapshot().unwrap().markers.len(), 1);
@@ -314,6 +318,8 @@ fn reattaching_an_edited_marker_preserves_its_id_and_note_and_closes_review() {
             thread: None,
             fact: None,
             proposal_id: None,
+            clear_thread: false,
+            clear_fact: false,
         })
         .unwrap();
     let old_id = first.markers[0].id.clone();
@@ -329,6 +335,8 @@ fn reattaching_an_edited_marker_preserves_its_id_and_note_and_closes_review() {
             thread: None,
             fact: None,
             proposal_id: Some(proposal_id),
+            clear_thread: false,
+            clear_fact: false,
         })
         .unwrap();
     assert_eq!(reattached.markers[0].id, old_id);
@@ -393,6 +401,8 @@ fn running_continuity_does_not_discard_pending_annotation_review() {
         thread: None,
         fact: None,
         proposal_id: None,
+        clear_thread: false,
+        clear_fact: false,
     })
     .unwrap();
     p.save_scene(&id, "A difficult promise.").unwrap();

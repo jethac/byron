@@ -79,6 +79,13 @@ pub struct ReviewProposal {
 }
 
 /// Editor offsets are UTF-16 code units, as used by DOM selectionStart/End.
+///
+/// Link semantics (#100): on a reattachment, `thread`/`fact` `Some(id)`
+/// explicitly replaces that link, `None` keeps the original, and the
+/// matching `clear_*` flag (serde default false) explicitly removes it.
+/// Supplying both a link and its clear flag is refused. For a new marker
+/// the clear flags are refused too — a new marker without a link choice
+/// simply has no link.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MarkerSelection {
     pub scene_id: String,
@@ -89,6 +96,10 @@ pub struct MarkerSelection {
     pub thread: Option<String>,
     pub fact: Option<String>,
     pub proposal_id: Option<String>,
+    #[serde(default)]
+    pub clear_thread: bool,
+    #[serde(default)]
+    pub clear_fact: bool,
 }
 
 pub struct StudioProject {
@@ -485,6 +496,18 @@ impl StudioProject {
                 bail!("Plan fact {id} does not exist");
             }
         }
+        // Thread links are explicit author choices too: refuse dangling IDs
+        // exactly like dangling facts, from the CLI and the desktop alike.
+        for id in &plan.threads {
+            if !self
+                .store
+                .threads(&Scope::Author, true)?
+                .iter()
+                .any(|t| t.id == *id)
+            {
+                bail!("Plan thread {id} does not exist");
+            }
+        }
         self.store.insert_node(&plan)?;
         self.snapshot()
     }
@@ -497,7 +520,19 @@ impl StudioProject {
         let chunks = self.store.chunks(&Scope::Author, Some(&scene.id))?;
         let (span, position) =
             selection::locate(&scene.text, &chunks, selection.start, selection.end)?;
+        let reattaching = selection.proposal_id.is_some();
+        // Explicit link overrides travel with the selection; on reattachment
+        // they replace the original marker's links, otherwise the links are
+        // the new marker's own (issue #100). Clearing is always explicit.
+        let explicit_thread = selection.thread.clone().map(ThreadId::from_string);
+        let explicit_fact = selection.fact.clone().map(FactId::from_string);
         let mut marker = if let Some(ref id) = selection.proposal_id {
+            if selection.clear_thread && explicit_thread.is_some() {
+                bail!("Choose either a thread link or clearing it");
+            }
+            if selection.clear_fact && explicit_fact.is_some() {
+                bail!("Choose either a fact link or clearing it");
+            }
             let record = self
                 .store
                 .proposals(
@@ -510,19 +545,34 @@ impl StudioProject {
             serde_json::from_value::<Marker>(record.2["marker"].clone())
                 .context("Invalid marker review item")?
         } else {
+            if selection.clear_thread || selection.clear_fact {
+                bail!("Only a reattachment can clear a marker link");
+            }
             Marker {
                 id: MarkerId::new(),
                 span: span.clone(),
                 position,
                 kind: selection.kind,
-                thread: selection.thread.map(ThreadId::from_string),
-                fact: selection.fact.map(FactId::from_string),
+                thread: explicit_thread.clone(),
+                fact: explicit_fact.clone(),
                 note: selection.note,
                 note_visibility: NoteVisibility::Author,
             }
         };
         marker.span = span;
         marker.position = position;
+        if reattaching {
+            if selection.clear_thread {
+                marker.thread = None;
+            } else if explicit_thread.is_some() {
+                marker.thread = explicit_thread;
+            }
+            if selection.clear_fact {
+                marker.fact = None;
+            } else if explicit_fact.is_some() {
+                marker.fact = explicit_fact;
+            }
+        }
         self.store.atomic(|store| {
             self.upsert_marker(marker)
                 .map_err(|e| byron_core::Error::Other(e.to_string()))?;

@@ -19,6 +19,8 @@ fn dom_offsets_after_windows_line_endings_select_the_intended_prose() {
             thread: None,
             fact: None,
             proposal_id: None,
+            clear_thread: false,
+            clear_fact: false,
         })
         .unwrap();
     let marker = &snapshot.markers[0];
