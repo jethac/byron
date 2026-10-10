@@ -77,6 +77,11 @@ impl Store {
     /// Markers visible under `scope`. `note` is gated by `note_visibility`:
     /// the scope sees the note only when its implied read level >= the note's
     /// visibility; translator kits additionally honour `redact.marker_note_min`.
+    ///
+    /// Thread/fact links are filtered at this same boundary (#100): a visible
+    /// marker must not reference rows the scope cannot see (future facts,
+    /// not-yet-opened or bunny threads), or scoped kits would leak hidden ids
+    /// and fail referential import. Links to genuinely visible rows are kept.
     pub fn markers(&self, scope: &Scope, chunk: Option<&ChunkId>) -> Result<Vec<Marker>> {
         let f = scope.where_for(ScopedTable::Markers);
         let mut sql = format!(
@@ -95,9 +100,40 @@ impl Store {
         let mut out: Vec<Marker> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
         let level = scope.note_level();
         let min = scope.marker_note_min();
+        let (visible_facts, visible_threads): (
+            Option<std::collections::HashSet<String>>,
+            Option<std::collections::HashSet<String>>,
+        ) = if scope.is_author() {
+            (None, None)
+        } else {
+            (
+                Some(
+                    self.facts(scope, None, None)?
+                        .into_iter()
+                        .map(|f| f.id.0)
+                        .collect(),
+                ),
+                Some(
+                    self.threads(scope, true)?
+                        .into_iter()
+                        .map(|t| t.id.0)
+                        .collect(),
+                ),
+            )
+        };
         for m in &mut out {
             if m.note_visibility > level || m.note_visibility < min {
                 m.note.clear();
+            }
+            if let Some(facts) = &visible_facts {
+                if m.fact.as_ref().is_some_and(|f| !facts.contains(&f.0)) {
+                    m.fact = None;
+                }
+            }
+            if let Some(threads) = &visible_threads {
+                if m.thread.as_ref().is_some_and(|t| !threads.contains(&t.0)) {
+                    m.thread = None;
+                }
             }
         }
         Ok(out)

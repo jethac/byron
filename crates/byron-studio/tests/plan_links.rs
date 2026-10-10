@@ -556,3 +556,290 @@ fn reattachment_clears_a_link_only_when_explicitly_requested() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn scoped_plan_links_do_not_expose_unrevealed_facts_or_break_empty_kit_import() {
+    let d = tempdir().unwrap();
+    let (project, _) = project_with_prose(&d.path().join("story.byron"));
+    project.upsert_entity(pilot("pilot")).unwrap();
+    project
+        .upsert_fact(status_fact(
+            "private-future-reveal-id",
+            Position::new(1, 9, 1),
+        ))
+        .unwrap();
+    project
+        .upsert_plan(plan_with_links(
+            vec![],
+            vec![],
+            vec![FactId::from_string("private-future-reveal-id")],
+        ))
+        .unwrap();
+    for (name, scope) in [
+        (
+            "reader",
+            Scope::Reader {
+                upto: Position::new(1, 1, 2),
+            },
+        ),
+        (
+            "translator",
+            Scope::Translator {
+                upto: Position::new(1, 1, 2),
+                redact: Default::default(),
+            },
+        ),
+    ] {
+        let kit = d.path().join(name);
+        export_series(project.store(), &scope, &kit).unwrap();
+        let public_tree = std::fs::read_to_string(kit.join("plans/tree.jsonl")).unwrap();
+        assert!(
+            !public_tree.contains("private-future-reveal-id"),
+            "unrevealed plant context leaked into {name} plan row: {public_tree}"
+        );
+        let fresh = StudioProject::create(
+            &d.path().join(format!("{name}-copy.byron")),
+            "Scoped",
+            "original",
+        )
+        .unwrap();
+        import_series(fresh.store(), &kit).unwrap();
+    }
+    assert_eq!(
+        project.snapshot().unwrap().plans[0].facts_to_plant,
+        vec![FactId::from_string("private-future-reveal-id")]
+    );
+}
+
+/// The Drafter lane reaches future facts ONLY through the explicit plant
+/// selection on the scope — never through plan link arrays (#100 corrective
+/// ruling): planning intent is Author-only at every non-Author scope, and an
+/// approved plant fact must not turn its plan links public either.
+#[test]
+fn drafter_scope_never_exposes_plan_link_arrays_even_with_approved_plants() {
+    let d = tempdir().unwrap();
+    let (project, _) = project_with_prose(&d.path().join("story.byron"));
+    project.upsert_entity(pilot("pilot")).unwrap();
+    project
+        .upsert_fact(status_fact(
+            "private-future-reveal-id",
+            Position::new(1, 9, 1),
+        ))
+        .unwrap();
+    // A thread opened beyond the frontier and a bunny: both invisible to the
+    // Drafter through the threads table, so the plan row must not reveal them.
+    let mut future = open_thread("hidden-arc");
+    future.opened_at = Some(Position::new(1, 8, 1));
+    project.upsert_thread(future).unwrap();
+    project
+        .upsert_plan(plan_with_links(
+            vec![ThreadId::from_string("hidden-arc")],
+            vec![],
+            vec![FactId::from_string("private-future-reveal-id")],
+        ))
+        .unwrap();
+
+    for (name, plant) in [
+        ("drafter-empty", Vec::new()),
+        (
+            "drafter-approved",
+            vec!["private-future-reveal-id".to_string()],
+        ),
+    ] {
+        let scope = Scope::Drafter {
+            upto: Position::new(1, 1, 2),
+            plant: plant.clone(),
+        };
+        let kit = d.path().join(name);
+        export_series(project.store(), &scope, &kit).unwrap();
+        let public_tree = std::fs::read_to_string(kit.join("plans/tree.jsonl")).unwrap();
+        assert!(
+            !public_tree.contains("private-future-reveal-id"),
+            "plan link arrays must stay Author-only for {name}: {public_tree}"
+        );
+        assert!(
+            !public_tree.contains("hidden-arc"),
+            "hidden thread id leaked into {name} plan row: {public_tree}"
+        );
+        if plant.is_empty() {
+            let public_facts = std::fs::read_to_string(kit.join("facts.jsonl")).unwrap();
+            assert!(
+                !public_facts.contains("private-future-reveal-id"),
+                "unapproved future fact leaked into {name}: {public_facts}"
+            );
+        }
+        let fresh = StudioProject::create(
+            &d.path().join(format!("{name}-copy.byron")),
+            "Scoped",
+            "original",
+        )
+        .unwrap();
+        import_series(fresh.store(), &kit).unwrap();
+        // What the scoped store reads back is equally link-free.
+        let scoped_plans = fresh
+            .store()
+            .nodes(
+                &Scope::Reader {
+                    upto: Position::new(9, 9, 9),
+                },
+                None,
+            )
+            .unwrap();
+        assert!(
+            scoped_plans.iter().all(|n| n.threads.is_empty()
+                && n.facts_to_establish.is_empty()
+                && n.facts_to_plant.is_empty()),
+            "scoped read exposed plan link arrays for {name}: {scoped_plans:?}"
+        );
+    }
+    // Author stays identical: stable arrays, including the plant-approved id.
+    let snap = project.snapshot().unwrap();
+    assert_eq!(
+        snap.plans[0].threads,
+        vec![ThreadId::from_string("hidden-arc")]
+    );
+    assert_eq!(
+        snap.plans[0].facts_to_plant,
+        vec![FactId::from_string("private-future-reveal-id")]
+    );
+}
+
+/// A visible marker must not carry references to hidden rows in a scoped
+/// kit (#100 corrective ruling): future-fact/thread links are filtered at
+/// the scoped read boundary while the marker's public metadata survives,
+/// and links to genuinely visible rows are kept verbatim.
+#[test]
+fn scoped_marker_links_to_hidden_rows_are_filtered_and_visible_links_kept() {
+    let d = tempdir().unwrap();
+    let (project, scene) = project_with_prose(&d.path().join("story.byron"));
+    project.upsert_entity(pilot("pilot")).unwrap();
+    project
+        .upsert_fact(status_fact(
+            "private-future-reveal-id",
+            Position::new(1, 9, 1),
+        ))
+        .unwrap();
+    project
+        .upsert_fact(status_fact("public-fact", Position::new(1, 1, 1)))
+        .unwrap();
+    project.upsert_thread(open_thread("visible-arc")).unwrap();
+    let mut future = open_thread("hidden-arc");
+    future.opened_at = Some(Position::new(1, 8, 1));
+    project.upsert_thread(future).unwrap();
+
+    // Marker linked to hidden rows: future fact + not-yet-opened thread.
+    project
+        .mark_selection(MarkerSelection {
+            scene_id: scene.clone(),
+            start: 0,
+            end: 5,
+            kind: MarkerKind::Foreshadow,
+            note: "Public visible note".into(),
+            thread: Some("hidden-arc".into()),
+            fact: Some("private-future-reveal-id".into()),
+            proposal_id: None,
+            clear_thread: false,
+            clear_fact: false,
+        })
+        .unwrap();
+    // Marker linked to rows that ARE visible at the scope: both kept.
+    project
+        .mark_selection(MarkerSelection {
+            scene_id: scene.clone(),
+            start: 6,
+            end: 11,
+            kind: MarkerKind::Motif,
+            note: "Public visible note two".into(),
+            thread: Some("visible-arc".into()),
+            fact: Some("public-fact".into()),
+            proposal_id: None,
+            clear_thread: false,
+            clear_fact: false,
+        })
+        .unwrap();
+
+    let scope = Scope::Reader {
+        upto: Position::new(1, 1, 2),
+    };
+    let kit = d.path().join("reader-kit");
+    export_series(project.store(), &scope, &kit).unwrap();
+    let public_markers = std::fs::read_to_string(kit.join("markers.jsonl")).unwrap();
+    for secret in ["private-future-reveal-id", "hidden-arc"] {
+        assert!(
+            !public_markers.contains(secret),
+            "hidden row id {secret} leaked through a visible marker: {public_markers}"
+        );
+    }
+    assert!(
+        public_markers.contains("\"visible-arc\""),
+        "visible thread link must be kept: {public_markers}"
+    );
+    assert!(
+        public_markers.contains("\"public-fact\""),
+        "visible fact link must be kept: {public_markers}"
+    );
+    // Public metadata survives: both markers, their kinds and positions.
+    // (mark_selection notes are Author-visibility by default, so a Reader
+    // kit correctly carries the rows without their notes.)
+    assert!(
+        public_markers.contains("\"foreshadow\""),
+        "{public_markers}"
+    );
+    assert!(public_markers.contains("\"motif\""), "{public_markers}");
+    assert!(
+        !public_markers.contains("Public visible note"),
+        "Author-visibility marker note leaked at Reader scope: {public_markers}"
+    );
+    // And the sanitized kit imports into an empty scoped store.
+    let fresh = StudioProject::create(&d.path().join("copy.byron"), "Scoped", "original").unwrap();
+    import_series(fresh.store(), &kit).unwrap();
+
+    // Author archive identical: every link preserved byte-for-byte.
+    let archive = d.path().join("archive");
+    export_series(project.store(), &Scope::Author, &archive).unwrap();
+    drop(project);
+    let restored =
+        StudioProject::create(&d.path().join("restored.byron"), "Restored", "original").unwrap();
+    import_series(restored.store(), &archive).unwrap();
+    let snap = restored.snapshot().unwrap();
+    assert_eq!(
+        snap.markers[0].thread.as_ref().map(|t| t.as_str()),
+        Some("hidden-arc")
+    );
+    assert_eq!(
+        snap.markers[0].fact.as_ref().map(|f| f.as_str()),
+        Some("private-future-reveal-id")
+    );
+    assert_eq!(
+        snap.markers[1].thread.as_ref().map(|t| t.as_str()),
+        Some("visible-arc")
+    );
+    assert_eq!(
+        snap.markers[1].fact.as_ref().map(|f| f.as_str()),
+        Some("public-fact")
+    );
+}
+
+/// The pre-existing guard stays enforced: a sanitized scoped kit still
+/// cannot be merged into a populated Author project (#100 corrective
+/// ruling: destructive import guard unchanged).
+#[test]
+fn scoped_kit_import_into_populated_author_store_is_refused() {
+    let d = tempdir().unwrap();
+    let (project, _) = project_with_prose(&d.path().join("story.byron"));
+    project.upsert_entity(pilot("pilot")).unwrap();
+    let kit = d.path().join("reader-kit");
+    export_series(
+        project.store(),
+        &Scope::Reader {
+            upto: Position::new(1, 1, 2),
+        },
+        &kit,
+    )
+    .unwrap();
+    let err = import_series(project.store(), &kit).unwrap_err();
+    assert!(
+        err.to_string().contains("Cannot merge a scoped kit"),
+        "unexpected error: {err}"
+    );
+}
