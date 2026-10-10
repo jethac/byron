@@ -1,16 +1,144 @@
 /**
- * Queue: continuity findings waiting for a decision. Findings come from
- * check_series; nothing is auto-applied.
+ * Queue: continuity findings waiting for a decision, plus the pending
+ * review proposals. Findings come from check_series; proposals are
+ * author-only review items (currently marker reattachments). Nothing is
+ * auto-applied: reattaching is an explicit mark_selection with the author's
+ * new selection, rejecting archives the item without discarding its note.
  */
-import { Button } from '@jethac/tools-frontend-stack/ui';
+import { useRef, useState } from 'react';
+import { Button, Select, Textarea } from '@jethac/tools-frontend-stack/ui';
 import { useProjectStore } from '../stores/projectStore';
-import type { Finding } from '@contract/snapshot';
+import { getApi } from '../stores/apiHolder';
+import { sortScenesByPosition } from '../lib/canon';
+import type { Finding, MarkerKind, ReviewProposal } from '@contract/snapshot';
 
 function findingLine(finding: Finding): string {
   const at = finding.position
     ? ` (at ${finding.position.book}.${finding.position.chapter}.${finding.position.scene})`
     : '';
   return `${finding.message}${at}`;
+}
+
+interface ReanchorPayload {
+  marker?: { kind?: MarkerKind; note?: string };
+  selected_text?: string;
+  scene_id?: string | null;
+  reason?: string;
+}
+
+function readReanchor(proposal: ReviewProposal): ReanchorPayload {
+  return proposal.payload as ReanchorPayload;
+}
+
+function ReattachControl({ proposal }: { proposal: ReviewProposal }) {
+  const snapshot = useProjectStore((s) => s.snapshot);
+  const apply = useProjectStore((s) => s.apply);
+  const scenes = snapshot ? sortScenesByPosition(snapshot) : [];
+  const payload = readReanchor(proposal);
+  const fallbackScene = payload.scene_id && scenes.some((s) => s.id === payload.scene_id)
+    ? payload.scene_id
+    : (scenes[0]?.id ?? '');
+  const [sceneId, setSceneId] = useState(fallbackScene);
+  const [error, setError] = useState<string | null>(null);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const scene = scenes.find((s) => s.id === sceneId) ?? null;
+
+  const reattach = async () => {
+    setError(null);
+    const editor = editorRef.current;
+    if (!scene || !editor) return;
+    const start = editor.selectionStart;
+    const end = editor.selectionEnd;
+    if (end <= start) {
+      setError('Select the new prose for this marker first.');
+      return;
+    }
+    const ok = await apply(() =>
+      getApi().markSelection({
+        scene_id: scene.id,
+        start,
+        end,
+        kind: payload.marker?.kind ?? 'note',
+        note: '',
+        thread: null,
+        fact: null,
+        proposal_id: proposal.id,
+      }),
+    );
+    if (!ok) setError(useProjectStore.getState().error);
+  };
+
+  return (
+    <div className="stack reattach">
+      <Select
+        label="Reattach in scene"
+        value={sceneId}
+        onChange={(value) => setSceneId(String(value))}
+        options={scenes.map((s) => ({
+          value: s.id,
+          label: `Chapter ${s.position.chapter}, scene ${s.position.scene} — ${s.title}`,
+        }))}
+      />
+      {scene && (
+        <Textarea
+          aria-label="Reattach selection"
+          ref={editorRef}
+          value={scene.text}
+          readOnly
+          rows={4}
+          fullWidth
+        />
+      )}
+      {error && <p role="alert" className="error-line">{error}</p>}
+      <Button type="button" onClick={() => void reattach()}>
+        Reattach to selection
+      </Button>
+      <p className="muted">
+        Select prose in the scene text above, then reattach. The marker's note is preserved; the
+        new selection is exactly what you highlight.
+      </p>
+    </div>
+  );
+}
+
+function ProposalRow({ proposal }: { proposal: ReviewProposal }) {
+  const apply = useProjectStore((s) => s.apply);
+  const [error, setError] = useState<string | null>(null);
+
+  if (proposal.kind !== 'marker_reanchor') {
+    return (
+      <li>
+        <span className="muted">{proposal.kind}</span>{' '}
+        <code>{JSON.stringify(proposal.payload)}</code>
+      </li>
+    );
+  }
+  const payload = readReanchor(proposal);
+  const selected = payload.selected_text ?? '';
+  const note = payload.marker?.note ?? '';
+
+  const reject = async () => {
+    setError(null);
+    const ok = await apply(() => getApi().rejectProposal(proposal.id));
+    if (!ok) setError(useProjectStore.getState().error);
+  };
+
+  return (
+    <li className="proposal">
+      <div>
+        <span className="fact-note">“{selected}”</span>
+        {note && <span className="muted"> — note: {note}</span>}
+        {payload.reason && <p className="muted">{payload.reason}</p>}
+        {error && <p role="alert" className="error-line">{error}</p>}
+      </div>
+      <div className="row">
+        <Button type="button" onClick={() => void reject()}>
+          Reject
+        </Button>
+      </div>
+      <ReattachControl proposal={proposal} />
+    </li>
+  );
 }
 
 export function QueuePanel() {
@@ -35,6 +163,17 @@ export function QueuePanel() {
         </Button>
       </div>
       {error && <p role="alert" className="error-line">{error}</p>}
+
+      <section aria-label="Pending review">
+        <h4>Pending review</h4>
+        {snapshot.proposals.length === 0 && <p className="muted">Nothing pending review.</p>}
+        <ul className="proposal-list">
+          {snapshot.proposals.map((proposal) => (
+            <ProposalRow key={proposal.id} proposal={proposal} />
+          ))}
+        </ul>
+      </section>
+
       {snapshot.findings.length === 0 && (
         <p className="muted">
           No findings yet — run the continuity check to see early reveals, contradictions and

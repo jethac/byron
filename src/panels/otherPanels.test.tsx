@@ -57,9 +57,9 @@ describe('panels with backend-pending operations', () => {
       }),
     );
     render(<MapPanel />);
-    expect(screen.getByText('Book One')).toBeTruthy();
+    expect(screen.getAllByText('Book One').length).toBeGreaterThan(0);
     expect(screen.getByText(/An exile returns\./)).toBeTruthy();
-    expect(screen.getByText(/plan editing/i)).toBeTruthy();
+    expect(screen.getByText(/manual planning/i)).toBeTruthy();
   });
 
   it('Kits explains its unavailable state', () => {

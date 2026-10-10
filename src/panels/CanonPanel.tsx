@@ -1,9 +1,12 @@
 /**
  * Canon: entities, facts and aliases with provenance, plus the
  * reader-position preview — the reveal-gate view of the store at any
- * position, the same rules a kit export applies.
+ * position, the same rules a kit export applies. Editing keeps the
+ * retained ULIDs: forms load the selected item and save under the same id.
+ * Provenance supports manual reference recording (imported from a named
+ * source) without any model involvement.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Input, Select, Textarea } from '@jethac/tools-frontend-stack/ui';
 import { useProjectStore } from '../stores/projectStore';
 import { getApi } from '../stores/apiHolder';
@@ -14,10 +17,18 @@ import {
   entityLabelAt,
   factLine,
   factsAbout,
+  parsePositionInput,
   positionFromInput,
   provenanceLine,
 } from '../lib/canon';
-import type { Entity, EntityKind } from '@contract/snapshot';
+import type {
+  Alias,
+  Entity,
+  EntityKind,
+  Fact,
+  FactObject,
+  Provenance,
+} from '@contract/snapshot';
 
 const KIND_OPTIONS: { value: EntityKind; label: string }[] = [
   { value: 'character', label: 'Character' },
@@ -27,6 +38,94 @@ const KIND_OPTIONS: { value: EntityKind; label: string }[] = [
   { value: 'concept', label: 'Concept' },
   { value: 'rule', label: 'Rule' },
 ];
+
+const PROVENANCE_OPTIONS: { value: 'author' | 'imported'; label: string }[] = [
+  { value: 'author', label: 'Authored (my own claim)' },
+  { value: 'imported', label: 'Imported from a source' },
+];
+
+interface AliasFormState {
+  id: string | null;
+  name: string;
+  knownFrom: string;
+  knownUntil: string;
+  register: string;
+}
+
+const EMPTY_ALIAS: AliasFormState = { id: null, name: '', knownFrom: '', knownUntil: '', register: '' };
+
+interface FactFormState {
+  id: string | null;
+  predicate: string;
+  objectKind: 'literal' | 'entity';
+  objectEntity: string;
+  objectLiteral: string;
+  trueFrom: string;
+  trueUntil: string;
+  revealedAt: string;
+  provenance: 'author' | 'imported';
+  source: string;
+  note: string;
+}
+
+const EMPTY_FACT: FactFormState = {
+  id: null,
+  predicate: '',
+  objectKind: 'literal',
+  objectEntity: '',
+  objectLiteral: '',
+  trueFrom: '',
+  trueUntil: '',
+  revealedAt: '',
+  provenance: 'author',
+  source: '',
+  note: '',
+};
+
+function aliasToForm(alias: Alias): AliasFormState {
+  return {
+    id: alias.id,
+    name: alias.name,
+    knownFrom: `${alias.known_from.book}.${alias.known_from.chapter}.${alias.known_from.scene}`,
+    knownUntil: alias.known_until
+      ? `${alias.known_until.book}.${alias.known_until.chapter}.${alias.known_until.scene}`
+      : '',
+    register: alias.register ?? '',
+  };
+}
+
+function factToForm(fact: Fact): FactFormState {
+  return {
+    id: fact.id,
+    predicate: fact.predicate,
+    objectKind: 'entity' in fact.object ? 'entity' : 'literal',
+    objectEntity: 'entity' in fact.object ? fact.object.entity : '',
+    objectLiteral: 'literal' in fact.object ? fact.object.literal : '',
+    trueFrom: `${fact.true_from.book}.${fact.true_from.chapter}.${fact.true_from.scene}`,
+    trueUntil: fact.true_until
+      ? `${fact.true_until.book}.${fact.true_until.chapter}.${fact.true_until.scene}`
+      : '',
+    revealedAt: `${fact.revealed_at.book}.${fact.revealed_at.chapter}.${fact.revealed_at.scene}`,
+    provenance: fact.provenance === 'author' ? 'author' : 'imported',
+    source:
+      typeof fact.provenance === 'object' && 'imported' in fact.provenance
+        ? fact.provenance.imported.source
+        : '',
+    note: fact.note,
+  };
+}
+
+function buildProvenance(form: FactFormState): Provenance {
+  if (form.provenance === 'author') return 'author';
+  return { imported: { source: form.source.trim() || 'unnamed source' } };
+}
+
+function buildObject(form: FactFormState): FactObject | null {
+  if (form.objectKind === 'entity') {
+    return form.objectEntity ? { entity: form.objectEntity } : null;
+  }
+  return form.objectLiteral.trim() ? { literal: form.objectLiteral.trim() } : null;
+}
 
 export function CanonPanel() {
   const snapshot = useProjectStore((s) => s.snapshot);
@@ -41,14 +140,22 @@ export function CanonPanel() {
   const [newName, setNewName] = useState('');
   const [newKind, setNewKind] = useState<EntityKind>('character');
   const [newNotes, setNewNotes] = useState('');
-  const [aliasName, setAliasName] = useState('');
-  const [aliasKnownFrom, setAliasKnownFrom] = useState('');
-  const [aliasRegister, setAliasRegister] = useState('');
-  const [factPredicate, setFactPredicate] = useState('');
-  const [factObject, setFactObject] = useState('');
-  const [factTrueFrom, setFactTrueFrom] = useState('');
-  const [factRevealedAt, setFactRevealedAt] = useState('');
-  const [factNote, setFactNote] = useState('');
+  const [editName, setEditName] = useState('');
+  const [editKind, setEditKind] = useState<EntityKind>('character');
+  const [editNotes, setEditNotes] = useState('');
+  const [aliasForm, setAliasForm] = useState<AliasFormState>(EMPTY_ALIAS);
+  const [factForm, setFactForm] = useState<FactFormState>(EMPTY_FACT);
+
+  const selected = snapshot && selectedEntityId ? entityById(snapshot, selectedEntityId) : null;
+
+  // The edit form mirrors the selected entity; switching selection reloads it.
+  useEffect(() => {
+    if (selected) {
+      setEditName(selected.canonical);
+      setEditKind(selected.kind);
+      setEditNotes(selected.notes);
+    }
+  }, [selected?.id, snapshot]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!snapshot) {
     return <p className="muted">Open a project to work with canon.</p>;
@@ -59,11 +166,11 @@ export function CanonPanel() {
     : null;
   // A reader preview at chapter N means "everything through chapter N",
   // matching byron-core's end-of-chapter bound.
-  const upto = preview && previewChapter.trim()
-    ? { book: preview.book, chapter: preview.chapter, scene: 65535, para: 4294967295 }
-    : null;
+  const upto =
+    preview && previewChapter.trim()
+      ? { book: preview.book, chapter: preview.chapter, scene: 65535, para: 4294967295 }
+      : null;
 
-  const selected = selectedEntityId ? entityById(snapshot, selectedEntityId) : null;
   const visibleAliases = upto ? aliasesAt(snapshot, upto) : snapshot.aliases;
   const visibleFacts = selected ? factsAbout(snapshot, selected.id, upto) : [];
   const readerLabel = selected ? entityLabelAt(snapshot, selected, upto) : null;
@@ -79,57 +186,52 @@ export function CanonPanel() {
     }
   };
 
-  const addAlias = async () => {
-    if (!selected || !aliasName.trim()) return;
-    const knownFrom = positionFromInput('1', aliasKnownFrom, '0');
-    if (!knownFrom) return;
-    const ok = await apply(() =>
-      getApi().upsertAlias({
-        id: ulid(),
-        entity: selected.id,
-        name: aliasName.trim(),
-        known_from: knownFrom,
-        known_until: null,
-        register: aliasRegister.trim() || null,
-      }),
-    );
-    if (ok) {
-      setAliasName('');
-      setAliasKnownFrom('');
-      setAliasRegister('');
-    }
+  const saveEntity = async () => {
+    if (!selected || !editName.trim()) return;
+    const entity: Entity = { ...selected, kind: editKind, canonical: editName.trim(), notes: editNotes };
+    await apply(() => getApi().upsertEntity(entity));
   };
 
-  const addFact = async () => {
-    if (!selected || !factPredicate.trim()) return;
-    const revealedAt = positionFromInput('1', factRevealedAt, '0');
-    if (!revealedAt) return;
-    const trueFrom = factTrueFrom.trim()
-      ? positionFromInput('1', factTrueFrom, '0') ?? revealedAt
+  const saveAlias = async () => {
+    if (!selected) return;
+    const knownFrom = parsePositionInput(aliasForm.knownFrom);
+    if (!aliasForm.name.trim() || !knownFrom) return;
+    const alias: Alias = {
+      id: aliasForm.id ?? ulid(),
+      entity: selected.id,
+      name: aliasForm.name.trim(),
+      known_from: knownFrom,
+      known_until: aliasForm.knownUntil.trim() ? parsePositionInput(aliasForm.knownUntil) : null,
+      register: aliasForm.register.trim() || null,
+    };
+    const ok = await apply(() => getApi().upsertAlias(alias));
+    if (ok) setAliasForm(EMPTY_ALIAS);
+  };
+
+  const saveFact = async () => {
+    if (!selected) return;
+    const revealedAt = parsePositionInput(factForm.revealedAt);
+    const object = buildObject(factForm);
+    if (!factForm.predicate.trim() || !revealedAt || !object) return;
+    const trueFrom = factForm.trueFrom.trim()
+      ? parsePositionInput(factForm.trueFrom) ?? revealedAt
       : revealedAt;
-    const ok = await apply(() =>
-      getApi().upsertFact({
-        id: ulid(),
-        subject: selected.id,
-        predicate: factPredicate.trim(),
-        object: { literal: factObject.trim() },
-        true_from: trueFrom,
-        true_until: null,
-        revealed_at: revealedAt,
-        known_by: [],
-        provenance: 'author',
-        confidence: 'asserted',
-        note: factNote,
-        when: null,
-      }),
-    );
-    if (ok) {
-      setFactPredicate('');
-      setFactObject('');
-      setFactTrueFrom('');
-      setFactRevealedAt('');
-      setFactNote('');
-    }
+    const fact: Fact = {
+      id: factForm.id ?? ulid(),
+      subject: selected.id,
+      predicate: factForm.predicate.trim(),
+      object,
+      true_from: trueFrom,
+      true_until: factForm.trueUntil.trim() ? parsePositionInput(factForm.trueUntil) : null,
+      revealed_at: revealedAt,
+      known_by: [],
+      provenance: buildProvenance(factForm),
+      confidence: 'asserted',
+      note: factForm.note,
+      when: null,
+    };
+    const ok = await apply(() => getApi().upsertFact(fact));
+    if (ok) setFactForm(EMPTY_FACT);
   };
 
   return (
@@ -173,10 +275,34 @@ export function CanonPanel() {
         {selected ? (
           <>
             <h3>{selected.canonical}</h3>
-            {selected.notes && <p className="muted">{selected.notes}</p>}
             {readerLabel && readerLabel !== selected.canonical && (
               <p className="muted">Reader sees: {readerLabel}</p>
             )}
+
+            <div className="stack">
+              <h4>Edit entity</h4>
+              <Input
+                label="Edit entity name"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+              />
+              <Select
+                label="Edit entity kind"
+                options={KIND_OPTIONS}
+                value={editKind}
+                onChange={(value) => setEditKind(value as EntityKind)}
+              />
+              <Textarea
+                label="Edit entity notes"
+                value={editNotes}
+                onChange={(e) => setEditNotes(e.target.value)}
+                rows={2}
+              />
+              {editNotes && <p className="muted">{editNotes}</p>}
+              <Button type="button" onClick={() => void saveEntity()} disabled={mutating}>
+                Save entity
+              </Button>
+            </div>
 
             <fieldset className="scrubber">
               <legend>Reader-position preview</legend>
@@ -214,31 +340,63 @@ export function CanonPanel() {
                 .filter((a) => a.entity === selected.id)
                 .map((alias) => (
                   <li key={alias.id}>
+                    <button
+                      type="button"
+                      className="scene-link"
+                      onClick={() => setAliasForm(aliasToForm(alias))}
+                    >
+                      edit alias “{alias.name}”
+                    </button>{' '}
                     “{alias.name}” — known from {alias.known_from.book}.{alias.known_from.chapter}.
                     {alias.known_from.scene}
+                    {alias.known_until && (
+                      <span>
+                        {' '}
+                        until {alias.known_until.book}.{alias.known_until.chapter}.
+                        {alias.known_until.scene}
+                      </span>
+                    )}
                     {alias.register ? ` · ${alias.register}` : ''}
                   </li>
                 ))}
             </ul>
             <div className="stack">
-              <Input label="Alias name" value={aliasName} onChange={(e) => setAliasName(e.target.value)} />
+              <h5>{aliasForm.id ? `Edit alias ${aliasForm.name}` : 'New alias'}</h5>
+              <Input
+                label="Alias name"
+                value={aliasForm.name}
+                onChange={(e) => setAliasForm({ ...aliasForm, name: e.target.value })}
+              />
               <div className="row">
                 <Input
-                  label="Alias known from chapter"
-                  type="number"
-                  value={aliasKnownFrom}
-                  onChange={(e) => setAliasKnownFrom(e.target.value)}
+                  label="Alias known from"
+                  value={aliasForm.knownFrom}
+                  onChange={(e) => setAliasForm({ ...aliasForm, knownFrom: e.target.value })}
+                  placeholder="1.1.0"
+                />
+                <Input
+                  label="Alias known until"
+                  value={aliasForm.knownUntil}
+                  onChange={(e) => setAliasForm({ ...aliasForm, knownUntil: e.target.value })}
+                  placeholder="blank = always"
                 />
                 <Input
                   label="Alias register"
-                  value={aliasRegister}
-                  onChange={(e) => setAliasRegister(e.target.value)}
+                  value={aliasForm.register}
+                  onChange={(e) => setAliasForm({ ...aliasForm, register: e.target.value })}
                   placeholder="formal, pet name…"
                 />
               </div>
-              <Button type="button" onClick={() => void addAlias()} disabled={mutating}>
-                Add alias
-              </Button>
+              <div className="row">
+                <Button type="button" onClick={() => void saveAlias()} disabled={mutating}>
+                  {aliasForm.id ? 'Save alias' : 'Add alias'}
+                </Button>
+                {aliasForm.id && (
+                  <Button type="button" variant="ghost" onClick={() => setAliasForm(EMPTY_ALIAS)}>
+                    New alias
+                  </Button>
+                )}
+              </div>
             </div>
 
             <h4>Facts {upto ? 'revealed at preview' : ''}</h4>
@@ -250,6 +408,13 @@ export function CanonPanel() {
             <ul>
               {visibleFacts.map((fact) => (
                 <li key={fact.id}>
+                  <button
+                    type="button"
+                    className="scene-link"
+                    onClick={() => setFactForm(factToForm(fact))}
+                  >
+                    edit fact {fact.predicate}
+                  </button>{' '}
                   <span className="fact-line">{factLine(snapshot, fact, upto)}</span>
                   <span className="muted">
                     {' '}
@@ -261,37 +426,97 @@ export function CanonPanel() {
               ))}
             </ul>
             <div className="stack">
+              <h5>{factForm.id ? `Edit fact ${factForm.predicate}` : 'New fact'}</h5>
               <Input
                 label="Fact predicate"
-                value={factPredicate}
-                onChange={(e) => setFactPredicate(e.target.value)}
+                value={factForm.predicate}
+                onChange={(e) => setFactForm({ ...factForm, predicate: e.target.value })}
                 placeholder="lovers_with, born_in…"
               />
-              <Input
-                label="Fact object"
-                value={factObject}
-                onChange={(e) => setFactObject(e.target.value)}
-                placeholder="literal text"
-              />
+              <div className="row">
+                <Select
+                  label="Fact object kind"
+                  value={factForm.objectKind}
+                  onChange={(value) =>
+                    setFactForm({ ...factForm, objectKind: value as 'literal' | 'entity' })
+                  }
+                  options={[
+                    { value: 'literal', label: 'Literal text' },
+                    { value: 'entity', label: 'Another entity' },
+                  ]}
+                />
+                {factForm.objectKind === 'entity' ? (
+                  <Select
+                    label="Fact object entity"
+                    value={factForm.objectEntity}
+                    onChange={(value) => setFactForm({ ...factForm, objectEntity: String(value) })}
+                    placeholder="Choose an entity"
+                    options={snapshot.entities
+                      .filter((e) => e.id !== selected.id)
+                      .map((e) => ({ value: e.id, label: e.canonical }))}
+                  />
+                ) : (
+                  <Input
+                    label="Fact object"
+                    value={factForm.objectLiteral}
+                    onChange={(e) => setFactForm({ ...factForm, objectLiteral: e.target.value })}
+                    placeholder="literal text"
+                  />
+                )}
+              </div>
               <div className="row">
                 <Input
-                  label="Fact true from chapter"
-                  type="number"
-                  value={factTrueFrom}
-                  onChange={(e) => setFactTrueFrom(e.target.value)}
-                  placeholder="true from"
+                  label="Fact true from"
+                  value={factForm.trueFrom}
+                  onChange={(e) => setFactForm({ ...factForm, trueFrom: e.target.value })}
+                  placeholder="b.c.s, blank = revealed at"
                 />
                 <Input
-                  label="Fact revealed at chapter"
-                  type="number"
-                  value={factRevealedAt}
-                  onChange={(e) => setFactRevealedAt(e.target.value)}
+                  label="Fact true until"
+                  value={factForm.trueUntil}
+                  onChange={(e) => setFactForm({ ...factForm, trueUntil: e.target.value })}
+                  placeholder="blank = still true"
+                />
+                <Input
+                  label="Fact revealed at"
+                  value={factForm.revealedAt}
+                  onChange={(e) => setFactForm({ ...factForm, revealedAt: e.target.value })}
+                  placeholder="b.c.s"
                 />
               </div>
-              <Input label="Fact note (source)" value={factNote} onChange={(e) => setFactNote(e.target.value)} />
-              <Button type="button" onClick={() => void addFact()} disabled={mutating}>
-                Add fact
-              </Button>
+              <div className="row">
+                <Select
+                  label="Fact provenance"
+                  options={PROVENANCE_OPTIONS}
+                  value={factForm.provenance}
+                  onChange={(value) =>
+                    setFactForm({ ...factForm, provenance: value as 'author' | 'imported' })
+                  }
+                />
+                {factForm.provenance === 'imported' && (
+                  <Input
+                    label="Fact source"
+                    value={factForm.source}
+                    onChange={(e) => setFactForm({ ...factForm, source: e.target.value })}
+                    placeholder="book, episode, document…"
+                  />
+                )}
+              </div>
+              <Input
+                label="Fact note (source)"
+                value={factForm.note}
+                onChange={(e) => setFactForm({ ...factForm, note: e.target.value })}
+              />
+              <div className="row">
+                <Button type="button" onClick={() => void saveFact()} disabled={mutating}>
+                  {factForm.id ? 'Save fact' : 'Add fact'}
+                </Button>
+                {factForm.id && (
+                  <Button type="button" variant="ghost" onClick={() => setFactForm(EMPTY_FACT)}>
+                    New fact
+                  </Button>
+                )}
+              </div>
             </div>
           </>
         ) : (

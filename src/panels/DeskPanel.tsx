@@ -2,14 +2,27 @@
  * Desk: the editor for one scene. Prose protection lives here: an explicit
  * Save (button or Ctrl+S), a visible save state, an accessible error line on
  * failed saves, and a confirmation guard before leaving a dirty scene.
+ * Annotations capture the textarea's real selection offsets; a dirty draft
+ * is saved first and a failed save blocks annotation — prose is never lost
+ * and anchors are never guessed.
  */
-import { useEffect, useState } from 'react';
-import { Button, ConfirmModal, Input, Textarea } from '@jethac/tools-frontend-stack/ui';
-import { useEditorStore } from '../stores/editorStore';
+import { useEffect, useRef, useState } from 'react';
+import { Button, ConfirmModal, Input, Select, Textarea } from '@jethac/tools-frontend-stack/ui';
+import { useEditorStore, editorIsDirty } from '../stores/editorStore';
 import { useProjectStore } from '../stores/projectStore';
 import { getApi } from '../stores/apiHolder';
 import { positionFromInput, sortScenesByPosition } from '../lib/canon';
-import { positionLabel, type Scene } from '@contract/snapshot';
+import { positionLabel, type MarkerKind, type Scene } from '@contract/snapshot';
+
+const MARKER_KIND_OPTIONS: { value: MarkerKind; label: string }[] = [
+  { value: 'foreshadow', label: 'Foreshadow' },
+  { value: 'payoff', label: 'Payoff' },
+  { value: 'motif', label: 'Motif' },
+  { value: 'wordplay', label: 'Wordplay' },
+  { value: 'meaningful_name', label: 'Meaningful name' },
+  { value: 'load_bearing', label: 'Load-bearing' },
+  { value: 'note', label: 'Note' },
+];
 
 function sceneButtonLabel(scene: Scene): string {
   return `Chapter ${scene.position.chapter}, scene ${scene.position.scene} — ${scene.title}`;
@@ -37,6 +50,10 @@ export function DeskPanel() {
   const [newSceneNo, setNewSceneNo] = useState('0');
   const [sceneError, setSceneError] = useState<string | null>(null);
   const [noteBody, setNoteBody] = useState('');
+  const [markerKind, setMarkerKind] = useState<MarkerKind>('note');
+  const [markerNote, setMarkerNote] = useState('');
+  const [markerError, setMarkerError] = useState<string | null>(null);
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
   const scenes = snapshot ? sortScenesByPosition(snapshot) : [];
   const active = scenes.find((s) => s.id === activeSceneId) ?? null;
@@ -74,6 +91,42 @@ export function DeskPanel() {
 
   const addSceneDisabled = mutating;
   const notebook = snapshot?.notebook ?? [];
+
+  /**
+   * Annotate the current textarea selection. The offsets are the DOM's own
+   * UTF-16 units, sent untouched; repeated phrases and astral characters are
+   * resolved by the backend from offsets, never by text matching. A dirty
+   * draft is saved first and must succeed, otherwise nothing is anchored.
+   */
+  const addMarkerFromSelection = async () => {
+    setMarkerError(null);
+    const editor = editorRef.current;
+    if (!editor || !active) return;
+    const start = editor.selectionStart;
+    const end = editor.selectionEnd;
+    if (end <= start) {
+      setMarkerError('Select some prose before adding a marker.');
+      return;
+    }
+    if (editorIsDirty(useEditorStore.getState())) {
+      const saved = await save();
+      if (!saved) return; // the save error is already surfaced
+    }
+    await useProjectStore.getState().apply(() =>
+      getApi().markSelection({
+        scene_id: active.id,
+        start,
+        end,
+        kind: markerKind,
+        note: markerNote,
+        thread: null,
+        fact: null,
+        proposal_id: null,
+      }),
+    ).then((ok) => {
+      if (ok) setMarkerNote('');
+    });
+  };
 
   return (
     <div className="desk">
@@ -150,6 +203,7 @@ export function DeskPanel() {
             </div>
             <Textarea
               aria-label="Scene text"
+              ref={editorRef}
               value={draft}
               onChange={(e) => edit(e.target.value)}
               rows={16}
@@ -160,6 +214,35 @@ export function DeskPanel() {
                 Save failed: {saveError}. Your text is kept — try saving again.
               </p>
             )}
+            <div className="stack annotate">
+              <h4>Mark a selection</h4>
+              <div className="row">
+                <Select
+                  label="Marker kind"
+                  options={MARKER_KIND_OPTIONS}
+                  value={markerKind}
+                  onChange={(value) => setMarkerKind(value as MarkerKind)}
+                />
+                <Input
+                  label="Marker note"
+                  value={markerNote}
+                  onChange={(e) => setMarkerNote(e.target.value)}
+                  placeholder="why this matters"
+                />
+              </div>
+              {markerError && <p role="alert" className="error-line">{markerError}</p>}
+              <Button
+                type="button"
+                onClick={() => void addMarkerFromSelection()}
+                disabled={saveState === 'saving' || mutating}
+              >
+                Add marker from selection
+              </Button>
+              <p className="muted">
+                Selects exactly what is highlighted in the editor above. Unsaved changes are saved
+                first; a failed save blocks the marker so prose and anchors always agree.
+              </p>
+            </div>
           </>
         ) : (
           <p className="muted">Open a scene from the list to write.</p>

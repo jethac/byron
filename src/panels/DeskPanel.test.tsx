@@ -121,3 +121,121 @@ describe('DeskPanel', () => {
     });
   });
 });
+
+describe('DeskPanel annotation from selection', () => {
+  function openEditorWithSelection(start: number, end: number, text?: string) {
+    const editor = screen.getByRole('textbox', { name: /scene text/i }) as HTMLTextAreaElement;
+    if (text !== undefined) fireEvent.change(editor, { target: { value: text } });
+    editor.selectionStart = start;
+    editor.selectionEnd = end;
+    return editor;
+  }
+
+  beforeEach(async () => {
+    useEditorStore.getState().reset();
+    useProjectStore.getState().close();
+    useProjectStore.getState().hydrate(
+      emptySnapshot({
+        scenes: [
+          makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose.' }),
+        ],
+      }),
+    );
+  });
+
+  it('annotates the real textarea selection as UTF-16 offsets', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot({
+      scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose.' })],
+    }));
+    setApi(apiWith(fn));
+    render(<DeskPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /chapter 1, scene 0 .* One/i }));
+    await waitFor(() => expect(useEditorStore.getState().activeSceneId).toBe('S1'));
+    openEditorWithSelection(9, 14);
+    fireEvent.change(screen.getByLabelText(/marker kind/i), { target: { value: 'payoff' } });
+    fireEvent.click(screen.getByRole('button', { name: /add marker from selection/i }));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'mark_selection')).toBe(true));
+    expect(calls[0]).toEqual({
+      cmd: 'mark_selection',
+      args: {
+        selection: {
+          scene_id: 'S1',
+          start: 9,
+          end: 14,
+          kind: 'payoff',
+          note: '',
+          thread: null,
+          fact: null,
+          proposal_id: null,
+        },
+      },
+    });
+  });
+
+  it('sends emoji-range offsets untouched instead of matching text', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot({
+      scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'a 🔥 b' })],
+    }));
+    setApi(apiWith(fn));
+    render(<DeskPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /chapter 1, scene 0 .* One/i }));
+    await waitFor(() => expect(useEditorStore.getState().activeSceneId).toBe('S1'));
+    openEditorWithSelection(2, 4); // the surrogate pair plus trailing space, in UTF-16 units
+    fireEvent.click(screen.getByRole('button', { name: /add marker from selection/i }));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'mark_selection')).toBe(true));
+    const selection = (calls[0]?.args as { selection: { start: number; end: number } }).selection;
+    expect(selection.start).toBe(2);
+    expect(selection.end).toBe(4);
+  });
+
+  it('saves dirty prose first, then annotates', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot({
+      scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose.' })],
+    }));
+    setApi(apiWith(fn));
+    render(<DeskPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /chapter 1, scene 0 .* One/i }));
+    await waitFor(() => expect(useEditorStore.getState().activeSceneId).toBe('S1'));
+    openEditorWithSelection(9, 14, 'Existing prose, now edited.');
+    fireEvent.click(screen.getByRole('button', { name: /add marker from selection/i }));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'mark_selection')).toBe(true));
+    expect(calls.map((c) => c.cmd)).toEqual(['save_scene', 'mark_selection']);
+    expect(calls[0]?.args).toEqual({ id: 'S1', text: 'Existing prose, now edited.' });
+    expect(useEditorStore.getState().saveState).toBe('clean');
+  });
+
+  it('never annotates when the save fails and keeps the prose', async () => {
+    const { fn, calls } = fakeInvoke((cmd) => {
+      if (cmd === 'save_scene') throw 'disk write failed';
+      return emptySnapshot({
+        scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose.' })],
+      });
+    });
+    setApi(apiWith(fn));
+    render(<DeskPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /chapter 1, scene 0 .* One/i }));
+    await waitFor(() => expect(useEditorStore.getState().activeSceneId).toBe('S1'));
+    openEditorWithSelection(9, 14, 'Must survive.');
+    fireEvent.click(screen.getByRole('button', { name: /add marker from selection/i }));
+    await waitFor(() => expect(useProjectStore.getState().mutating).toBe(false));
+    expect(calls.some((c) => c.cmd === 'mark_selection')).toBe(false);
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('disk write failed');
+    expect(useEditorStore.getState().draft).toBe('Must survive.');
+    expect((screen.getByRole('textbox', { name: /scene text/i }) as HTMLTextAreaElement).value).toBe('Must survive.');
+  });
+
+  it('asks for a selection instead of guessing one', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot({
+      scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose.' })],
+    }));
+    setApi(apiWith(fn));
+    render(<DeskPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /chapter 1, scene 0 .* One/i }));
+    await waitFor(() => expect(useEditorStore.getState().activeSceneId).toBe('S1'));
+    openEditorWithSelection(5, 5); // empty selection
+    fireEvent.click(screen.getByRole('button', { name: /add marker from selection/i }));
+    expect(await screen.findByText(/select some prose/i)).toBeTruthy();
+    expect(calls.some((c) => c.cmd === 'mark_selection')).toBe(false);
+  });
+});

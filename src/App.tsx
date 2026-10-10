@@ -1,9 +1,10 @@
 /**
  * App: launcher when no project is open, jethaForge WorkspaceShell with the
  * seven stable panels once one is. The launcher is deliberately the first
- * screen: create or open, then work.
+ * screen: create or open, then work. Unsaved prose is protected on fork,
+ * project close, and window close — nothing discards a draft silently.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   ConfirmModal,
@@ -17,16 +18,52 @@ import {
   type ThemeName,
 } from '@jethac/tools-frontend-stack/ui';
 import { useProjectStore } from './stores/projectStore';
-import { useEditorStore } from './stores/editorStore';
+import { useEditorStore, editorIsDirty } from './stores/editorStore';
 import { isTauriAvailable } from './lib/ipc';
 import { getApi } from './stores/apiHolder';
+import { tauriFolderPicker, type FolderPicker } from './lib/dialogs';
+import { tauriCloseGuard } from './lib/closeGuard';
 import { byronPanels, defaultDockLayout } from './panels/registry';
-import type { ProjectSnapshot } from '@contract/snapshot';
+import type { ProjectKind, ProjectSnapshot } from '@contract/snapshot';
 
-const KIND_OPTIONS = [
-  { value: 'source', label: 'Source series' },
+const KIND_OPTIONS: { value: ProjectKind; label: string }[] = [
+  { value: 'original', label: 'Original series' },
+  { value: 'reference', label: 'Reference canon' },
   { value: 'fix_it', label: 'Fix-it fork' },
 ];
+
+function PathInput({
+  label,
+  value,
+  onChange,
+  placeholder,
+  picker,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+  picker: FolderPicker | null;
+}) {
+  return (
+    <div className="stack">
+      <Input label={label} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} />
+      {picker && (
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => {
+            void picker().then((folder) => {
+              if (folder) onChange(folder);
+            });
+          }}
+        >
+          Browse…
+        </Button>
+      )}
+    </div>
+  );
+}
 
 function Launcher() {
   const createSeries = useProjectStore((s) => s.createSeries);
@@ -37,7 +74,8 @@ function Launcher() {
 
   const [path, setPath] = useState('');
   const [title, setTitle] = useState('');
-  const [kind, setKind] = useState('source');
+  const [kind, setKind] = useState<ProjectKind>('original');
+  const picker = useMemo(() => tauriFolderPicker(), []);
 
   return (
     <div className="launcher">
@@ -49,18 +87,19 @@ function Launcher() {
         </p>
       )}
       <div className="stack launcher-form">
-        <Input
+        <PathInput
           label="Series path"
           value={path}
-          onChange={(e) => setPath(e.target.value)}
+          onChange={setPath}
           placeholder="/home/writer/series.byron"
+          picker={picker}
         />
         <Input label="Series title" value={title} onChange={(e) => setTitle(e.target.value)} />
         <Select
           label="Series kind"
           options={KIND_OPTIONS}
           value={kind}
-          onChange={(value) => setKind(String(value))}
+          onChange={(value) => setKind(value as ProjectKind)}
         />
         <div className="row">
           <Button
@@ -84,7 +123,15 @@ function Launcher() {
   );
 }
 
-function ForkDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+function ForkDialog({
+  open,
+  onClose,
+  picker,
+}: {
+  open: boolean;
+  onClose: () => void;
+  picker: FolderPicker | null;
+}) {
   const forkSeries = useProjectStore((s) => s.forkSeries);
   const project = useProjectStore((s) => s.project);
   const [path, setPath] = useState('');
@@ -92,7 +139,11 @@ function ForkDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
 
   const fork = async () => {
     const ok = await forkSeries(path.trim(), title.trim());
-    if (ok) onClose();
+    if (ok) {
+      // The fork opens a different project; the old draft has no home there.
+      useEditorStore.getState().reset();
+      onClose();
+    }
   };
 
   return (
@@ -108,7 +159,7 @@ function ForkDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
         source provenance.
       </p>
       <div className="stack">
-        <Input label="Fork path" value={path} onChange={(e) => setPath(e.target.value)} />
+        <PathInput label="Fork path" value={path} onChange={setPath} picker={picker} />
         <Input label="Fork title" value={title} onChange={(e) => setTitle(e.target.value)} />
         <Button type="button" variant="primary" onClick={() => void fork()}>
           Fork
@@ -127,10 +178,36 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
   const save = useEditorStore((s) => s.save);
   const saveState = useEditorStore((s) => s.saveState);
   const [forkOpen, setForkOpen] = useState(false);
+  /** Set when a fork was requested while the editor holds unsaved prose. */
+  const [forkConfirmOpen, setForkConfirmOpen] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
+  /** Set when the OS close was blocked because the editor is dirty. */
+  const [windowCloseBlocked, setWindowCloseBlocked] = useState(false);
+  const forceCloseRef = useRef<(() => void) | null>(null);
+  const picker = useMemo(() => tauriFolderPicker(), []);
 
   const preferenceAdapter = useMemo(() => createBrowserPreferenceAdapter(), []);
   const panels = useMemo(() => byronPanels(), []);
+
+  // Block OS window closes while unsaved prose exists; the author decides.
+  useEffect(() => {
+    if (!project) return;
+    const guard = tauriCloseGuard();
+    if (!guard) return;
+    forceCloseRef.current = () => guard.forceClose();
+    guard.install(
+      () => editorIsDirty(useEditorStore.getState()),
+      () => setWindowCloseBlocked(true),
+    );
+  }, [project]);
+
+  const requestFork = () => {
+    if (editorIsDirty(useEditorStore.getState())) {
+      setForkConfirmOpen(true);
+      return;
+    }
+    setForkOpen(true);
+  };
 
   const actions = useMemo<ActionPresentation[]>(() => {
     const withProject = (label: string, run: () => void | Promise<void>, group: string, shortcut?: string) => ({
@@ -143,12 +220,12 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
     return [
       withProject('Save scene', () => void save(), 'Desk', 'Ctrl+S'),
       withProject('Run continuity check', () => void checkSeries(), 'Check'),
-      withProject('Fork to fix_it…', () => setForkOpen(true), 'Project'),
+      withProject('Fork to fix_it…', () => requestFork(), 'Project'),
       withProject('Close project', () => setCloseOpen(true), 'Project'),
     ];
   }, [save, checkSeries]);
 
-      const menus = useMemo<MenuDefinition[]>(
+  const menus = useMemo<MenuDefinition[]>(
     () => [
       {
         id: 'byron.project',
@@ -203,7 +280,7 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
         menus={menus}
         headerTools={
           <>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setForkOpen(true)}>
+            <Button type="button" variant="ghost" size="sm" onClick={requestFork}>
               Fork to fix_it
             </Button>
             <Button type="button" variant="ghost" size="sm" onClick={() => setCloseOpen(true)} disabled={mutating}>
@@ -213,7 +290,23 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
         }
         status={status}
       />
-      <ForkDialog open={forkOpen} onClose={() => setForkOpen(false)} />
+      <ForkDialog open={forkOpen} onClose={() => setForkOpen(false)} picker={picker} />
+      <ConfirmModal
+        isOpen={forkConfirmOpen}
+        onClose={() => setForkConfirmOpen(false)}
+        onConfirm={() => {
+          setForkConfirmOpen(false);
+          // Abandon the draft deliberately; the author confirmed.
+          const { savedText } = useEditorStore.getState();
+          useEditorStore.getState().markSaved(savedText);
+          setForkOpen(true);
+        }}
+        title="Unsaved changes"
+        message="This scene has unsaved changes. Discard them and continue to the fork, or keep editing and save first?"
+        confirmText="Discard and continue"
+        cancelText="Keep editing"
+        variant="danger"
+      />
       <ConfirmModal
         isOpen={closeOpen}
         onClose={() => setCloseOpen(false)}
@@ -223,9 +316,27 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
           setCloseOpen(false);
         }}
         title="Close project"
-        message="Close this project and return to the launcher? Unsaved scene text will be kept only in this window until you save."
-        confirmText="Close project"
+        message={
+          editorIsDirty(useEditorStore.getState())
+            ? 'This scene has unsaved changes. Discard them and close the project, or keep editing and save first?'
+            : 'Close this project and return to the launcher?'
+        }
+        confirmText={editorIsDirty(useEditorStore.getState()) ? 'Discard and close' : 'Close project'}
         cancelText="Keep working"
+        variant={editorIsDirty(useEditorStore.getState()) ? 'danger' : 'default'}
+      />
+      <ConfirmModal
+        isOpen={windowCloseBlocked}
+        onClose={() => setWindowCloseBlocked(false)}
+        onConfirm={() => {
+          setWindowCloseBlocked(false);
+          forceCloseRef.current?.();
+        }}
+        title="Unsaved changes"
+        message="This scene has unsaved changes. Closing the window now discards them. Save first, or discard and close?"
+        confirmText="Discard and close window"
+        cancelText="Keep editing"
+        variant="danger"
       />
     </div>
   );
