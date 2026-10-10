@@ -15,13 +15,17 @@
 //!   project title).
 //! - Scene text is emitted verbatim-structured, never markdown-interpreted:
 //!   paragraphs are split on blank lines (`\n\n`), line breaks inside a
-//!   paragraph are preserved (`<br>` / `<w:br/>`), and `#`, `*`, backticks
-//!   etc. stay literal, escaped text. CRLF counts as a line break
-//!   (normalised to LF in these reading-format artifacts;
+//!   paragraph are preserved (`<br>` / `<w:br/>`), tabs are preserved as
+//!   explicit `<w:tab/>` run content in DOCX, and the HTML stylesheet
+//!   declares `white-space: pre-wrap` on scene prose so rendered browsers
+//!   keep repeated spaces, tabs, and leading/trailing whitespace.
+//!   `#`, `*`, backticks etc. stay literal, escaped text. CRLF counts as a
+//!   line break (normalised to LF in these reading-format artifacts;
 //!   `publish_markdown` remains the byte-exact lane). C0 control
-//!   characters (except `\t\n\r`) and `U+FFFE`/`U+FFFF` are sanitised to
-//!   U+FFFD because HTML/XML cannot represent them; all other Unicode is
-//!   byte-preserved.
+//!   characters (except tab and LF — a lone CR that is not part of a CRLF
+//!   pair also falls in this bucket) and `U+FFFE`/`U+FFFF` are sanitised
+//!   to U+FFFD because HTML/XML cannot represent them; all other Unicode
+//!   is byte-preserved.
 //! - No private metadata: notebook captures, proposals, marker/plan/fact
 //!   notes are never emitted (regression-tested by scanning every output
 //!   byte against seeded private lanes).
@@ -113,12 +117,24 @@ fn write_artifact(out: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 
 // ---------------------------------------------------------------- HTML ----
 
+/// Self-contained stylesheet for the published manuscript. The essential
+/// rule is `white-space: pre-wrap` on scene prose paragraphs: browsers
+/// collapse space/tab runs and strip leading/trailing whitespace by
+/// default, which would break the rendered-preservation contract even
+/// though the raw bytes are present in the source.
+const HTML_CSS: &str = "body{margin:2rem auto;max-width:38rem;padding:0 1rem;\
+font:16px/1.6 Georgia,'Times New Roman',serif}\n\
+h1,h2{line-height:1.25}\n\
+section p{white-space:pre-wrap;overflow-wrap:break-word;margin:0 0 1em}";
+
 fn render_html(store: &Store) -> Result<String> {
     let scenes = ordered_scenes(store)?;
     let mut html = String::new();
     html.push_str("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>");
     html.push_str(&escape_html(DOC_TITLE));
-    html.push_str("</title>\n</head>\n<body>\n<main>\n<h1>");
+    html.push_str("</title>\n<style>\n");
+    html.push_str(HTML_CSS);
+    html.push_str("\n</style>\n</head>\n<body>\n<main>\n<h1>");
     html.push_str(&escape_html(DOC_TITLE));
     html.push_str("</h1>\n");
     for s in &scenes {
@@ -174,10 +190,7 @@ fn render_docx(store: &Store) -> Result<Vec<u8>> {
                 if i > 0 {
                     body.push_str("<w:r><w:br/></w:r>");
                 }
-                body.push_str(&format!(
-                    "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-                    escape_xml(line)
-                ));
+                body.push_str(&docx_line_runs(line));
             }
             body.push_str("</w:p>");
         }
@@ -208,6 +221,26 @@ fn docx_heading(text: &str, style: &str) -> String {
     )
 }
 
+/// One line of prose as a single run: explicit `<w:tab/>` elements for
+/// reliable Word/LibreOffice tab semantics (a literal tab inside `w:t` is
+/// not), with the tab-separated segments as space-preserving `w:t` runs.
+fn docx_line_runs(line: &str) -> String {
+    let mut run = String::from("<w:r>");
+    for (i, seg) in line.split('\t').enumerate() {
+        if i > 0 {
+            run.push_str("<w:tab/>");
+        }
+        if !seg.is_empty() {
+            run.push_str(&format!(
+                "<w:t xml:space=\"preserve\">{}</w:t>",
+                escape_xml(seg)
+            ));
+        }
+    }
+    run.push_str("</w:r>");
+    run
+}
+
 // ----------------------------------------------------------- structure ----
 
 /// Split scene text into paragraphs of lines, losslessly: paragraphs are
@@ -224,8 +257,10 @@ fn text_paragraphs(text: &str) -> Vec<Vec<String>> {
 }
 
 /// Replace characters that XML/HTML cannot represent with U+FFFD: C0
-/// controls other than tab/LF (CR is normalised away earlier) and the
-/// noncharacters U+FFFE/U+FFFF. Everything else is preserved byte-for-byte.
+/// controls other than tab and LF — a lone CR (one that is not part of a
+/// CRLF pair, which is normalised to a line break first) is included
+/// here — and the noncharacters U+FFFE/U+FFFF. Everything else is
+/// preserved byte-for-byte.
 fn sanitize(text: String) -> String {
     if text.chars().all(|c| c >= ' ' || c == '\t' || c == '\n')
         && !text.contains('\u{FFFE}')

@@ -178,6 +178,46 @@ fn publish_html_refuses_nonempty_target_and_duplicate_positions_before_writes() 
 }
 
 #[test]
+fn publish_html_renders_whitespace_runs_preserved_via_pre_wrap_css() {
+    let store = Store::open_memory().unwrap();
+    let text = "  two leading spaces\nmid \t tab   runs  kept\ntrailing spaces   \n\n\tTab-indented para  end. ";
+    scene(&store, "1.1.1", "", text);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("html");
+    publish_html(&store, &out).unwrap();
+    let html = std::fs::read_to_string(out.join("manuscript.html")).unwrap();
+
+    // Rendered preservation requires the stylesheet: browsers collapse
+    // space/tab runs by default, so the prose container must carry a
+    // self-contained `white-space: pre-wrap` rule.
+    let style = html
+        .split_once("<style>")
+        .expect("self-contained <style> block")
+        .1
+        .split_once("</style>")
+        .expect("closed <style> block")
+        .0;
+    assert!(
+        style.contains("white-space:pre-wrap"),
+        "scene prose must render with pre-wrap: {style}"
+    );
+    assert!(
+        style.contains("section p"),
+        "rule must target the scene prose paragraphs: {style}"
+    );
+
+    // Raw whitespace runs survive byte-exactly in the published source, and
+    // with pre-wrap in effect that is exactly what the browser renders.
+    assert!(html.contains("  two leading spaces"), "{html}");
+    assert!(html.contains("mid \t tab   runs  kept"), "{html}");
+    assert!(html.contains("trailing spaces   "), "{html}");
+    assert!(html.contains("\tTab-indented para  end. "), "{html}");
+    let paras = html_paragraphs(&html);
+    assert_eq!(paras.join("\n\n"), text, "extraction stays exact");
+}
+
+#[test]
 fn publish_html_never_contains_private_metadata() {
     let (store, _rich) = rich_store();
     store.capture_note(NOTE_BODY).unwrap();
@@ -314,6 +354,41 @@ fn publish_docx_reconstructs_paragraphs_line_breaks_and_unicode() {
 }
 
 #[test]
+fn publish_docx_uses_explicit_w_tab_elements_for_tabs() {
+    let store = Store::open_memory().unwrap();
+    let text = "col1\tcol2\t\tcol4\n\tleading tab\na  b   c  double  spaces  kept";
+    scene(&store, "1.1.1", "", text);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("docx");
+    publish_docx(&store, &out).unwrap();
+    let bytes = std::fs::read(out.join("manuscript.docx")).unwrap();
+    let entries = zip_entries(&bytes);
+    let document = String::from_utf8(
+        entries
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .unwrap()
+            .1
+            .clone(),
+    )
+    .unwrap();
+    assert_well_formed_xml(&document);
+
+    assert!(document.contains("<w:tab/>"), "tabs are w:tab elements");
+    assert!(
+        !document.contains('\t'),
+        "no literal tab may survive inside the XML: {document}"
+    );
+
+    let reconstructed = docx_text(&document);
+    assert_eq!(
+        reconstructed, text,
+        "repeated-space/tab fixture through the independent reader"
+    );
+}
+
+#[test]
 fn publish_docx_never_interprets_markdown() {
     let store = Store::open_memory().unwrap();
     scene(
@@ -409,6 +484,38 @@ fn publish_docx_never_contains_private_metadata() {
 // ------------------------------------------------------------- shared ----
 
 #[test]
+fn publish_normalises_crlf_and_sanitises_lone_cr_documented_policy() {
+    let store = Store::open_memory().unwrap();
+    let text = "crlf line one\r\ncrlf line two\n\nlone\u{000D}cr\u{000B}vt";
+    scene(&store, "1.1.1", "", text);
+    let expected = text
+        .replace("\r\n", "\n")
+        .replace(['\r', '\u{000B}'], "\u{FFFD}");
+
+    let tmp = tempfile::tempdir().unwrap();
+    publish_html(&store, &tmp.path().join("h")).unwrap();
+    publish_docx(&store, &tmp.path().join("d")).unwrap();
+
+    let html = std::fs::read_to_string(tmp.path().join("h/manuscript.html")).unwrap();
+    let paras = html_paragraphs(&html);
+    assert_eq!(paras.join("\n\n"), expected, "HTML CRLF/lone-CR policy");
+    assert!(html.contains("<br>"), "CRLF renders as a line break");
+
+    let bytes = std::fs::read(tmp.path().join("d/manuscript.docx")).unwrap();
+    let entries = zip_entries(&bytes);
+    let document = String::from_utf8(
+        entries
+            .iter()
+            .find(|(n, _)| n == "word/document.xml")
+            .unwrap()
+            .1
+            .clone(),
+    )
+    .unwrap();
+    assert_eq!(docx_text(&document), expected, "DOCX CRLF/lone-CR policy");
+}
+
+#[test]
 fn publish_artifacts_are_deterministic() {
     let store = Store::open_memory().unwrap();
     scene(&store, "1.1.1", "Títle 中文", "Zoë 🌊 body.\n\nTwo.");
@@ -471,8 +578,9 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Extract DOCX body text: per-paragraph `w:t` runs joined, `<w:br/>` → `\n`,
-/// paragraphs joined with `\n\n` — the inverse of the published structure.
+/// Extract DOCX body text: per-paragraph `w:t` runs joined, `<w:tab/>` →
+/// `\t`, `<w:br/>` → `\n`, paragraphs joined with `\n\n` — the inverse of
+/// the published structure.
 fn docx_text(document: &str) -> String {
     let body = document
         .split_once("<w:body>")
@@ -495,10 +603,19 @@ fn docx_text(document: &str) -> String {
         let mut text = String::new();
         let mut pr = p;
         loop {
-            match (pr.find("<w:t"), pr.find("<w:br/>")) {
-                (Some(ti), Some(bi)) if bi < ti => {
-                    text.push('\n');
-                    pr = &pr[bi + 7..];
+            let tab = pr.find("<w:tab/>");
+            let br = pr.find("<w:br/>");
+            let wt = pr
+                .find("<w:t")
+                .filter(|&i| !pr[i..].starts_with("<w:tab/>"));
+            let nearest_break = [tab.map(|i| (i, '\t')), br.map(|i| (i, '\n'))]
+                .into_iter()
+                .flatten()
+                .min_by_key(|(i, _)| *i);
+            match (wt, nearest_break) {
+                (Some(ti), Some((bi, ch))) if bi < ti => {
+                    text.push(ch);
+                    pr = &pr[bi + if ch == '\t' { 8 } else { 7 }..];
                 }
                 (Some(ti), _) => {
                     let after = &pr[ti..];
@@ -508,9 +625,9 @@ fn docx_text(document: &str) -> String {
                     text.push_str(&unescape_xml(inner));
                     pr = &after[close + 6..];
                 }
-                (None, Some(bi)) => {
-                    text.push('\n');
-                    pr = &pr[bi + 7..];
+                (None, Some((bi, ch))) => {
+                    text.push(ch);
+                    pr = &pr[bi + if ch == '\t' { 8 } else { 7 }..];
                 }
                 (None, None) => break,
             }
