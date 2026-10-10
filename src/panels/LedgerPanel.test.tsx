@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { LedgerPanel } from './LedgerPanel';
 import { useProjectStore } from '../stores/projectStore';
@@ -244,4 +244,34 @@ describe('LedgerPanel', () => {
     expect(screen.getByText(/has had no tracked marker/i)).toBeTruthy();
     expect(screen.queryByText(/unrelated finding/)).toBeNull();
   });
+});
+
+
+it('shows and preserves an existing payoff when settling an open imported thread without editing the date', async () => {
+  const thread = makeThread({ id: 'T-imported', title: 'Imported open thread', status: 'open',
+    opened_at: { book: 1, chapter: 2, scene: 0 }, paid_at: { book: 1, chapter: 9, scene: 0 }, notes: 'Keep metadata' });
+  useProjectStore.getState().hydrate(emptySnapshot({ threads: [thread] }));
+  const { fn, calls } = fakeInvoke(() => emptySnapshot({ threads: [{ ...thread, status: 'paid' }] }));
+  setApi(apiWith(fn));
+  render(<LedgerPanel />);
+  fireEvent.click(screen.getByText('Imported open thread'));
+  const displayed = (screen.getByLabelText(/paid at/i) as HTMLInputElement).value;
+  fireEvent.click(screen.getByRole('button', { name: /mark paid/i }));
+  await waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0]?.args?.thread).toMatchObject({ id: thread.id, status: 'paid', paid_at: thread.paid_at, notes: thread.notes });
+  expect(displayed).toBe('1.9.0');
+});
+
+
+it('reloads a fork-shared thread form when the canonical project changes', () => {
+  render(<LedgerPanel />);
+  fireEvent.click(screen.getByText('The letter'));
+  fireEvent.change(screen.getByLabelText('Edit notes'), { target: { value: 'Old project unsaved form' } });
+  const next = emptySnapshot({ threads: [makeThread({ id: 'T-1', title: 'Fork letter', status: 'open',
+    opened_at: { book: 2, chapter: 3, scene: 0 }, notes: 'Fork notes', paid_at: { book: 2, chapter: 8, scene: 0 } })] });
+  next.project = { ...next.project, path: '/fork-project' };
+  act(() => { useProjectStore.getState().hydrate(next); });
+  expect((screen.getByLabelText('Edit title') as HTMLInputElement).value).toBe('Fork letter');
+  expect((screen.getByLabelText('Edit notes') as HTMLTextAreaElement).value).toBe('Fork notes');
+  expect((screen.getByLabelText(/paid at/i) as HTMLInputElement).value).toBe('2.8.0');
 });

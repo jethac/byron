@@ -50,6 +50,7 @@ function toggle(list: string[], id: string, on: boolean): string[] {
 
 export function LedgerPanel() {
   const snapshot = useProjectStore((s) => s.snapshot);
+  const projectPath = snapshot?.project.path ?? null;
   const mutating = useProjectStore((s) => s.mutating);
   const apply = useProjectStore((s) => s.apply);
   const storeError = useProjectStore((s) => s.error);
@@ -88,8 +89,8 @@ export function LedgerPanel() {
     );
     setEditError(null);
     setSettleError(null);
-    setSettlePaidAt('');
-  }, [selectedThreadId]);
+    setSettlePaidAt(thread?.paid_at ? positionInput(thread.paid_at) : '');
+  }, [selectedThreadId, projectPath]);
 
   if (!snapshot) {
     return <p className="muted">Open a project to work with threads.</p>;
