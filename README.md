@@ -87,10 +87,11 @@ fix-it and writing workflow. Delivery verification remains active.
 
 ## Development
 
-Install Rust, Node/npm, and the Tauri Linux development libraries (GTK 3,
+Install Rust 1.88 or newer, Node 24.15 or newer with npm, and the Tauri Linux development libraries (GTK 3,
 WebKit2GTK 4.1, and their build dependencies). Both Cargo and npm dependencies
 include the private jethaForge repository; authenticated Git access is required.
-See [shared-stack authentication](scripts/configure-shared-stack-auth.sh) for CI.
+Locally, use Git credentials with read access to `splatterfacegames/jethaforge`.
+See [shared-stack authentication](scripts/configure-shared-stack-auth.sh) for CI runners.
 
 From the repository root:
 
@@ -113,7 +114,17 @@ CARGO_TARGET_DIR="$PWD/src-tauri/target" npm run tauri:build -- --debug --no-bun
 CARGO_TARGET_DIR="$PWD/src-tauri/target" npm run tauri:build -- --debug --bundles appimage
 ```
 
-The native executable is `byron-desktop`; the CLI executable is `byron`.
+With the target directory above, the debug bundle is
+`src-tauri/target/debug/bundle/appimage/Byron_0.1.0_amd64.AppImage`. Run it directly,
+or use the extraction mode when FUSE is unavailable:
+
+```bash
+./src-tauri/target/debug/bundle/appimage/Byron_0.1.0_amd64.AppImage --appimage-extract-and-run
+```
+
+Building without `--debug` puts release artifacts under `src-tauri/target/release`
+when using the same `CARGO_TARGET_DIR`. Bundle names follow the configured version
+and architecture. The native executable is `byron-desktop`; the CLI executable is `byron`.
 Projects use `byron.json` and `canon.db`. Development model credentials belong in
 worker environments, never project files. Writing and manual canon maintenance
 do not require model calls.

@@ -28,7 +28,9 @@ On the launch screen:
 2. In **Series title**, name your project.
 3. In **Series kind**, pick **Reference canon** for the project that records
    the source material, or **Original series** for a story with no separate
-   reference.
+   reference. The third option, **Fix-it fork**, creates a standalone fix-it
+   without a linked reference. For reference comparisons and recorded divergences,
+   use the reference-to-fix-it fork workflow in section 3 instead.
 4. Click **Create**. Next time, click **Open** on the same folder.
 
 After restarting the app, use **Open** to reopen your saved project folder.
@@ -198,6 +200,18 @@ and opened. (Recovery and checkpoint restore are staged functionality; final
 combined verification is still in progress.)
 
 ## 11. Export kits and publish (Kits panel)
+
+Your project folder holds saved prose, canon, and local checkpoint history in
+its `.git` directory. An Author archive carries the saved project records and
+prose; it does not carry that Git history or unsaved crash drafts. Keep the whole
+project folder when you want to preserve its checkpoint history.
+
+On Linux, crash drafts live separately in `$XDG_DATA_HOME/byron/drafts/`, or
+`~/.local/share/byron/drafts/` when that variable is unset. Provider settings live
+in `$XDG_CONFIG_HOME/com.jethac.byron/providers.json` (normally
+`~/.config/com.jethac.byron/providers.json`); API keys live in the operating
+system's Secret Service keychain. Moving a project or an Author archive does
+not move those application settings, keys, or unsaved drafts.
 
 - **Export kit** with **Kit scope**:
   - **Author archive** — your complete project for backup or moving between
