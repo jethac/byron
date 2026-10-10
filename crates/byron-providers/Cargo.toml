@@ -13,7 +13,15 @@ thiserror.workspace = true
 tokio.workspace = true
 async-trait.workspace = true
 anyhow.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+keyring = { version = "3", optional = true, features = ["windows-native", "apple-native", "linux-native"] }
 byron-core = { path = "../byron-core" }
+
+[features]
+default = []
+# Optional OS-keychain helpers (Secret Service on Linux, Keychain on macOS,
+# Credential Manager on Windows). Keys are never stored in project files.
+keyring = ["dep:keyring"]
 
 [dev-dependencies]
 tempfile.workspace = true
