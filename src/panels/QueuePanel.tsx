@@ -1,15 +1,18 @@
 /**
  * Queue: continuity findings waiting for a decision, plus the pending
  * review proposals. Findings come from check_series; proposals are
- * author-only review items (currently marker reattachments). Nothing is
- * auto-applied: reattaching is an explicit mark_selection with the author's
- * new selection, rejecting archives the item without discarding its note.
+ * author-only review items (marker reattachments, and translator-return
+ * notes in their own dedicated section below). Nothing is auto-applied:
+ * reattaching is an explicit mark_selection with the author's new
+ * selection, rejecting archives the item without discarding its note, and
+ * translator notes are resolved/rejected explicitly in their section.
  */
 import { useRef, useState } from 'react';
 import { Button, Select, Textarea } from '@jethac/tools-frontend-stack/ui';
 import { useProjectStore } from '../stores/projectStore';
 import { getApi } from '../stores/apiHolder';
 import { sortScenesByPosition } from '../lib/canon';
+import { TranslatorReturnPanel } from './TranslatorReturnPanel';
 import type { Finding, MarkerKind, ReviewProposal } from '@contract/snapshot';
 
 function findingLine(finding: Finding): string {
@@ -168,11 +171,15 @@ export function QueuePanel() {
         <h4>Pending review</h4>
         {snapshot.proposals.length === 0 && <p className="muted">Nothing pending review.</p>}
         <ul className="proposal-list">
-          {snapshot.proposals.map((proposal) => (
-            <ProposalRow key={proposal.id} proposal={proposal} />
-          ))}
+          {snapshot.proposals
+            .filter((proposal) => proposal.kind !== 'translator_note')
+            .map((proposal) => (
+              <ProposalRow key={proposal.id} proposal={proposal} />
+            ))}
         </ul>
       </section>
+
+      <TranslatorReturnPanel />
 
       {snapshot.findings.length === 0 && (
         <p className="muted">
