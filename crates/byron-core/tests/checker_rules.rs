@@ -234,14 +234,14 @@ fn early_reveal_true_negatives() {
 }
 
 #[test]
-fn early_reveal_flags_expired_alias() {
+fn expired_alias_mention_is_not_an_early_reveal() {
     let store = Store::open_memory().unwrap();
     let ent = EntityId::from_string("ent_0001");
     store
         .upsert_entity(&Entity {
             id: ent.clone(),
             kind: EntityKind::Character,
-            canonical: "Robin".into(),
+            canonical: "Robin Hallow".into(),
             notes: String::new(),
         })
         .unwrap();
@@ -265,8 +265,30 @@ fn early_reveal_flags_expired_alias() {
             status: SceneStatus::Written,
         })
         .unwrap();
+    // The alias expired at 1.2.1: a character recalling her old callsign —
+    // or the canonical name the reader met through it — is not a spoiler.
     store
-        .save_scene_text(&scene, "Robin smiled at the name nobody used anymore.")
+        .save_scene_text(&scene, "Robin Hallow smiled at the old name: Robin.")
+        .unwrap();
+    let findings = check(&store, &author()).unwrap();
+    assert!(
+        findings.iter().all(|f| f.rule != RULE_EARLY_REVEAL),
+        "{findings:#?}"
+    );
+
+    // A not-yet-known alias on the same world still errors.
+    store
+        .upsert_alias(&Alias {
+            id: AliasId::from_string("alias_0002"),
+            entity: ent.clone(),
+            name: "The Kestrel".into(),
+            known_from: pos(1, 5, 1),
+            known_until: None,
+            register: None,
+        })
+        .unwrap();
+    store
+        .save_scene_text(&scene, "Robin Hallow heard them call her The Kestrel.")
         .unwrap();
     let findings = check(&store, &author()).unwrap();
     let hits: Vec<_> = findings
@@ -274,8 +296,9 @@ fn early_reveal_flags_expired_alias() {
         .filter(|f| f.rule == RULE_EARLY_REVEAL)
         .collect();
     assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert_eq!(hits[0].severity, Severity::Error);
     assert!(
-        hits[0].message.contains("stopped knowing"),
+        hits[0].message.contains("The Kestrel"),
         "{}",
         hits[0].message
     );
@@ -641,6 +664,84 @@ fn missed_beat_skips_nodes_without_prose_in_span() {
 // ---------- structured contradictions ----------
 
 #[test]
+fn multivalued_predicates_are_not_contradictions() {
+    let store = Store::open_memory().unwrap();
+    let alice = EntityId::from_string("ent_0001");
+    let cutlass = EntityId::from_string("ent_0002");
+    let compass = EntityId::from_string("ent_0003");
+    let corsairs = EntityId::from_string("ent_0004");
+    let freeports = EntityId::from_string("ent_0005");
+    for (id, canonical, kind) in [
+        (&alice, "Alice", EntityKind::Character),
+        (&cutlass, "Cutlass", EntityKind::Object),
+        (&compass, "Compass", EntityKind::Object),
+        (&corsairs, "The Corsairs", EntityKind::Faction),
+        (&freeports, "The Freeports", EntityKind::Faction),
+    ] {
+        store
+            .upsert_entity(&Entity {
+                id: id.clone(),
+                kind,
+                canonical: canonical.into(),
+                notes: String::new(),
+            })
+            .unwrap();
+    }
+    // One character owning two objects and belonging to two factions, with
+    // fully overlapping windows, is legitimate multi-valued canon — not a
+    // contradiction — under the default functional-predicate allowlist.
+    store
+        .insert_fact(&fact(
+            "fact_0001",
+            &alice,
+            "owns",
+            FactObject::Entity(cutlass.clone()),
+            pos(1, 1, 1),
+            None,
+            pos(1, 1, 1),
+        ))
+        .unwrap();
+    store
+        .insert_fact(&fact(
+            "fact_0002",
+            &alice,
+            "owns",
+            FactObject::Entity(compass.clone()),
+            pos(1, 1, 1),
+            None,
+            pos(1, 1, 1),
+        ))
+        .unwrap();
+    store
+        .insert_fact(&fact(
+            "fact_0003",
+            &alice,
+            "member_of",
+            FactObject::Entity(corsairs.clone()),
+            pos(1, 1, 1),
+            None,
+            pos(1, 1, 1),
+        ))
+        .unwrap();
+    store
+        .insert_fact(&fact(
+            "fact_0004",
+            &alice,
+            "member_of",
+            FactObject::Entity(freeports.clone()),
+            pos(1, 1, 1),
+            None,
+            pos(1, 1, 1),
+        ))
+        .unwrap();
+    let findings = check(&store, &author()).unwrap();
+    assert!(
+        findings.iter().all(|f| f.rule != RULE_CONTRADICTION),
+        "{findings:#?}"
+    );
+}
+
+#[test]
 fn contradiction_fires_on_overlapping_windows_conflicting_objects() {
     let store = Store::open_memory().unwrap();
     let alice = EntityId::from_string("ent_0001");
@@ -656,7 +757,7 @@ fn contradiction_fires_on_overlapping_windows_conflicting_objects() {
         .insert_fact(&fact(
             "fact_0001",
             &alice,
-            "occupation",
+            "status",
             FactObject::Literal("deckhand".into()),
             pos(1, 1, 1),
             None,
@@ -667,7 +768,7 @@ fn contradiction_fires_on_overlapping_windows_conflicting_objects() {
         .insert_fact(&fact(
             "fact_0002",
             &alice,
-            "occupation",
+            "status",
             FactObject::Literal("smuggler".into()),
             pos(1, 2, 1),
             None,
@@ -691,7 +792,7 @@ fn contradiction_fires_on_overlapping_windows_conflicting_objects() {
         })
         .collect();
     assert_eq!(ids, vec!["fact_0001", "fact_0002"]);
-    assert!(hits[0].message.contains("occupation"));
+    assert!(hits[0].message.contains("status"));
 }
 
 #[test]
@@ -706,12 +807,13 @@ fn contradiction_true_negatives() {
             notes: String::new(),
         })
         .unwrap();
-    // Disjoint truth windows: a deliberate change over time, not a conflict.
+    // Disjoint truth windows on a functional predicate: a deliberate change
+    // over time, not a conflict.
     store
         .insert_fact(&fact(
             "fact_0001",
             &alice,
-            "rank",
+            "status",
             FactObject::Literal("deckhand".into()),
             pos(1, 1, 1),
             Some(pos(1, 3, 1)),
@@ -722,7 +824,7 @@ fn contradiction_true_negatives() {
         .insert_fact(&fact(
             "fact_0002",
             &alice,
-            "rank",
+            "status",
             FactObject::Literal("captain".into()),
             pos(1, 3, 1),
             None,
@@ -742,19 +844,20 @@ fn contradiction_true_negatives() {
         .insert_fact(&fact(
             "fact_0003",
             &bob,
-            "rank",
+            "status",
             FactObject::Literal("deckhand".into()),
             pos(1, 1, 1),
             None,
             pos(1, 1, 1),
         ))
         .unwrap();
-    // Disputed fact pair: author already flagged it; not re-reported.
+    // Disputed fact pair on a functional predicate with overlapping
+    // windows: the author already flagged it; not re-reported.
     let mut disputed = fact(
         "fact_0004",
         &alice,
-        "eyes",
-        FactObject::Literal("green".into()),
+        "age",
+        FactObject::Literal("34".into()),
         pos(1, 1, 1),
         None,
         pos(1, 1, 1),
@@ -765,8 +868,8 @@ fn contradiction_true_negatives() {
         .insert_fact(&fact(
             "fact_0005",
             &alice,
-            "eyes",
-            FactObject::Literal("grey".into()),
+            "age",
+            FactObject::Literal("35".into()),
             pos(1, 1, 1),
             None,
             pos(1, 1, 1),
@@ -777,8 +880,8 @@ fn contradiction_true_negatives() {
         .insert_fact(&fact(
             "fact_0006",
             &alice,
-            "hair",
-            FactObject::Literal("red".into()),
+            "alive",
+            FactObject::Literal("true".into()),
             pos(1, 1, 1),
             None,
             pos(1, 1, 1),
@@ -788,8 +891,8 @@ fn contradiction_true_negatives() {
         .insert_fact(&fact(
             "fact_0007",
             &alice,
-            "hair",
-            FactObject::Literal("  red ".into()),
+            "alive",
+            FactObject::Literal("  true ".into()),
             pos(1, 2, 1),
             None,
             pos(1, 2, 1),
@@ -798,6 +901,171 @@ fn contradiction_true_negatives() {
     let findings = check(&store, &author()).unwrap();
     assert!(
         findings.iter().all(|f| f.rule != RULE_CONTRADICTION),
+        "{findings:#?}"
+    );
+}
+
+/// A predicate the author declares functional for a run is compared even
+/// though it is not in the built-in defaults — and left alone otherwise.
+#[test]
+fn custom_functional_predicate_is_configurable() {
+    let store = Store::open_memory().unwrap();
+    let alice = EntityId::from_string("ent_0001");
+    store
+        .upsert_entity(&Entity {
+            id: alice.clone(),
+            kind: EntityKind::Character,
+            canonical: "Alice".into(),
+            notes: String::new(),
+        })
+        .unwrap();
+    store
+        .insert_fact(&fact(
+            "fact_0001",
+            &alice,
+            "homeport",
+            FactObject::Literal("Saltmere".into()),
+            pos(1, 1, 1),
+            None,
+            pos(1, 1, 1),
+        ))
+        .unwrap();
+    store
+        .insert_fact(&fact(
+            "fact_0002",
+            &alice,
+            "homeport",
+            FactObject::Literal("Kess".into()),
+            pos(1, 2, 1),
+            None,
+            pos(1, 2, 1),
+        ))
+        .unwrap();
+    // Default run: "homeport" is not functional -> no contradiction.
+    let findings = check(&store, &author()).unwrap();
+    assert!(
+        findings.iter().all(|f| f.rule != RULE_CONTRADICTION),
+        "{findings:#?}"
+    );
+    // Run with "homeport" in the allowlist: the overlapping windows and
+    // different objects are reported.
+    let findings = check_with(
+        &store,
+        &author(),
+        &CheckOpts {
+            functional_predicates: vec!["homeport".to_string()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let hits: Vec<_> = findings
+        .iter()
+        .filter(|f| f.rule == RULE_CONTRADICTION)
+        .collect();
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert!(hits[0].message.contains("homeport"), "{}", hits[0].message);
+}
+
+/// Book boundaries are one chapter of reading distance, not billions: a
+/// thread opened in the last observed chapter of book 1 stays quiet across
+/// the start of book 2, while a genuinely long same-book silence fires.
+#[test]
+fn dropped_thread_cross_book_boundary_is_not_spurious() {
+    let store = Store::open_memory().unwrap();
+    for (b, c) in [(1u16, 1u32), (1, 2), (1, 3), (2, 1)] {
+        let scene = SceneId::from_string(format!("scene_{b}_{c}"));
+        store
+            .upsert_scene(&Scene {
+                id: scene.clone(),
+                position: pos(b, c, 1),
+                title: format!("s{b}.{c}"),
+                text: String::new(),
+                status: SceneStatus::Written,
+            })
+            .unwrap();
+        store.save_scene_text(&scene, "Prose continues.").unwrap();
+    }
+    let thread = ThreadId::from_string("thread_0001");
+    store
+        .upsert_thread(&Thread {
+            id: thread.clone(),
+            title: "the debt".into(),
+            status: ThreadStatus::Open,
+            opened_at: Some(pos(1, 3, 1)),
+            paid_at: None,
+            max_gap: Some(3),
+            load_bearing: false,
+            entities: vec![],
+            notes: String::new(),
+        })
+        .unwrap();
+    // Opened in book 1's last observed chapter (3), frontier at 2.1: exactly
+    // one chapter of reading distance (1 <= max_gap) -> not dropped.
+    let findings = check(&store, &author()).unwrap();
+    assert!(
+        findings.iter().all(|f| f.rule != RULE_DROPPED_THREAD),
+        "{findings:#?}"
+    );
+
+    // Opened in book 1 chapter 1 instead: (3 - 1) + 1 = 3 observed chapter
+    // starts lie between 1.1 and the 2.1 frontier (1.2, 1.3, 2.1) — the
+    // same number a same-book 1.1..2.1-equivalent span would give. With
+    // max_gap 2 that is a real drop with a grounded count.
+    let mut t = store.threads(&author(), true).unwrap().remove(0);
+    t.opened_at = Some(pos(1, 1, 1));
+    t.max_gap = Some(2);
+    store.upsert_thread(&t).unwrap();
+    let findings = check(&store, &author()).unwrap();
+    let hits: Vec<_> = findings
+        .iter()
+        .filter(|f| f.rule == RULE_DROPPED_THREAD)
+        .collect();
+    assert_eq!(hits.len(), 1, "{findings:#?}");
+    assert!(
+        hits[0].message.contains("3 chapters"),
+        "{}",
+        hits[0].message
+    );
+}
+
+/// When the length of the book the thread was opened in cannot be inferred
+/// from visible prose, the cross-book gap is unknowable: the rule must skip
+/// rather than invent a distance.
+#[test]
+fn dropped_thread_skips_uninferable_cross_book_distance() {
+    let store = Store::open_memory().unwrap();
+    for (b, c) in [(1u16, 1u32), (2, 1)] {
+        let scene = SceneId::from_string(format!("scene_{b}_{c}"));
+        store
+            .upsert_scene(&Scene {
+                id: scene.clone(),
+                position: pos(b, c, 1),
+                title: format!("s{b}.{c}"),
+                text: String::new(),
+                status: SceneStatus::Written,
+            })
+            .unwrap();
+        store.save_scene_text(&scene, "Prose continues.").unwrap();
+    }
+    store
+        .upsert_thread(&Thread {
+            id: ThreadId::from_string("thread_0001"),
+            title: "the debt".into(),
+            status: ThreadStatus::Open,
+            // Book 1 has no visible prose at or after chapter 7, so the
+            // number of chapters between 1.7 and the book 2 frontier cannot
+            // be established from the store.
+            opened_at: Some(pos(1, 7, 1)),
+            paid_at: None,
+            max_gap: Some(1),
+            load_bearing: false,
+            entities: vec![],
+            notes: String::new(),
+        })
+        .unwrap();
+    let findings = check(&store, &author()).unwrap();
+    assert!(
+        findings.iter().all(|f| f.rule != RULE_DROPPED_THREAD),
         "{findings:#?}"
     );
 }
@@ -826,8 +1094,8 @@ fn repeated_runs_are_identical_including_ids() {
         .insert_fact(&fact(
             "fact_0001",
             &w.alice,
-            "homeport",
-            FactObject::Literal("Saltmere".into()),
+            "status",
+            FactObject::Literal("sailing".into()),
             pos(1, 1, 1),
             None,
             pos(1, 1, 1),
@@ -837,8 +1105,8 @@ fn repeated_runs_are_identical_including_ids() {
         .insert_fact(&fact(
             "fact_0002",
             &w.alice,
-            "homeport",
-            FactObject::Literal("Kess".into()),
+            "status",
+            FactObject::Literal("retired".into()),
             pos(1, 2, 1),
             None,
             pos(1, 2, 1),
@@ -917,6 +1185,7 @@ fn check_with_skip_toggles_rules_off() {
         &CheckOpts {
             range: None,
             skip: vec![RULE_EARLY_REVEAL.to_string()],
+            ..Default::default()
         },
     )
     .unwrap();

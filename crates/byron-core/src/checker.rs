@@ -11,6 +11,14 @@
 //! `dropped_thread`, `overdue_payoff`. Finding ids are derived from rule,
 //! position, evidence, and message, so repeated runs on the same store
 //! produce byte-identical output.
+//!
+//! Honest heuristic limits, by design: structured contradictions are only
+//! reported for the explicit functional-predicate allowlist in
+//! [`CheckOpts::functional_predicates`] (multi-valued relations legitimately
+//! coexist); alias mentions after an alias window has ended are never early
+//! reveals (characters may recall old names); and cross-book thread gaps
+//! are grounded in observed chapter maxima, skipping the rule when a needed
+//! book length cannot be observed.
 
 use crate::error::Result;
 use crate::ids::FindingId;
@@ -31,15 +39,44 @@ pub const RULE_MISSED_BEAT: &str = "missed_beat";
 pub const RULE_DROPPED_THREAD: &str = "dropped_thread";
 pub const RULE_OVERDUE_PAYOFF: &str = "overdue_payoff";
 
-/// Options for [`check_with`]: an optional position window and rule ids to
-/// skip. Default = whole visible store, all rules.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Predicates treated as single-valued ("functional") by default: two
+/// asserted, non-disputed facts about the same subject and one of these
+/// predicates with conflicting objects and overlapping truth windows are a
+/// reportable structured contradiction. Deliberately narrow — multi-valued
+/// relations such as owns/member_of/likes/event/relationship_to are excluded
+/// because several values legitimately coexist; a run compares exactly the
+/// predicates listed in [`CheckOpts::functional_predicates`] (empty list
+/// means this default).
+pub const DEFAULT_FUNCTIONAL_PREDICATES: &[&str] =
+    &["status", "age", "birth_date", "death_date", "alive"];
+
+/// Options for [`check_with`]: an optional position window, rule ids to
+/// skip, and the functional-predicate allowlist. Default = whole visible
+/// store, all rules, built-in functional predicates.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckOpts {
     /// Only scan prose in [from, until] and use `until` as the reading
     /// frontier for thread and beat rules.
     pub range: Option<(Position, Position)>,
     /// Rule ids (e.g. [`RULE_EARLY_REVEAL`]) to leave out of this run.
     pub skip: Vec<String>,
+    /// Predicates this run treats as single-valued for
+    /// [`RULE_CONTRADICTION`]. Empty = [`DEFAULT_FUNCTIONAL_PREDICATES`];
+    /// a non-empty list replaces the default entirely.
+    pub functional_predicates: Vec<String>,
+}
+
+impl Default for CheckOpts {
+    fn default() -> Self {
+        Self {
+            range: None,
+            skip: Vec::new(),
+            functional_predicates: DEFAULT_FUNCTIONAL_PREDICATES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        }
+    }
 }
 
 /// Full check at `scope` over the whole visible store.
@@ -60,7 +97,7 @@ pub fn check_range(
         scope,
         &CheckOpts {
             range: Some((*from, *until)),
-            skip: Vec::new(),
+            ..CheckOpts::default()
         },
     )
 }
@@ -72,6 +109,10 @@ pub fn check_with(store: &Store, scope: &Scope, opts: &CheckOpts) -> Result<Vec<
     // Shared inputs — every read goes through the scoped repo APIs (Author
     // additionally sees the full alias table, which Author may see anyway).
     let all_chunks = store.chunks(scope, None)?;
+    // Book lengths observed in visible prose; used to ground cross-book
+    // thread distances. Derived from the whole visible store, not the scan
+    // window, so the reading distance never depends on the chosen range.
+    let maxima = chapter_maxima(&all_chunks);
     let chunks: Vec<Chunk> = match &opts.range {
         Some((from, until)) => all_chunks
             .into_iter()
@@ -105,10 +146,16 @@ pub fn check_with(store: &Store, scope: &Scope, opts: &CheckOpts) -> Result<Vec<
         out.extend(early_reveal(&chunks, &aliases, &entities));
     }
     if !skipped(RULE_CONTRADICTION) {
-        out.extend(contradictions(&facts));
+        out.extend(contradictions(&facts, &opts.functional_predicates));
     }
     if !skipped(RULE_DROPPED_THREAD) || !skipped(RULE_OVERDUE_PAYOFF) {
-        out.extend(thread_rules(&markers, &threads, &nodes, frontier.as_ref()));
+        out.extend(thread_rules(
+            &markers,
+            &threads,
+            &nodes,
+            frontier.as_ref(),
+            &maxima,
+        ));
     }
     if !skipped(RULE_MISSED_BEAT) {
         out.extend(missed_beats(
@@ -237,38 +284,27 @@ fn match_span(haystack: &str, needle: &str) -> Option<(usize, usize)> {
 
 // ---------- early reveal (TDD §6.1 rule 1) ----------
 
-fn alias_known_at(a: &Alias, p: &Position) -> bool {
-    a.known_from <= *p && a.known_until.is_none_or(|u| *p < u)
-}
-
-/// A name the reader does not (or no longer) knows mentioned in prose at P.
-/// Alias rows beyond the scope bound are not visible to non-Author scopes,
-/// so those mentions are only detectable at Author scope — a documented
-/// tradeoff: reader-scoped checks flag only what visible data proves.
+/// A name the reader does not know *yet* mentioned in prose at P. Aliases
+/// that have already been introduced are never early reveals — including
+/// aliases whose window has ended: characters may recall old names, and a
+/// previously known historical name is not unrevealed (the reveal gate can
+/// flag register/ambiguity concerns separately). Alias rows beyond the
+/// scope bound are not visible to non-Author scopes, so those mentions are
+/// only detectable at Author scope — a documented tradeoff: reader-scoped
+/// checks flag only what visible data proves.
 fn early_reveal(chunks: &[Chunk], aliases: &[Alias], entities: &[Entity]) -> Vec<Finding> {
     let mut out = Vec::new();
     for chunk in chunks {
         let p = &chunk.position;
         let mut reported: BTreeSet<String> = BTreeSet::new();
         for a in aliases {
-            let Some((s, e)) = match_span(&chunk.text, &a.name) else {
-                continue;
-            };
-            if alias_known_at(a, p) {
+            if a.known_from <= *p {
+                // Already revealed: currently known, or expired and fairly
+                // recallable. Never an early reveal.
                 continue;
             }
-            let message = if a.known_from > *p {
-                format!(
-                    "'{}' appears in prose at {} before the reader learns that name at {}",
-                    a.name, p, a.known_from
-                )
-            } else {
-                format!(
-                    "'{}' appears in prose at {} but the reader stopped knowing that name at {}",
-                    a.name,
-                    p,
-                    a.known_until.unwrap_or(*p)
-                )
+            let Some((s, e)) = match_span(&chunk.text, &a.name) else {
+                continue;
             };
             reported.insert(a.name.clone());
             out.push(finding(
@@ -280,20 +316,27 @@ fn early_reveal(chunks: &[Chunk], aliases: &[Alias], entities: &[Entity]) -> Vec
                     byte_end: e,
                 }),
                 Some(*p),
-                message,
+                format!(
+                    "'{}' appears in prose at {} before the reader learns that name at {}",
+                    a.name, p, a.known_from
+                ),
                 vec![EvidenceRef::Chunk(chunk.id.clone())],
             ));
         }
         // Canonical names are author-facing and may themselves be spoilers;
-        // flag a mention when no alias makes the name known at P (reveal-gate
-        // semantics). An expired alias already reported the same string above.
+        // flag a mention only when the entity has never been introduced to
+        // the reader at P (no alias known at or before P). Once introduced
+        // — even by an alias whose window has since ended — the reader has
+        // met the character, so the canonical name is treated as known.
+        // Heuristic limit, recorded: the checker cannot prove the canonical
+        // string itself was ever shown to readers.
         for ent in entities {
             if reported.contains(&ent.canonical) {
                 continue;
             }
             if aliases
                 .iter()
-                .any(|a| a.entity == ent.id && alias_known_at(a, p))
+                .any(|a| a.entity == ent.id && a.known_from <= *p)
             {
                 continue;
             }
@@ -351,12 +394,19 @@ fn object_str(o: &FactObject) -> String {
     }
 }
 
-/// Two asserted, non-disputed facts with the same subject+predicate,
-/// conflicting objects, and overlapping half-open truth windows.
-fn contradictions(facts: &[Fact]) -> Vec<Finding> {
+/// Two asserted, non-disputed facts with the same subject+functional-
+/// predicate, conflicting objects, and overlapping half-open truth windows.
+/// Only predicates in the explicit allowlist are compared: different values
+/// of a multi-valued relation (owns, member_of, likes, event,
+/// relationship_to, …) legitimately coexist and are never reported.
+fn contradictions(facts: &[Fact], functional: &[String]) -> Vec<Finding> {
+    let allow: BTreeSet<&str> = functional.iter().map(|s| s.as_str()).collect();
     let mut groups: BTreeMap<(&str, &str), Vec<&Fact>> = BTreeMap::new();
     for f in facts {
         if f.confidence == Confidence::Disputed {
+            continue;
+        }
+        if !allow.contains(f.predicate.as_str()) {
             continue;
         }
         groups
@@ -409,11 +459,57 @@ fn contradictions(facts: &[Fact]) -> Vec<Finding> {
 
 // ---------- thread rules (TDD §6.1 dropped thread / overdue payoff) --------
 
-/// Monotone reading-order chapter distance; chapters restart per book, so
-/// the key folds the book in above the chapter counter.
-fn chapter_distance(from: &Position, to: &Position) -> u64 {
-    let key = |p: &Position| ((p.book as u64) << 32) | p.chapter as u64;
-    key(to).saturating_sub(key(from))
+/// Highest chapter number observed per book in visible prose.
+fn chapter_maxima(chunks: &[Chunk]) -> BTreeMap<u16, u32> {
+    let mut m: BTreeMap<u16, u32> = BTreeMap::new();
+    for c in chunks {
+        m.entry(c.position.book)
+            .and_modify(|v| {
+                if c.position.chapter > *v {
+                    *v = c.position.chapter;
+                }
+            })
+            .or_insert(c.position.chapter);
+    }
+    m
+}
+
+/// Reading distance in chapters, or `Uninferable` when it cannot be
+/// established from the store. Same-book distances are plain numeric
+/// chapter gaps. Cross-book distances (forward in reading order) are
+/// grounded: chapters remaining in `from.book` after the touch (using its
+/// observed chapter maximum as the book's length), plus full lengths of
+/// intermediate books, plus chapters read into `to.book`. If a needed book
+/// length is not observable, the distance is unknowable and callers must
+/// skip the rule rather than invent a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChapterDist {
+    Exact(u64),
+    Uninferable,
+}
+
+fn chapter_distance(from: &Position, to: &Position, maxima: &BTreeMap<u16, u32>) -> ChapterDist {
+    if to < from {
+        return ChapterDist::Exact(0);
+    }
+    if from.book == to.book {
+        return ChapterDist::Exact((to.chapter - from.chapter) as u64);
+    }
+    let Some(&last) = maxima.get(&from.book) else {
+        return ChapterDist::Uninferable;
+    };
+    if last < from.chapter {
+        return ChapterDist::Uninferable;
+    }
+    let mut dist = (last - from.chapter) as u64;
+    for b in from.book + 1..to.book {
+        match maxima.get(&b) {
+            Some(&m) => dist += m as u64,
+            None => return ChapterDist::Uninferable,
+        }
+    }
+    dist += to.chapter as u64;
+    ChapterDist::Exact(dist)
 }
 
 fn thread_rules(
@@ -421,6 +517,7 @@ fn thread_rules(
     threads: &[Thread],
     nodes: &[PlanNode],
     frontier: Option<&Position>,
+    maxima: &BTreeMap<u16, u32>,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     let Some(frontier) = frontier else {
@@ -449,24 +546,29 @@ fn thread_rules(
         };
         let base = last_touch.get(t.id.as_str()).copied().unwrap_or(opened);
         if let Some(max_gap) = t.max_gap {
-            let quiet_for = chapter_distance(&base, frontier);
-            if quiet_for > max_gap as u64 {
-                let name = if t.title.is_empty() {
-                    t.id.to_string()
-                } else {
-                    format!("'{}'", t.title)
-                };
-                let message = format!(
-                    "open thread {name} (opened at {opened}) has had no tracked marker for {quiet_for} chapters (max_gap {max_gap}); last touch at {base}, reading frontier at {frontier}"
-                );
-                out.push(finding(
-                    RULE_DROPPED_THREAD,
-                    Severity::Warning,
-                    None,
-                    Some(base),
-                    message,
-                    vec![EvidenceRef::Thread(t.id.clone())],
-                ));
+            match chapter_distance(&base, frontier, maxima) {
+                ChapterDist::Exact(quiet_for) if quiet_for > max_gap as u64 => {
+                    let name = if t.title.is_empty() {
+                        t.id.to_string()
+                    } else {
+                        format!("'{}'", t.title)
+                    };
+                    let message = format!(
+                        "open thread {name} (opened at {opened}) has had no tracked marker for {quiet_for} chapters (max_gap {max_gap}); last touch at {base}, reading frontier at {frontier}"
+                    );
+                    out.push(finding(
+                        RULE_DROPPED_THREAD,
+                        Severity::Warning,
+                        None,
+                        Some(base),
+                        message,
+                        vec![EvidenceRef::Thread(t.id.clone())],
+                    ));
+                }
+                // Quiet within the gap, or the cross-book distance cannot be
+                // grounded in observed chapter maxima (documented limitation:
+                // the rule skips rather than guessing a book's length).
+                _ => {}
             }
         }
         if t.load_bearing {
@@ -669,13 +771,41 @@ mod tests {
     }
 
     #[test]
-    fn chapter_distance_is_monotone_across_books() {
-        assert_eq!(chapter_distance(&p(1, 1, 1), &p(1, 6, 1)), 5);
+    fn chapter_distance_is_grounded_and_same_book_numeric() {
+        let maxima = BTreeMap::from([(1u16, 40u32), (2u16, 10u32)]);
+        // Same book: plain numeric chapter gap, no inference needed.
         assert_eq!(
-            chapter_distance(&p(1, 40, 1), &p(2, 2, 1)),
-            (1u64 << 32) - 38
+            chapter_distance(&p(1, 1, 1), &p(1, 6, 1), &maxima),
+            ChapterDist::Exact(5)
         );
-        assert_eq!(chapter_distance(&p(2, 2, 1), &p(1, 40, 1)), 0);
+        assert_eq!(
+            chapter_distance(&p(1, 6, 1), &p(1, 1, 1), &maxima),
+            ChapterDist::Exact(0)
+        );
+        // Cross-book: remaining chapters in the first book (grounded on its
+        // observed maximum), then full intermediate books, then the frontier
+        // chapter. A book boundary is one chapter of reading, not 2^32.
+        assert_eq!(
+            chapter_distance(&p(1, 40, 1), &p(2, 1, 1), &maxima),
+            ChapterDist::Exact(1)
+        );
+        assert_eq!(
+            chapter_distance(&p(1, 38, 1), &p(2, 2, 1), &maxima),
+            ChapterDist::Exact(4)
+        );
+        assert_eq!(
+            chapter_distance(&p(1, 39, 1), &p(3, 2, 1), &maxima),
+            ChapterDist::Exact(13)
+        );
+        // Unobservable book length: the distance is unknowable.
+        assert_eq!(
+            chapter_distance(&p(1, 41, 1), &p(2, 1, 1), &maxima),
+            ChapterDist::Uninferable
+        );
+        assert_eq!(
+            chapter_distance(&p(1, 40, 1), &p(3, 1, 1), &BTreeMap::from([(1u16, 40u32)])),
+            ChapterDist::Uninferable
+        );
     }
 
     #[test]
