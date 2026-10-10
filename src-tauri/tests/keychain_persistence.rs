@@ -85,7 +85,9 @@ fn keychain_child_read() {
 
     let outcome = OsKeyStore.get(&name);
     let report = match outcome {
-        Ok(Some(actual)) => json!({ "found": true, "matched": actual == expected, "error": Value::Null }),
+        Ok(Some(actual)) => {
+            json!({ "found": true, "matched": actual == expected, "error": Value::Null })
+        }
         Ok(None) => json!({ "found": false, "matched": false, "error": Value::Null }),
         Err(error) => {
             // Report the error class only; redact if it somehow contains
@@ -114,7 +116,10 @@ fn run_child(tag: &str, name: &str, expected: &str, extra_env: &[(&str, &str)]) 
     let output = command.output().expect("spawn child test process");
     let report: Value = serde_json::from_str(
         &std::fs::read_to_string(&result_path).unwrap_or_else(|error| {
-            panic!("child did not report ({error}); stderr: {}", String::from_utf8_lossy(&output.stderr))
+            panic!(
+                "child did not report ({error}); stderr: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
         }),
     )
     .expect("child report is JSON");
@@ -150,8 +155,16 @@ fn production_backend_persists_a_disposable_synthetic_key_across_processes() {
     // A separate process reads it back through the same production
     // backend and reports only whether it found and matched.
     let report = run_child("read", &name, &value, &[]);
-    assert_eq!(report["found"], json!(true), "child could not find the key: {report}");
-    assert_eq!(report["matched"], json!(true), "child read a different value: {report}");
+    assert_eq!(
+        report["found"],
+        json!(true),
+        "child could not find the key: {report}"
+    );
+    assert_eq!(
+        report["matched"],
+        json!(true),
+        "child read a different value: {report}"
+    );
     assert_eq!(report["error"], Value::Null);
 
     // The value must not have leaked into the child's report.
@@ -163,7 +176,11 @@ fn production_backend_persists_a_disposable_synthetic_key_across_processes() {
     // Delete and prove absence from another process as well.
     OsKeyStore.delete(&name).expect("delete synthetic key");
     let report = run_child("deleted", &name, &value, &[]);
-    assert_eq!(report["found"], json!(false), "key survived deletion: {report}");
+    assert_eq!(
+        report["found"],
+        json!(false),
+        "key survived deletion: {report}"
+    );
 }
 
 #[test]
@@ -185,5 +202,8 @@ fn unavailable_keychain_is_reported_clearly_without_echoing_values() {
         error.to_lowercase().contains("keychain"),
         "error must name the keychain clearly: {error}"
     );
-    assert!(!error.contains(&value), "error must never echo the key value: {error}");
+    assert!(
+        !error.contains(&value),
+        "error must never echo the key value: {error}"
+    );
 }
