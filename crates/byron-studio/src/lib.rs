@@ -279,8 +279,13 @@ impl StudioProject {
                     store.remove_finding(&previous.id)?;
                 }
             }
+            // Reused names can describe the same prose evidence more than once.
+            // Persist each deterministic finding once without rejecting author data.
+            let mut inserted = std::collections::HashSet::new();
             for finding in &findings {
-                store.insert_finding(finding)?;
+                if inserted.insert(&finding.id) {
+                    store.insert_finding(finding)?;
+                }
             }
             Ok(())
         })?;
