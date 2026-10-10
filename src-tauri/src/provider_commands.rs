@@ -127,12 +127,15 @@ pub struct ExecutedResult {
 
 /// Backend record of a completed request, used to validate delayed
 /// captures and suggestion acceptances. `model` is the model the
-/// backend actually sent to — the trusted provenance value.
+/// backend actually sent to — the trusted provenance value. For
+/// extraction requests, `candidates` is the response parsed by the
+/// backend itself: acceptances can only ever bind to these.
 #[derive(Debug)]
 struct ExecutedRecord {
     origin: RequestOrigin,
     operation: ProviderOperation,
     model: String,
+    candidates: Vec<SuggestionPayload>,
     accepted: Mutex<HashSet<usize>>,
 }
 
@@ -153,7 +156,7 @@ pub struct CaptureRequest {
 /// One extraction suggestion as parsed by the frontend. Entity ids,
 /// positions and text are model output: they are validated against the
 /// project and never trusted (no ids, no existing-fact updates).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SuggestionPayload {
     pub subject: String,
     pub predicate: String,
@@ -162,7 +165,7 @@ pub struct SuggestionPayload {
     pub revealed_at: SuggestionPosition,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum SuggestionObject {
     Entity { entity: String },
@@ -170,7 +173,7 @@ pub enum SuggestionObject {
 }
 
 /// Canon positions are `book.chapter.scene` — no paragraph index.
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct SuggestionPosition {
     pub book: u16,
     pub chapter: u32,
@@ -388,9 +391,14 @@ impl ProviderService {
         // persist leaves the previously confirmed settings in force.
         let mut book = self.book.lock().expect("settings lock");
         let mut candidate = book.settings.clone();
-        candidate
-            .providers
-            .insert(name.clone(), ProviderConfig { name, model, ..config });
+        candidate.providers.insert(
+            name.clone(),
+            ProviderConfig {
+                name,
+                model,
+                ..config
+            },
+        );
         self.persist_settings(&candidate)?;
         book.revision += 1;
         book.settings = candidate;
@@ -621,6 +629,10 @@ impl ProviderService {
                 origin: result.origin.clone(),
                 operation: result.operation,
                 model: binding.model,
+                candidates: match result.operation {
+                    ProviderOperation::Extract => parse_wire_candidates(&response.text),
+                    ProviderOperation::Ask | ProviderOperation::Critique => Vec::new(),
+                },
                 accepted: Mutex::new(HashSet::new()),
             },
         );
@@ -646,11 +658,18 @@ impl ProviderService {
 
     /// A snapshot of a completed request's identity, for validating a
     /// delayed capture or acceptance.
-    fn executed_identity(&self, request_id: &str) -> Option<(RequestOrigin, ProviderOperation)> {
+    fn executed_identity(
+        &self,
+        request_id: &str,
+    ) -> Option<(RequestOrigin, ProviderOperation, Vec<SuggestionPayload>)> {
         let executed = self.executed.lock().expect("executed lock");
-        executed
-            .get(request_id)
-            .map(|record| (record.origin.clone(), record.operation))
+        executed.get(request_id).map(|record| {
+            (
+                record.origin.clone(),
+                record.operation,
+                record.candidates.clone(),
+            )
+        })
     }
 
     /// The trusted model of a completed request — the one the backend
@@ -676,7 +695,11 @@ impl ProviderService {
     fn unmark_suggestion_accepted(&self, request_id: &str, index: usize) {
         let executed = self.executed.lock().expect("executed lock");
         if let Some(record) = executed.get(request_id) {
-            record.accepted.lock().expect("accepted lock").remove(&index);
+            record
+                .accepted
+                .lock()
+                .expect("accepted lock")
+                .remove(&index);
         }
     }
 
@@ -819,7 +842,7 @@ pub async fn provider_execute(
     // Snapshot check under a short-lived studio lock, released before any
     // network activity: the prepared request must still belong to the
     // actually open project and scene.
-    verify_origin(&studio, &request.origin)?;
+    verify_origin(&studio, &request.origin, request.operation)?;
     let service = Arc::clone(&state.0);
     service
         .execute(request)
@@ -836,20 +859,53 @@ pub fn provider_cancel(id: String, state: State<'_, ProviderState>) -> Result<bo
 
 /// Verifies, under a short-lived studio lock, that the origin a prepared
 /// request carries still matches the actually open project — and, for
-/// critique/extraction, that the saved scene text is exactly what the
-/// preview showed. No lock is held past this call.
-fn verify_origin(studio: &StudioState, origin: &RequestOrigin) -> Result<(), String> {
+/// critique/extraction, that the scene identity is complete and the saved
+/// scene text is exactly what the preview showed. No lock is held past
+/// this call.
+fn verify_origin(
+    studio: &StudioState,
+    origin: &RequestOrigin,
+    operation: ProviderOperation,
+) -> Result<(), String> {
     if origin.project_path.trim().is_empty() {
         return Err("No project is open — assistance needs the project context".to_string());
     }
+    let scene_id = origin
+        .scene_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let scene_text = origin
+        .scene_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if matches!(
+        operation,
+        ProviderOperation::Critique | ProviderOperation::Extract
+    ) {
+        // Critique and extraction are scene-bound: both identity fields
+        // are required up front, never silently skipped.
+        scene_id.ok_or_else(|| {
+            "Critique and extraction need the scene they were prepared from — prepare the request again"
+                .to_string()
+        })?;
+        scene_text.ok_or_else(|| {
+            "Critique and extraction need the saved scene text they were prepared from — prepare the request again"
+                .to_string()
+        })?;
+    }
+
     let guard = studio
         .0
         .lock()
         .map_err(|_| "studio state poisoned".to_string())?;
-    let project = guard.as_ref().ok_or_else(|| "No project open".to_string())?;
+    let project = guard
+        .as_ref()
+        .ok_or_else(|| "No project open".to_string())?;
     ensure_same_project(project, &origin.project_path)?;
-    if let (Some(scene_id), Some(expected)) = (&origin.scene_id, &origin.scene_text) {
-        verify_saved_scene(project, scene_id, expected)?;
+    if let (Some(scene_id), Some(scene_text)) = (scene_id, scene_text) {
+        verify_saved_scene(project, scene_id, scene_text)?;
     }
     Ok(())
 }
@@ -901,7 +957,7 @@ pub fn provider_capture_result(
     if body.is_empty() {
         return Err("Note cannot be empty".to_string());
     }
-    let (origin, _operation) = state
+    let (origin, _operation, _candidates) = state
         .0
         .executed_identity(capture.request_id.trim())
         .ok_or_else(|| "Unknown or expired provider request — nothing was captured".to_string())?;
@@ -910,10 +966,19 @@ pub fn provider_capture_result(
         .0
         .lock()
         .map_err(|_| "studio state poisoned".to_string())?;
-    let project = guard.as_ref().ok_or_else(|| "No project open".to_string())?;
+    let project = guard
+        .as_ref()
+        .ok_or_else(|| "No project open".to_string())?;
     ensure_same_project(project, &origin.project_path)?;
     ensure_same_project(project, &capture.project_path)?;
-    project.capture_note(&body).map_err(|error| error.to_string())
+    // Critique/extraction captures are scene-bound too: the source scene
+    // must still be exactly the text the request was prepared from.
+    if let (Some(scene_id), Some(scene_text)) = (&origin.scene_id, &origin.scene_text) {
+        verify_saved_scene(project, scene_id, scene_text)?;
+    }
+    project
+        .capture_note(&body)
+        .map_err(|error| error.to_string())
 }
 
 /// Accepts one extraction suggestion into canon. Under the studio lock,
@@ -928,7 +993,7 @@ pub fn provider_accept_suggestion(
     state: State<'_, ProviderState>,
     studio: State<'_, StudioState>,
 ) -> Result<ProjectSnapshot, String> {
-    let (origin, operation) = state
+    let (origin, operation, candidates) = state
         .0
         .executed_identity(accept.request_id.trim())
         .ok_or_else(|| "Unknown or expired provider request — nothing was accepted".to_string())?;
@@ -940,7 +1005,9 @@ pub fn provider_accept_suggestion(
         .0
         .lock()
         .map_err(|_| "studio state poisoned".to_string())?;
-    let project = guard.as_ref().ok_or_else(|| "No project open".to_string())?;
+    let project = guard
+        .as_ref()
+        .ok_or_else(|| "No project open".to_string())?;
     ensure_same_project(project, &origin.project_path)?;
     ensure_same_project(project, &accept.project_path)?;
 
@@ -952,7 +1019,25 @@ pub fn provider_accept_suggestion(
         );
     }
     verify_saved_scene(project, &accept.scene_id, &accept.scene_text)?;
-    verify_saved_scene(project, &accept.scene_id, origin.scene_text.as_deref().unwrap_or(""))?;
+    verify_saved_scene(
+        project,
+        &accept.scene_id,
+        origin.scene_text.as_deref().unwrap_or(""),
+    )?;
+
+    // Acceptance binds to the candidate the backend itself parsed from
+    // the executed response — never to a frontend- or model-asserted
+    // payload. The caller's payload must match it exactly.
+    let candidate = candidates.get(accept.suggestion_index).ok_or_else(|| {
+        "That suggestion does not exist in the executed response — prepare the extraction again"
+            .to_string()
+    })?;
+    if *candidate != normalize_suggestion(&accept.suggestion) {
+        return Err(
+            "This suggestion does not match the executed response — prepare the extraction again"
+                .to_string(),
+        );
+    }
 
     if !state
         .0
@@ -961,7 +1046,7 @@ pub fn provider_accept_suggestion(
         return Err("This suggestion has already been accepted".to_string());
     }
 
-    let fact = build_accepted_fact(&accept.suggestion, &state.0, &accept.request_id);
+    let fact = build_accepted_fact(candidate, &state.0, &accept.request_id);
     match project.upsert_fact(fact) {
         Ok(snapshot) => Ok(snapshot),
         Err(error) => {
@@ -982,9 +1067,7 @@ fn build_accepted_fact(
     request_id: &str,
 ) -> Fact {
     use byron_studio::{EntityId, FactId, Position};
-    let model = service
-        .executed_model(request_id)
-        .unwrap_or_default();
+    let model = service.executed_model(request_id).unwrap_or_default();
     let to_position = |position: &SuggestionPosition| {
         Position::new(position.book, position.chapter, position.scene)
     };
@@ -1004,12 +1087,156 @@ fn build_accepted_fact(
         true_until: None,
         revealed_at: to_position(&suggestion.revealed_at),
         known_by: Vec::new(),
-        provenance: Provenance::Extracted {
-            model,
-            chunk: None,
-        },
+        provenance: Provenance::Extracted { model, chunk: None },
         confidence: Confidence::Proposed,
         note: String::new(),
         when: None,
+    }
+}
+
+// ---------------------------------------------- extraction response parsing
+
+/// A model-returned position: `{book,chapter,scene}` object or a
+/// tolerant `b.c.s` string. Paragraph-level positions are not canon
+/// positions and are rejected.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum WirePosition {
+    Object { book: u16, chapter: u32, scene: u16 },
+    Text(String),
+}
+
+impl WirePosition {
+    fn to_position(&self) -> Option<SuggestionPosition> {
+        match self {
+            Self::Object {
+                book,
+                chapter,
+                scene,
+            } => Some(SuggestionPosition {
+                book: *book,
+                chapter: *chapter,
+                scene: *scene,
+            }),
+            Self::Text(text) => {
+                let parts: Vec<&str> = text.trim().split('.').collect();
+                if parts.len() > 3 || parts.is_empty() {
+                    return None;
+                }
+                let (mut book, mut chapter, mut scene) = (1u16, 0u32, 0u16);
+                for (index, part) in parts.iter().enumerate() {
+                    let value: u64 = part.trim().parse().ok()?;
+                    if value > u32::MAX as u64 {
+                        return None;
+                    }
+                    match index {
+                        0 => book = value as u16,
+                        1 => chapter = value as u32,
+                        2 => scene = value as u16,
+                        _ => return None,
+                    }
+                }
+                Some(SuggestionPosition {
+                    book,
+                    chapter,
+                    scene,
+                })
+            }
+        }
+    }
+}
+
+/// The candidate shape as the model may emit it, before normalization.
+#[derive(Debug, Deserialize)]
+struct WireCandidate {
+    subject: String,
+    predicate: String,
+    object: SuggestionObject,
+    true_from: WirePosition,
+    revealed_at: WirePosition,
+}
+
+/// Parses the executed extraction response into the backend's own trusted
+/// candidate list. Lenient like the frontend parser (object payload, bare
+/// array, fenced JSON); unusable entries are dropped, garbage yields an
+/// empty list so no acceptance can bind to anything.
+fn parse_wire_candidates(response_text: &str) -> Vec<SuggestionPayload> {
+    let stripped = response_text.trim();
+    let stripped = stripped
+        .strip_prefix("```json")
+        .or_else(|| stripped.strip_prefix("```"))
+        .unwrap_or(stripped)
+        .trim_start();
+    let stripped = stripped.strip_suffix("```").unwrap_or(stripped).trim();
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(stripped) else {
+        return Vec::new();
+    };
+    let list = match &value {
+        serde_json::Value::Array(items) => Some(items.clone()),
+        serde_json::Value::Object(map) => map.get("facts").and_then(|f| f.as_array()).cloned(),
+        _ => None,
+    };
+    let Some(items) = list else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    for item in items {
+        let Ok(wire) = serde_json::from_value::<WireCandidate>(item) else {
+            continue;
+        };
+        if let Some(payload) = normalize_wire_candidate(wire) {
+            candidates.push(payload);
+        }
+    }
+    candidates
+}
+
+fn normalize_wire_candidate(wire: WireCandidate) -> Option<SuggestionPayload> {
+    let subject = wire.subject.trim().to_string();
+    let predicate = wire.predicate.trim().to_string();
+    if subject.is_empty() || predicate.is_empty() {
+        return None;
+    }
+    let object = match wire.object {
+        SuggestionObject::Entity { entity } => {
+            let entity = entity.trim().to_string();
+            if entity.is_empty() {
+                return None;
+            }
+            SuggestionObject::Entity { entity }
+        }
+        SuggestionObject::Literal { literal } => {
+            let literal = literal.trim().to_string();
+            if literal.is_empty() {
+                return None;
+            }
+            SuggestionObject::Literal { literal }
+        }
+    };
+    Some(SuggestionPayload {
+        subject,
+        predicate,
+        object,
+        true_from: wire.true_from.to_position()?,
+        revealed_at: wire.revealed_at.to_position()?,
+    })
+}
+
+/// Normalizes a frontend-submitted suggestion so it can be compared with
+/// the backend's cached candidate for the same index.
+fn normalize_suggestion(suggestion: &SuggestionPayload) -> SuggestionPayload {
+    SuggestionPayload {
+        subject: suggestion.subject.trim().to_string(),
+        predicate: suggestion.predicate.trim().to_string(),
+        object: match &suggestion.object {
+            SuggestionObject::Entity { entity } => SuggestionObject::Entity {
+                entity: entity.trim().to_string(),
+            },
+            SuggestionObject::Literal { literal } => SuggestionObject::Literal {
+                literal: literal.trim().to_string(),
+            },
+        },
+        true_from: suggestion.true_from,
+        revealed_at: suggestion.revealed_at,
     }
 }

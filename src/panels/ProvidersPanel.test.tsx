@@ -266,14 +266,20 @@ describe('explicit ask flow', () => {
 
     // The scratch card states which project the result belongs to.
     expect(screen.getByTestId('scratch-origin').textContent).toContain('project');
+    // And that saving captures the author's (editable) note, not an
+    // automatic verbatim copy of the response.
+    expect(screen.getByText(/yours to edit/i)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /save to notebook/i }));
+    fireEvent.change(screen.getByLabelText('Capture to notebook'), {
+      target: { value: 'My own edited summary' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /save note to notebook/i }));
     await waitFor(() => expect(calls.some((c) => c.cmd === 'provider_capture_result')).toBe(true));
     const capture = calls.find((c) => c.cmd === 'provider_capture_result')!;
     expect(capture.args).toMatchObject({
       capture: {
         request_id: expect.any(String),
-        body: 'Useful answer',
+        body: 'My own edited summary',
         project_path: useProjectStore.getState().project?.path,
       },
     });

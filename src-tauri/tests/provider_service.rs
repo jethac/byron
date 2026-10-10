@@ -797,7 +797,10 @@ fn failed_persistence_leaves_confirmed_settings_and_calls_unchanged() {
 
     // …and the live settings are exactly the previously confirmed ones.
     let settings: RoleSettings = state.0.settings();
-    assert!(settings.providers.contains_key("local"), "confirmed config must survive a failed save");
+    assert!(
+        settings.providers.contains_key("local"),
+        "confirmed config must survive a failed save"
+    );
     assert!(
         !settings.providers.contains_key("unconfirmed"),
         "a failed save must not leave its candidate in the live settings"
@@ -930,14 +933,21 @@ fn same_name_settings_changes_reject_a_prepared_request_before_http() {
     let error = tauri::async_runtime::block_on(state.0.execute(request(fresh)))
         .expect_err("key reference changed under the prepared request");
     assert!(error.to_string().to_lowercase().contains("changed"));
-    assert_eq!(mock.requests().len(), 1, "stale request must not reach the network");
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "stale request must not reach the network"
+    );
 
     // Removals also invalidate: removing the binding rejects a prepared ask.
     let fresh = state.0.settings_view().revision;
     state.0.remove_binding(Role::Ask).unwrap();
     let error = tauri::async_runtime::block_on(state.0.execute(request(fresh)))
         .expect_err("binding removed under the prepared request");
-    assert!(error.to_string().to_lowercase().contains("changed") || error.to_string().to_lowercase().contains("binding"));
+    assert!(
+        error.to_string().to_lowercase().contains("changed")
+            || error.to_string().to_lowercase().contains("binding")
+    );
     assert_eq!(mock.requests().len(), 1);
 }
 
@@ -951,7 +961,10 @@ fn settings_view_revision_is_opaque_and_advances_on_every_confirmed_change() {
         .save_config(provider_config("http://127.0.0.1:9/v1", None))
         .unwrap();
     let after_config = state.0.settings_view().revision;
-    assert_ne!(after_config, start, "a confirmed config save must advance the revision");
+    assert_ne!(
+        after_config, start,
+        "a confirmed config save must advance the revision"
+    );
     state
         .0
         .save_binding(role_binding(Role::Ask, "local", "test-model", 64))
@@ -1077,7 +1090,10 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
     let view_settings = invoke(&view, "provider_settings", json!({})).unwrap();
     let revision = view_settings["revision"].as_u64().expect("revision");
     assert!(
-        view_settings["settings"]["providers"].as_object().unwrap().is_empty()
+        view_settings["settings"]["providers"]
+            .as_object()
+            .unwrap()
+            .is_empty()
             || view_settings["settings"]["providers"]["local"].is_object(),
         "settings payload shape"
     );
@@ -1143,7 +1159,10 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
     assert_eq!(cancelled, json!(false), "nothing in flight");
 
     let removed = invoke(&view, "provider_remove_config", json!({ "name": "local" })).unwrap();
-    assert!(removed["settings"]["providers"].as_object().unwrap().is_empty());
+    assert!(removed["settings"]["providers"]
+        .as_object()
+        .unwrap()
+        .is_empty());
 }
 
 // ================================================== project-bound results
@@ -1170,7 +1189,9 @@ mod bound {
     }
 
     impl Harness {
-        pub fn start(responder: impl Fn(&mock::Request) -> (u16, String) + Send + Sync + 'static) -> Self {
+        pub fn start(
+            responder: impl Fn(&mock::Request) -> (u16, String) + Send + Sync + 'static,
+        ) -> Self {
             let mock = mock::MockServer::start(responder);
             let config_dir = tempfile::tempdir().unwrap();
             let app = mock_builder()
@@ -1278,7 +1299,8 @@ mod bound {
                     json!({ "title": "Scene", "position": {"book":1,"chapter":1,"scene":1,"para":null} }),
                 )
                 .unwrap();
-            let scene_id = created["scenes"][0]["id"].as_str().unwrap().to_string();            let scene_text = "The pilot lands hard on the runway.";
+            let scene_id = created["scenes"][0]["id"].as_str().unwrap().to_string();
+            let scene_text = "The pilot lands hard on the runway.";
             self.invoke("save_scene", json!({ "id": scene_id, "text": scene_text }))
                 .unwrap();
             self.invoke(
@@ -1286,7 +1308,11 @@ mod bound {
                 json!({ "entity": { "id": "e1", "kind": "character", "canonical": "Pilot", "notes": "" } }),
             )
             .unwrap();
-            (snapshot["project"]["path"].as_str().unwrap().to_string(), scene_id, scene_text.to_string())
+            (
+                snapshot["project"]["path"].as_str().unwrap().to_string(),
+                scene_id,
+                scene_text.to_string(),
+            )
         }
 
         pub fn revision(&self) -> u64 {
@@ -1371,10 +1397,16 @@ fn capture_rejects_after_opening_another_project_and_leaves_no_writes() {
     // create_project for B happened after the origin check would have
     // seen A; execute itself ran while B was open, so the origin no
     // longer matches: the backend refuses before any network call.
-    assert!(result.is_err(), "execute with a switched project must be refused");
+    assert!(
+        result.is_err(),
+        "execute with a switched project must be refused"
+    );
     let message = result.unwrap_err();
     let text = message.as_str().unwrap_or_default().to_lowercase();
-    assert!(text.contains("changed") || text.contains("no project"), "clear error: {message}");
+    assert!(
+        text.contains("changed") || text.contains("no project"),
+        "clear error: {message}"
+    );
 
     // No capture is possible: the request never executed.
     let error = h
@@ -1496,7 +1528,13 @@ fn extraction_response() -> String {
     .to_string()
 }
 
-fn run_extract(h: &bound::Harness, request_id: &str, path: &str, scene_id: &str, scene_text: &str) -> Value {
+fn run_extract(
+    h: &bound::Harness,
+    request_id: &str,
+    path: &str,
+    scene_id: &str,
+    scene_text: &str,
+) -> Value {
     let revision = h.revision();
     run_execute(
         h,
@@ -1552,7 +1590,10 @@ fn accepting_a_suggestion_creates_a_new_backend_fact_with_trusted_provenance() {
     run_extract(&h, "extract-1", &path, &scene_id, &scene_text);
 
     let snapshot = h
-        .invoke("provider_accept_suggestion", json!({ "accept": accept(0, &path, &scene_id, &scene_text) }))
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": accept(0, &path, &scene_id, &scene_text) }),
+        )
         .expect("accept");
     let facts = snapshot["facts"].as_array().unwrap();
     assert_eq!(facts.len(), 1, "exactly one new fact");
@@ -1571,13 +1612,19 @@ fn accepting_a_suggestion_creates_a_new_backend_fact_with_trusted_provenance() {
 
     // A second acceptance of the same suggestion is refused.
     let error = h
-        .invoke("provider_accept_suggestion", json!({ "accept": accept(0, &path, &scene_id, &scene_text) }))
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": accept(0, &path, &scene_id, &scene_text) }),
+        )
         .expect_err("double accept");
     assert!(error.as_str().unwrap().contains("already"), "{error}");
 
     // The other suggestion can still be accepted individually.
     let snapshot = h
-        .invoke("provider_accept_suggestion", json!({ "accept": accept(1, &path, &scene_id, &scene_text) }))
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": accept(1, &path, &scene_id, &scene_text) }),
+        )
         .expect("accept second");
     assert_eq!(snapshot["facts"].as_array().unwrap().len(), 2);
 }
@@ -1602,7 +1649,10 @@ fn accepting_rejects_after_manual_edit_or_project_switch_with_no_writes() {
     )
     .unwrap();
     let error = h
-        .invoke("provider_accept_suggestion", json!({ "accept": accept(0, &path, &scene_id, &scene_text) }))
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": accept(0, &path, &scene_id, &scene_text) }),
+        )
         .expect_err("edited source");
     assert!(
         error.as_str().unwrap().contains("edited"),
@@ -1610,23 +1660,33 @@ fn accepting_rejects_after_manual_edit_or_project_switch_with_no_writes() {
     );
 
     // Restore the exact saved text: acceptance works again (identity verified).
-    h.invoke("save_scene", json!({ "id": scene_id, "text": scene_text })).unwrap();
+    h.invoke("save_scene", json!({ "id": scene_id, "text": scene_text }))
+        .unwrap();
     let snapshot = h
-        .invoke("provider_accept_suggestion", json!({ "accept": accept(0, &path, &scene_id, &scene_text) }))
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": accept(0, &path, &scene_id, &scene_text) }),
+        )
         .expect("accept after restoring the scene");
     assert_eq!(snapshot["facts"].as_array().unwrap().len(), 1);
 
     // Project switch: the remaining suggestion cannot be written elsewhere.
     let (_other, _s2, _t2) = h.create_project("extract-other");
     let error = h
-        .invoke("provider_accept_suggestion", json!({ "accept": accept(1, &path, &scene_id, &scene_text) }))
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": accept(1, &path, &scene_id, &scene_text) }),
+        )
         .expect_err("wrong project");
     assert!(error.as_str().unwrap().contains("changed"), "{error}");
 
     // Closed project: rejected.
     h.invoke("close_series", json!({})).unwrap();
     let error = h
-        .invoke("provider_accept_suggestion", json!({ "accept": accept(1, &path, &scene_id, &scene_text) }))
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": accept(1, &path, &scene_id, &scene_text) }),
+        )
         .expect_err("no project");
     assert_eq!(error, json!("No project open"));
 }
@@ -1662,18 +1722,65 @@ fn accepting_rejects_non_extraction_requests_and_invalid_entity_references() {
     let mut wrong_operation = accept(0, &path, &scene_id, &scene_text);
     wrong_operation["request_id"] = json!("ask-only");
     let error = h
-        .invoke("provider_accept_suggestion", json!({ "accept": wrong_operation }))
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": wrong_operation }),
+        )
         .expect_err("ask is not extract");
     assert!(error.as_str().unwrap().contains("extraction"), "{error}");
 
-    // Extraction with an unknown subject entity: rejected, nothing written.
-    run_extract(&h, "extract-1", &path, &scene_id, &scene_text);
-    let mut ghost = accept(0, &path, &scene_id, &scene_text);
-    ghost["suggestion"]["subject"] = json!("ghost-entity");
-    let ghost_error = h
+    // A model can still emit an unknown entity id: the candidate binds,
+    // and the project's own entity validation refuses the write.
+    let ghost_response = json!({
+        "facts": [
+            { "subject": "ghost-entity", "predicate": "haunts", "object": { "literal": "the hangar" }, "true_from": "1.1.1", "revealed_at": "1.1.1" }
+        ]
+    })
+    .to_string();
+    let mut h2 = bound::Harness::start(move |_request| {
+        (
+            200,
+            json!({ "choices": [{ "message": { "content": ghost_response } }], "model": "test-model" })
+                .to_string(),
+        )
+    });
+    h2.configure();
+    let (gpath, gscene, gtext) = h2.create_project("ghost");
+    let revision = h2.revision();
+    run_execute(
+        &h2,
+        json!({
+            "request_id": "ghost-1",
+            "operation": "extract",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 512,
+            "revision": revision,
+            "origin": extract_origin(&gpath, &gscene, &gtext),
+            "messages": [
+                { "role": "system", "content": "extract" },
+                { "role": "user", "content": gtext }
+            ]
+        }),
+    )
+    .expect("ghost extract");
+    let ghost_error = h2
         .invoke(
             "provider_accept_suggestion",
-            json!({ "accept": ghost }),
+            json!({ "accept": {
+                "request_id": "ghost-1",
+                "suggestion_index": 0,
+                "suggestion": {
+                    "subject": "ghost-entity",
+                    "predicate": "haunts",
+                    "object": { "literal": "the hangar" },
+                    "true_from": { "book": 1, "chapter": 1, "scene": 1 },
+                    "revealed_at": { "book": 1, "chapter": 1, "scene": 1 }
+                },
+                "project_path": gpath,
+                "scene_id": gscene,
+                "scene_text": gtext
+            } }),
         )
         .expect_err("unknown subject");
     assert!(
@@ -1681,12 +1788,38 @@ fn accepting_rejects_non_extraction_requests_and_invalid_entity_references() {
         "entity validation error: {ghost_error}"
     );
 
-    // The rejected acceptance must not have burned the suggestion: a valid
-    // acceptance of the same index still works.
-    let snapshot = h
-        .invoke("provider_accept_suggestion", json!({ "accept": accept(0, &path, &scene_id, &scene_text) }))
-        .expect("valid acceptance after a rejected one");
-    assert_eq!(snapshot["facts"].as_array().unwrap().len(), 1);
+    // The rejected acceptance must not have burned the suggestion: trying
+    // the same index again reports the same entity problem, not a
+    // "already accepted" rejection.
+    let again = h2
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": {
+                "request_id": "ghost-1",
+                "suggestion_index": 0,
+                "suggestion": {
+                    "subject": "ghost-entity",
+                    "predicate": "haunts",
+                    "object": { "literal": "the hangar" },
+                    "true_from": { "book": 1, "chapter": 1, "scene": 1 },
+                    "revealed_at": { "book": 1, "chapter": 1, "scene": 1 }
+                },
+                "project_path": gpath,
+                "scene_id": gscene,
+                "scene_text": gtext
+            } }),
+        )
+        .expect_err("still the entity problem, not a burned acceptance");
+    assert!(
+        again.as_str().unwrap().contains("does not exist"),
+        "{again}"
+    );
+    let snapshot = h2.invoke("open_series", json!({ "path": gpath })).unwrap();
+    assert_eq!(
+        snapshot["facts"].as_array().unwrap().len(),
+        0,
+        "no fact was written"
+    );
 }
 
 #[test]
@@ -1730,7 +1863,10 @@ fn execute_rejects_a_stale_or_missing_project_origin_before_http() {
     )
     .expect_err("wrong origin");
     assert!(error.as_str().unwrap().contains("changed"), "{error}");
-    assert!(h.mock.requests().is_empty(), "stale origin must not reach the network");
+    assert!(
+        h.mock.requests().is_empty(),
+        "stale origin must not reach the network"
+    );
 
     // Scene text changed after the preview: refused before HTTP.
     let (path, scene_id, _scene_text) = h.create_project("origin-scene");
@@ -1757,7 +1893,10 @@ fn execute_rejects_a_stale_or_missing_project_origin_before_http() {
     )
     .expect_err("scene changed after preview");
     assert!(error.as_str().unwrap().contains("edited"), "{error}");
-    assert!(h.mock.requests().is_empty(), "stale scene must not reach the network");
+    assert!(
+        h.mock.requests().is_empty(),
+        "stale scene must not reach the network"
+    );
 }
 
 /// The coordinator-mandated race: a response still in flight while the
@@ -1811,16 +1950,16 @@ fn delayed_response_cannot_be_captured_after_open_or_fork() {
     // open project (replacing the studio state exactly like open would).
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while h.mock.requests().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "request never reached the server");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "request never reached the server"
+        );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let fork_dir = tempfile::tempdir().unwrap();
     let fork_path = fork_dir.path().join("race-fork");
     let forked = h
-        .invoke(
-            "fork_series",
-            json!({ "path": fork_path, "title": "Fork" }),
-        )
+        .invoke("fork_series", json!({ "path": fork_path, "title": "Fork" }))
         .expect("fork while request is in flight");
     assert_eq!(forked["project"]["kind"], "fix_it");
     let forked_path = forked["project"]["path"].as_str().unwrap().to_string();
@@ -1855,4 +1994,248 @@ fn delayed_response_cannot_be_captured_after_open_or_fork() {
         )
         .expect("capture is safe again inside the identified original project");
     assert_eq!(snapshot["notebook"][0]["body"], "late");
+}
+
+// ============================================ review 20:46:39Z corrections
+
+#[test]
+fn execute_requires_scene_identity_for_critique_and_extraction() {
+    let mut h = bound::Harness::start(chat_ok("unused"));
+    h.configure();
+    let (path, scene_id, scene_text) = h.create_project("origin-required");
+    let revision = h.revision();
+    let base = |operation: &str, origin: Value, id: &str| {
+        json!({
+            "request_id": id,
+            "operation": operation,
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": origin,
+            "messages": [{ "role": "user", "content": "x" }]
+        })
+    };
+
+    // Critique/extraction without scene identity: refused before anything.
+    for (operation, origin, id) in [
+        (
+            "critique",
+            json!({ "project_path": path }),
+            "missing-scene-1",
+        ),
+        (
+            "extract",
+            json!({ "project_path": path }),
+            "missing-scene-2",
+        ),
+        (
+            "extract",
+            extract_origin(&path, "", &scene_text),
+            "missing-scene-3",
+        ),
+        (
+            "critique",
+            json!({ "project_path": path, "scene_id": scene_id }),
+            "missing-scene-4",
+        ),
+        (
+            "extract",
+            extract_origin(&path, &scene_id, "  "),
+            "missing-scene-5",
+        ),
+    ] {
+        let error = run_execute(&h, base(operation, origin, id)).expect_err("origin incomplete");
+        let text = error.as_str().unwrap();
+        assert!(
+            text.contains("scene"),
+            "{operation} with incomplete origin must name the scene: {text}"
+        );
+    }
+    assert!(
+        h.mock.requests().is_empty(),
+        "incomplete origins must never reach the network"
+    );
+
+    // Ask does not need a scene and still works.
+    let result = run_execute(&h, base("ask", ask_origin(&path), "ask-ok")).expect("ask");
+    assert_eq!(result["text"], "unused");
+}
+
+#[test]
+fn capture_rejects_when_the_source_scene_changed_before_capture() {
+    let mut h = bound::Harness::start(|_request| {
+        (
+            200,
+            json!({ "choices": [{ "message": { "content": extraction_response() } }], "model": "test-model" })
+                .to_string(),
+        )
+    });
+    h.configure();
+    let (path, scene_id, scene_text) = h.create_project("capture-scene");
+    run_extract(&h, "extract-cap", &path, &scene_id, &scene_text);
+
+    // The scene is edited and saved after the response came back.
+    h.invoke(
+        "save_scene",
+        json!({ "id": scene_id, "text": "The pilot lands hard on the runway. EDITED." }),
+    )
+    .unwrap();
+
+    let error = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "extract-cap", "body": "note", "project_path": path } }),
+        )
+        .expect_err("capture after a source edit must be rejected");
+    assert!(error.as_str().unwrap().contains("edited"), "{error}");
+
+    // No notebook write happened.
+    h.invoke("open_series", json!({ "path": path })).unwrap();
+    let snapshot = h.invoke("get_snapshot_missing", json!({}));
+    let _ = snapshot;
+    let reopened = h
+        .invoke("open_series", json!({ "path": path }))
+        .unwrap_or_else(|_| {
+            h.invoke(
+                "create_scene",
+                json!({"title":"probe","position":{"book":8,"chapter":8,"scene":8,"para":null}}),
+            )
+            .unwrap()
+        });
+    assert_eq!(
+        reopened["notebook"].as_array().unwrap().len(),
+        0,
+        "a rejected capture must leave no writes"
+    );
+}
+
+#[test]
+fn accept_binds_to_the_cached_executed_candidates_only() {
+    let mut h = bound::Harness::start(|_request| {
+        (
+            200,
+            json!({ "choices": [{ "message": { "content": extraction_response() } }], "model": "test-model" })
+                .to_string(),
+        )
+    });
+    h.configure();
+    let (path, scene_id, scene_text) = h.create_project("forged");
+    // An existing fact that must remain untouched through all rejections.
+    h.invoke(
+        "upsert_fact",
+        json!({ "fact": {
+            "id": "existing", "subject": "e1", "predicate": "status",
+            "object": { "literal": "missing" },
+            "true_from": { "book": 1, "chapter": 0, "scene": 0 }, "true_until": null,
+            "revealed_at": { "book": 1, "chapter": 0, "scene": 0 }, "known_by": [],
+            "provenance": "author", "confidence": "asserted", "note": "", "when": null
+        } }),
+    )
+    .unwrap();
+    run_extract(&h, "extract-1", &path, &scene_id, &scene_text);
+
+    // Out-of-range index: refused.
+    let error = h
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": accept(5, &path, &scene_id, &scene_text) }),
+        )
+        .expect_err("out of range");
+    assert!(
+        error.as_str().unwrap().contains("does not exist"),
+        "{error}"
+    );
+
+    // Forged candidate: the payload must match what the response actually
+    // contained, otherwise it is refused and nothing is written.
+    let mut forged = accept(0, &path, &scene_id, &scene_text);
+    forged["suggestion"]["predicate"] = json!("HACKED");
+    let error = h
+        .invoke("provider_accept_suggestion", json!({ "accept": forged }))
+        .expect_err("forged candidate");
+    assert!(
+        error.as_str().unwrap().contains("does not match"),
+        "{error}"
+    );
+
+    // Forged object variant: also refused.
+    let mut forged_object = accept(0, &path, &scene_id, &scene_text);
+    forged_object["suggestion"]["object"] = json!({ "literal": "on the carrier deck" });
+    let error = h
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": forged_object }),
+        )
+        .expect_err("forged object");
+    assert!(
+        error.as_str().unwrap().contains("does not match"),
+        "{error}"
+    );
+
+    // Nothing was written: exactly the pre-existing fact remains, unchanged.
+    let snapshot = h.invoke("open_series", json!({ "path": path })).unwrap();
+    let facts = snapshot["facts"].as_array().unwrap();
+    assert_eq!(facts.len(), 1, "rejected acceptances must write nothing");
+    assert_eq!(facts[0]["id"], "existing");
+    assert_eq!(facts[0]["object"]["literal"], "missing");
+
+    // The honest payload at that index is accepted with trusted provenance.
+    let snapshot = h
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": accept(0, &path, &scene_id, &scene_text) }),
+        )
+        .expect("matching candidate accepted");
+    let facts = snapshot["facts"].as_array().unwrap();
+    assert_eq!(facts.len(), 2);
+    assert_eq!(facts[1]["predicate"], "lands");
+    assert_eq!(
+        facts[1]["provenance"],
+        json!({ "extracted": { "model": "test-model", "chunk": null } })
+    );
+}
+
+#[test]
+fn capture_body_is_an_explicit_author_note_stored_verbatim() {
+    let mut h = bound::Harness::start(chat_ok("The model said this."));
+    h.configure();
+    let (path, _s, _t) = h.create_project("note-semantics");
+    let revision = h.revision();
+    run_execute(
+        &h,
+        json!({
+            "request_id": "note-1",
+            "operation": "ask",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": ask_origin(&path),
+            "messages": ask_messages()
+        }),
+    )
+    .expect("execute");
+
+    // The author edited the text before saving: the note stores exactly
+    // what the author sent, visibly as their own note.
+    let snapshot = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "note-1", "body": "My own summary of the answer", "project_path": path } }),
+        )
+        .expect("capture an edited note");
+    assert_eq!(
+        snapshot["notebook"][0]["body"],
+        "My own summary of the answer"
+    );
+
+    // An empty note is refused.
+    let error = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "note-1", "body": "   ", "project_path": path } }),
+        )
+        .expect_err("empty note");
+    assert!(error.as_str().unwrap().contains("empty"), "{error}");
 }

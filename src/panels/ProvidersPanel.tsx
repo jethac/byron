@@ -329,12 +329,16 @@ function ScratchCard({ entry }: { entry: ScratchEntry }) {
                 rows={3}
                 fullWidth
               />
+              <p className="muted">
+                The text above is yours to edit — what you save is your own note,
+                not automatically the model's verbatim response.
+              </p>
               <Button
                 type="button"
                 disabled={!captureBody.trim()}
                 onClick={() => void captureResult(entry.id, captureBody.trim())}
               >
-                Save to notebook
+                Save note to notebook
               </Button>
             </div>
           )}
