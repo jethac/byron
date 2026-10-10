@@ -71,6 +71,9 @@ This is a development checkout, not a completed release. Follow
 [#21](https://github.com/jethac/byron/issues/21) for desktop corrections and
 [#93](https://github.com/jethac/byron/issues/93) for independent review findings.
 
+See [Writing with Byron](docs/writing-with-byron.md) for the current manual canon,
+fix-it and writing workflow. Delivery verification remains active.
+
 ## Development
 
 Install Rust, Node/npm, and the Tauri Linux development libraries (GTK 3,
