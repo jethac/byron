@@ -31,7 +31,8 @@ import safety and scoped export corrections are still being checked in
 tested checkpoint/log/diff and optional HTTP adapter APIs. Desktop Kits and
 Providers panels remain placeholders: desktop import/export, publishing,
 checkpoint controls, and model assistance are not yet integrated. HTML/DOCX
-publishing and Linux release packaging remain pending. The embedding crate is
+publishing remains pending. A Linux development AppImage builds; packaged GUI
+workflow validation and release packaging remain pending. The embedding crate is
 still a placeholder. The design documents include further planned functionality.
 
 This is a development checkout, not a completed release. Follow
@@ -63,6 +64,7 @@ npm run typecheck
 npm run lint
 npm test -- --run
 npm run tauri:build -- --debug --no-bundle
+npm run tauri:build -- --debug --bundles appimage
 ```
 
 The native executable is `byron-desktop`; the CLI executable is `byron`.
