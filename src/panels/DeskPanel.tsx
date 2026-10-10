@@ -1,0 +1,209 @@
+/**
+ * Desk: the editor for one scene. Prose protection lives here: an explicit
+ * Save (button or Ctrl+S), a visible save state, an accessible error line on
+ * failed saves, and a confirmation guard before leaving a dirty scene.
+ */
+import { useEffect, useState } from 'react';
+import { Button, ConfirmModal, Input, Textarea } from '@jethac/tools-frontend-stack/ui';
+import { useEditorStore } from '../stores/editorStore';
+import { useProjectStore } from '../stores/projectStore';
+import { getApi } from '../stores/apiHolder';
+import { positionFromInput, sortScenesByPosition } from '../lib/canon';
+import { positionLabel, type Scene } from '@contract/snapshot';
+
+function sceneButtonLabel(scene: Scene): string {
+  return `Chapter ${scene.position.chapter}, scene ${scene.position.scene} — ${scene.title}`;
+}
+
+export function DeskPanel() {
+  const snapshot = useProjectStore((s) => s.snapshot);
+  const mutating = useProjectStore((s) => s.mutating);
+  const projectError = useProjectStore((s) => s.error);
+  const captureNote = useProjectStore((s) => s.captureNote);
+  const activeSceneId = useEditorStore((s) => s.activeSceneId);
+  const draft = useEditorStore((s) => s.draft);
+  const saveState = useEditorStore((s) => s.saveState);
+  const saveError = useEditorStore((s) => s.saveError);
+  const pendingNavigation = useEditorStore((s) => s.pendingNavigation);
+  const openScene = useEditorStore((s) => s.openScene);
+  const edit = useEditorStore((s) => s.edit);
+  const save = useEditorStore((s) => s.save);
+  const confirmNavigation = useEditorStore((s) => s.confirmNavigation);
+  const cancelNavigation = useEditorStore((s) => s.cancelNavigation);
+
+  const [newTitle, setNewTitle] = useState('');
+  const [newBook, setNewBook] = useState('1');
+  const [newChapter, setNewChapter] = useState('');
+  const [newSceneNo, setNewSceneNo] = useState('0');
+  const [sceneError, setSceneError] = useState<string | null>(null);
+  const [noteBody, setNoteBody] = useState('');
+
+  const scenes = snapshot ? sortScenesByPosition(snapshot) : [];
+  const active = scenes.find((s) => s.id === activeSceneId) ?? null;
+
+  // Ctrl+S saves the active scene from anywhere in the app.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        void save();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [save]);
+
+  const createScene = async () => {
+    setSceneError(null);
+    const position = positionFromInput(newBook, newChapter, newSceneNo);
+    if (!newTitle.trim() || !position) {
+      setSceneError('A scene needs a title and a book.chapter.scene position.');
+      return;
+    }
+    const ok = await useProjectStore
+      .getState()
+      .apply(() => getApi().createScene(newTitle.trim(), position));
+    if (ok) {
+      setNewTitle('');
+      setNewChapter('');
+      setNewSceneNo('0');
+    } else {
+      setSceneError(useProjectStore.getState().error);
+    }
+  };
+
+  const addSceneDisabled = mutating;
+  const notebook = snapshot?.notebook ?? [];
+
+  return (
+    <div className="desk">
+      <section className="desk-scenes" aria-label="Scenes">
+        <h3>Scenes</h3>
+        {scenes.length === 0 && <p className="muted">No scenes yet. Add the first one below.</p>}
+        <ul className="scene-list">
+          {scenes.map((scene) => (
+            <li key={scene.id}>
+              <button
+                type="button"
+                className={scene.id === activeSceneId ? 'scene-link active' : 'scene-link'}
+                onClick={() => {
+                  const target = scene;
+                  if (!useEditorStore.getState().tryNavigate(scene.id)) return;
+                  openScene({ id: target.id, title: target.title, text: target.text });
+                }}
+              >
+                {sceneButtonLabel(scene)}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="stack">
+          <Input
+            label="New scene title"
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+          />
+          <div className="row">
+            <Input
+              label="New scene book"
+              type="number"
+              value={newBook}
+              onChange={(e) => setNewBook(e.target.value)}
+            />
+            <Input
+              label="New scene chapter"
+              type="number"
+              value={newChapter}
+              onChange={(e) => setNewChapter(e.target.value)}
+            />
+            <Input
+              label="New scene scene number"
+              type="number"
+              value={newSceneNo}
+              onChange={(e) => setNewSceneNo(e.target.value)}
+            />
+          </div>
+          {sceneError && (
+            <p role="alert" className="error-line">{sceneError}</p>
+          )}
+          <Button type="button" onClick={() => void createScene()} disabled={addSceneDisabled}>
+            Add scene
+          </Button>
+        </div>
+      </section>
+
+      <section className="desk-editor" aria-label="Editor">
+        {active ? (
+          <>
+            <div className="row editor-header">
+              <h3>{active.title}</h3>
+              <span className="muted">{positionLabel(active.position)}</span>
+              <Button type="button" variant="primary" onClick={() => void save()} disabled={saveState === 'saving'}>
+                Save
+              </Button>
+              <span data-save-state={saveState} className="save-state">
+                {saveState === 'clean' && 'Saved'}
+                {saveState === 'dirty' && 'Unsaved changes'}
+                {saveState === 'saving' && 'Saving…'}
+                {saveState === 'error' && 'Save failed'}
+              </span>
+            </div>
+            <Textarea
+              aria-label="Scene text"
+              value={draft}
+              onChange={(e) => edit(e.target.value)}
+              rows={16}
+              fullWidth
+            />
+            {saveError && (
+              <p role="alert" className="error-line">
+                Save failed: {saveError}. Your text is kept — try saving again.
+              </p>
+            )}
+          </>
+        ) : (
+          <p className="muted">Open a scene from the list to write.</p>
+        )}
+      </section>
+
+      <section className="desk-notebook" aria-label="Notebook">
+        <h3>Notebook</h3>
+        <div className="row">
+          <Input
+            label="Notebook quick note"
+            value={noteBody}
+            onChange={(e) => setNoteBody(e.target.value)}
+          />
+          <Button
+            type="button"
+            onClick={() => {
+              if (!noteBody.trim()) return;
+              void captureNote(noteBody.trim()).then((ok) => {
+                if (ok) setNoteBody('');
+              });
+            }}
+          >
+            To notebook
+          </Button>
+        </div>
+        <ul className="notebook-list">
+          {notebook.map((entry) => (
+            <li key={entry.id}>{entry.body}</li>
+          ))}
+        </ul>
+        {projectError && <p className="muted">{projectError}</p>}
+      </section>
+
+      <ConfirmModal
+        isOpen={pendingNavigation !== null}
+        onClose={cancelNavigation}
+        onConfirm={confirmNavigation}
+        title="Unsaved changes"
+        message="This scene has unsaved changes. Discard them and switch scenes, or keep editing and save first?"
+        confirmText="Discard and switch"
+        cancelText="Keep editing"
+        variant="danger"
+      />
+    </div>
+  );
+}
