@@ -66,7 +66,15 @@ export interface EditorState {
   save(): Promise<boolean>;
   /** Attempts a navigation; blocks when prose is unconfirmed. */
   tryNavigate(sceneId: SceneId): boolean;
-  confirmNavigation(): void;
+  /**
+   * Confirms a blocked navigation after the explicit discard decision.
+   * Abandons only the origin scene's unsaved draft, then loads the target
+   * scene's saved text/title from the authoritative snapshot as the new
+   * confirmed base. A target no longer in the snapshot (deleted or
+   * replaced) refuses safely: nothing is discarded and no empty scene is
+   * manufactured. Returns false only on such a refusal.
+   */
+  confirmNavigation(): boolean;
   cancelNavigation(): void;
   clearError(): void;
   /** Marks the active draft as saved without a round trip (e.g. hydrate). */
@@ -308,6 +316,13 @@ function scheduleJournal(): void {
     const path = useProjectStore.getState().project?.path;
     const state = useEditorStore.getState();
     if (!path || !state.activeSceneId) return;
+    // An editor back at its confirmed base has no unsaved text to journal.
+    // A draft==base record would be a clear-capable CAS write spent at the
+    // offered entry's generation and could erase an undecided crash draft
+    // with no author decision (I-K, same class as I-J). Legitimate clearing
+    // stays with the confirmed-save cleanup's read-then-content-compare and
+    // the explicit author discard; dirty newest-wins writes are unchanged.
+    if (state.draft === state.savedText) return;
     enqueueJournal(
       journalWriteJob({ path, sceneId: state.activeSceneId }, state.draft, state.savedText),
     );
@@ -392,8 +407,21 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   confirmNavigation() {
     const { pendingNavigation, activeSceneId } = get();
-    if (!pendingNavigation) return;
+    if (!pendingNavigation) return true;
     const projectPath = journalPath();
+    // Resolve the target from the authoritative snapshot: the switch must
+    // land on the scene's real saved text and title (whitespace/Unicode
+    // included), never on a manufactured empty editor whose next save
+    // would replace real saved prose.
+    const target = useProjectStore
+      .getState()
+      .snapshot?.scenes.find((scene) => scene.id === pendingNavigation);
+    if (!target) {
+      // Missing/deleted target: refuse safely. The origin draft is kept,
+      // the modal closes, and the caller surfaces the refusal.
+      set({ pendingNavigation: null });
+      return false;
+    }
     if (activeSceneId && projectPath) {
       // The author explicitly abandoned this scene's unsaved work. The
       // discard runs after all earlier journal writes have settled and
@@ -403,15 +431,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       enqueueJournal(journalDiscardJob({ path: projectPath, sceneId: activeSceneId }, null));
     }
     set({
-      activeSceneId: pendingNavigation,
-      activeSceneTitle: '',
-      savedText: '',
-      draft: '',
+      activeSceneId: target.id,
+      activeSceneTitle: target.title,
+      savedText: target.text,
+      draft: target.text,
       saveState: 'clean',
       saveError: null,
       pendingNavigation: null,
       recovery: null,
     });
+    return true;
   },
 
   cancelNavigation() {
@@ -552,12 +581,20 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 }));
 
 /**
- * One serialized save round trip. On success the returned snapshot is
- * hydrated into the project store (the same mechanism every mutation uses),
- * and the editor adopts the backend's authoritative text — unless the author
- * typed a newer draft during the await, which stays verbatim and dirty.
- * Results are dropped when the open project changed meanwhile, and prose is
- * always kept.
+ * One serialized save round trip. The save captures its origin — scene,
+ * project path and editor session epoch — before the request, and both
+ * completions re-verify it: a success or failure that lands after the
+ * author navigated to another scene, switched/closed the project, or
+ * closed-and-reopened the same scope claims nothing (no flags, no journal
+ * work, no snapshot adoption) from whatever the editor shows now.
+ *
+ * On a same-origin success the returned snapshot is hydrated into the
+ * project store (the same mechanism every mutation uses), and the editor
+ * adopts the backend's authoritative text — unless the author typed a
+ * newer draft during the await, which stays verbatim and dirty. On a
+ * same-origin failure the draft is kept, the error is surfaced, and the
+ * newest same-origin draft is re-journaled; a failed save never clears
+ * anything. Prose is always kept.
  */
 async function persist(
   set: (partial: Partial<EditorState>) => void,
@@ -566,22 +603,26 @@ async function persist(
   const { activeSceneId, draft } = get();
   if (!activeSceneId) return false;
   const projectPath = useProjectStore.getState().project?.path ?? null;
+  const originSceneId = activeSceneId;
+  const originEpoch = journalEpoch;
   set({ saveState: 'saving', saveError: null });
   try {
-    const snapshot = await getApi().saveScene(activeSceneId, draft);
+    const snapshot = await getApi().saveScene(originSceneId, draft);
     const currentPath = useProjectStore.getState().project?.path ?? null;
-    if (projectPath !== null && currentPath === projectPath) {
+    const sameSession = journalEpoch === originEpoch;
+    const sameProject = projectPath !== null && currentPath === projectPath;
+    if (sameSession && sameProject) {
       // Authoritative snapshot: scene lists, canon and findings read this.
       useProjectStore.getState().hydrate(snapshot);
     }
     const s = get();
-    if (s.activeSceneId === activeSceneId) {
+    if (sameSession && s.activeSceneId === originSceneId) {
       if (currentPath !== null && currentPath !== projectPath) {
         // The save belonged to a project that is no longer open. Never
         // claim its result: keep the prose and treat it as unsaved.
         set({ saveState: 'dirty' });
       } else {
-        const savedScene = snapshot.scenes.find((sc) => sc.id === activeSceneId);
+        const savedScene = snapshot.scenes.find((sc) => sc.id === originSceneId);
         const savedText = savedScene ? savedScene.text : draft;
         set({
           savedText,
@@ -598,35 +639,44 @@ async function persist(
         // at job execution — means a scene or project switch can never
         // retarget these jobs at another scene's entry.
         cancelScheduledJournal();
-        if (projectPath !== null && activeSceneId !== null) {
+        if (projectPath !== null && originSceneId !== null) {
           if (s.draft !== savedText) {
             enqueueJournal(
-              journalWriteJob({ path: projectPath, sceneId: activeSceneId }, s.draft, savedText),
+              journalWriteJob({ path: projectPath, sceneId: originSceneId }, s.draft, savedText),
             );
           } else {
-            enqueueJournal(journalCleanupJob({ path: projectPath, sceneId: activeSceneId }, savedText));
+            enqueueJournal(journalCleanupJob({ path: projectPath, sceneId: originSceneId }, savedText));
           }
         }
       }
     }
     return true;
   } catch (error) {
-    // Failed save: keep the draft exactly as the author left it, and keep
-    // the journal current so a crash cannot lose it either. The capture is
-    // the scene/draft this save belonged to, not whatever the desk shows.
+    // A stale failure — the editor moved to another scene, another
+    // project, or a fresh session since this save started — owns nothing:
+    // it must not flag the scene now on the desk, must not cancel the new
+    // scene's pending journal write, and must not file the current draft
+    // under the origin scene's journal scope (the abandoned draft's entry
+    // was already handled by the explicit discard decision).
+    const s = get();
+    if (journalEpoch !== originEpoch || s.activeSceneId !== originSceneId) {
+      return false;
+    }
+    // Same-origin failed save: keep the draft exactly as the author left
+    // it (newer typing included), and keep the journal current so a crash
+    // cannot lose it either.
     set({
       saveState: 'error',
       saveError: error instanceof Error ? error.message : String(error),
     });
     cancelScheduledJournal();
-    const s = get();
     // A failed save on a CLEAN editor has nothing unsaved to protect: it
     // must never issue a clear-capable write (draft == base), which at the
     // offered entry's generation would erase an undecided crash draft with
     // no author decision (I-J). Ctrl+S is reachable when clean.
-    if (activeSceneId && projectPath !== null && s.draft !== s.savedText) {
+    if (originSceneId && projectPath !== null && s.draft !== s.savedText) {
       enqueueJournal(
-        journalWriteJob({ path: projectPath, sceneId: activeSceneId }, s.draft, s.savedText),
+        journalWriteJob({ path: projectPath, sceneId: originSceneId }, s.draft, s.savedText),
       );
     }
     return false;

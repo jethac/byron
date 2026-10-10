@@ -58,8 +58,7 @@ export function DeskPanel() {
   const edit = useEditorStore((s) => s.edit);
   const save = useEditorStore((s) => s.save);
   const confirmNavigation = useEditorStore((s) => s.confirmNavigation);
-  const cancelNavigation = useEditorStore((s) => s.cancelNavigation);
-  const setRecovery = useEditorStore((s) => s.setRecovery);
+  const cancelNavigation = useEditorStore((s) => s.cancelNavigation);  const setRecovery = useEditorStore((s) => s.setRecovery);
   const setJournalError = useEditorStore((s) => s.setJournalError);
   const restoreRecovery = useEditorStore((s) => s.restoreRecovery);
   const discardRecovery = useEditorStore((s) => s.discardRecovery);
@@ -77,6 +76,8 @@ export function DeskPanel() {
   const [markerError, setMarkerError] = useState<string | null>(null);
   const [pendingDrafts, setPendingDrafts] = useState<DraftSummary[]>([]);
   const [listError, setListError] = useState<string | null>(null);
+  /** Set when a confirmed navigation was refused (target no longer present). */
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
   const scenes = snapshot ? sortScenesByPosition(snapshot) : [];
@@ -194,6 +195,19 @@ export function DeskPanel() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [save]);
 
+  /**
+   * Confirmed discard-and-switch. A refusal (the target scene is no longer
+   * in the open project) keeps the origin draft untouched and is surfaced;
+   * nothing is auto-saved or auto-discarded either way.
+   */
+  const handleConfirmNavigation = () => {
+    if (confirmNavigation()) {
+      setSwitchError(null);
+    } else {
+      setSwitchError('That scene is no longer in the open project. Your unsaved draft is kept.');
+    }
+  };
+
   const createScene = async () => {
     setSceneError(null);
     // Writing scenes need positive numbers; canon-only positions (such as
@@ -291,6 +305,7 @@ export function DeskPanel() {
                 type="button"
                 className={scene.id === activeSceneId ? 'scene-link active' : 'scene-link'}
                 onClick={() => {
+                  setSwitchError(null);
                   const target = scene;
                   if (!useEditorStore.getState().tryNavigate(scene.id)) return;
                   openScene({ id: target.id, title: target.title, text: target.text });
@@ -303,6 +318,9 @@ export function DeskPanel() {
         </ul>
         {listError && (
           <p role="alert" className="error-line" data-testid="recovered-list-error">{listError}</p>
+        )}
+        {switchError && (
+          <p role="alert" className="error-line" data-testid="switch-refused">{switchError}</p>
         )}
         {pendingDrafts.length > 0 && (
           <div className="stack" data-testid="recovered-drafts">
@@ -506,8 +524,11 @@ export function DeskPanel() {
 
       <ConfirmModal
         isOpen={pendingNavigation !== null}
-        onClose={cancelNavigation}
-        onConfirm={confirmNavigation}
+        onClose={() => {
+          setSwitchError(null);
+          cancelNavigation();
+        }}
+        onConfirm={handleConfirmNavigation}
         title="Unsaved changes"
         message="This scene has unsaved changes or a save in flight. Discard them and switch scenes, or keep editing and save first?"
         confirmText="Discard and switch"

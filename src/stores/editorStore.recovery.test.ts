@@ -440,7 +440,17 @@ describe('editorStore journal scope corrections (#94 review 6102415292 / assignm
     );
     setApi(apiWith(fn));
     const saving = useEditorStore.getState().save();
-    resolveSave(snapshotWithSceneText('A')); // save resolves while "ABC" is typed
+    // save_scene returns the FULL authoritative snapshot (the real backend
+    // contract): S1 saved as "A", S2 still present for the navigation.
+    resolveSave(
+      emptySnapshot({
+        project: { path: PROJECT_PATH, title: 'P1', kind: 'original', source_path: null },
+        scenes: [
+          makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 1 }, title: 'One', text: 'A' }),
+          makeScene({ id: 'S2', position: { book: 1, chapter: 1, scene: 2 }, title: 'Two', text: 'two text' }),
+        ],
+      }),
+    ); // save resolves while "ABC" is typed
     await saving; // post-save write W1 is enqueued behind the hung write
     // The author explicitly abandons S1 and moves to S2.
     expect(useEditorStore.getState().tryNavigate('S2')).toBe(false);
