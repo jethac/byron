@@ -1,10 +1,539 @@
-use clap::Parser;
+//! byron CLI — the M0 deliverable (TDD Appendix A): project init, Markdown
+//! import, canon add/sync, facts-at, scoped kit export/diff, leaktest.
+//! `byron check` reports the checker as not available until the checker
+//! lane integrates; it never pretends success.
+//!
+//! Exit codes: 0 ok, 1 runtime error, 2 usage (clap), 3 checker not
+//! available. `kit diff` follows diff(1): 0 identical, 1 differences.
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Parser, Subcommand};
+use std::path::PathBuf;
+
+use byron_core::model::{Confidence, Fact, FactObject, Provenance};
+use byron_core::scope::kind_from_str;
+use byron_core::{EntityId, Position, Scope, Store};
 
 #[derive(Parser)]
-#[command(name = "byron", about = "Byron canon CLI (M0)")]
-struct Cli {}
+#[command(name = "byron", about = "Byron canon CLI (M0)", version)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
 
-fn main() -> anyhow::Result<()> {
-    let _cli = Cli::parse();
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create a project folder: byron.json + .byron/canon.db
+    Init {
+        /// Project directory to create
+        dir: PathBuf,
+        /// Series title
+        #[arg(long)]
+        title: String,
+        /// Series kind (e.g. novel, fixit)
+        #[arg(long, default_value = "novel")]
+        kind: String,
+    },
+    /// Import a manuscript
+    Import {
+        /// Import format; only `md` today
+        format: String,
+        /// Manuscript directory (sorted .md files become chapters)
+        manuscript: PathBuf,
+        /// Project directory
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Write canon directly, or sync an interchange folder into the store
+    Canon {
+        #[command(subcommand)]
+        cmd: CanonCmd,
+    },
+    /// Facts true at a story position for an entity (Author scope)
+    FactsAt {
+        /// Project directory
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Entity by id, canonical name, or alias
+        #[arg(long)]
+        entity: String,
+        /// Story position, e.g. 31.2
+        #[arg(long)]
+        at: String,
+    },
+    /// Scoped kit export and structural diff
+    Kit {
+        #[command(subcommand)]
+        cmd: KitCmd,
+    },
+    /// Continuity checker (not available until the checker lane integrates)
+    Check {
+        /// Project directory
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Chapter range a..b (accepted for forward compatibility)
+        #[arg(long)]
+        range: Option<String>,
+    },
+    /// Export-kit privacy self-test over the project's own data
+    Leaktest {
+        /// Project directory
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum CanonCmd {
+    /// Add a canon row: entity | alias | fact
+    Add(Box<AddArgs>),
+    /// Import an interchange folder into the project store
+    Sync {
+        /// Project directory
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Interchange folder (default: <project>/series.byron)
+        #[arg(long)]
+        canon: Option<PathBuf>,
+    },
+}
+
+#[derive(Args)]
+struct AddArgs {
+    /// What to add: entity, alias, or fact
+    what: String,
+    /// Project directory
+    #[arg(long, default_value = ".")]
+    project: PathBuf,
+    /// Entity: canonical name; Alias: alias name; Fact: unused
+    #[arg(long)]
+    name: Option<String>,
+    /// Entity kind: character|place|object|faction|concept|rule
+    #[arg(long)]
+    kind: Option<String>,
+    /// Alias: owner entity (id, canonical name, or alias)
+    #[arg(long)]
+    entity: Option<String>,
+    /// Alias: reader learns the name here
+    #[arg(long)]
+    known_from: Option<String>,
+    /// Alias: register ("formal", "pet name", ...)
+    #[arg(long)]
+    register: Option<String>,
+    /// Fact: subject entity
+    #[arg(long)]
+    subject: Option<String>,
+    /// Fact: predicate
+    #[arg(long)]
+    predicate: Option<String>,
+    /// Fact: object entity (mutually exclusive with --object-literal)
+    #[arg(long)]
+    object_entity: Option<String>,
+    /// Fact: object literal (mutually exclusive with --object-entity)
+    #[arg(long)]
+    object_literal: Option<String>,
+    /// Fact: true from position
+    #[arg(long)]
+    true_from: Option<String>,
+    /// Fact: true until position (optional)
+    #[arg(long)]
+    true_until: Option<String>,
+    /// Fact: revealed at position
+    #[arg(long)]
+    revealed_at: Option<String>,
+    /// Fact: note (Author scope only)
+    #[arg(long)]
+    note: Option<String>,
+    /// Fact: asserted|proposed|disputed
+    #[arg(long, default_value = "asserted")]
+    confidence: String,
+}
+
+#[derive(Subcommand)]
+enum KitCmd {
+    /// Export a scoped kit (reader|translator|author)
+    Export {
+        /// Project directory
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// reader, translator, or author
+        #[arg(long, default_value = "reader")]
+        scope: String,
+        /// Upper bound for reader/translator scopes, e.g. 40
+        #[arg(long)]
+        upto: Option<String>,
+        /// Output folder (must not exist or be empty)
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Structural diff of two interchange folders, by id
+    Diff {
+        /// Base kit
+        a: PathBuf,
+        /// Compared kit
+        b: PathBuf,
+    },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let code = match run(cli.cmd) {
+        Ok(Exit::Ok) => 0,
+        Ok(Exit::Code(n)) => n,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            1
+        }
+    };
+    if code != 0 {
+        std::process::exit(code);
+    }
+}
+
+enum Exit {
+    Ok,
+    Code(i32),
+}
+
+fn run(cmd: Cmd) -> Result<Exit> {
+    match cmd {
+        Cmd::Init { dir, title, kind } => {
+            let p = byron_formats::create_project(&dir, &title, &kind)?;
+            println!(
+                "created project {:?} ({} / {}) at {}",
+                p.manifest.title,
+                p.manifest.kind,
+                p.manifest.version,
+                dir.display()
+            );
+            Ok(Exit::Ok)
+        }
+        Cmd::Import {
+            format,
+            manuscript,
+            project,
+        } => {
+            if format != "md" {
+                bail!("unsupported import format {format:?} (only `md` today)");
+            }
+            let p = byron_formats::open_project(&project)?;
+            let n = byron_formats::import_markdown(&p.store, &manuscript)
+                .with_context(|| format!("importing {}", manuscript.display()))?;
+            println!("imported {n} scenes from {}", manuscript.display());
+            Ok(Exit::Ok)
+        }
+        Cmd::Canon { cmd } => run_canon(cmd),
+        Cmd::FactsAt {
+            project,
+            entity,
+            at,
+        } => {
+            let p = byron_formats::open_project(&project)?;
+            let eid = resolve_entity(&p.store, &entity)?;
+            let pos = Position::parse(&at).with_context(|| format!("bad --at {at:?}"))?;
+            for f in p.store.facts_true_at(&Scope::Author, &eid, &pos)? {
+                println!("{}", serde_json::to_string(&f)?);
+            }
+            Ok(Exit::Ok)
+        }
+        Cmd::Kit { cmd } => run_kit(cmd),
+        Cmd::Check { project, range } => {
+            // Validate the project, then report availability honestly.
+            let _p = byron_formats::open_project(&project)?;
+            let _ = range;
+            eprintln!("check: not available yet — the continuity checker lane has not been integrated (byron_core::checker pending, see jethac/byron#92)");
+            Ok(Exit::Code(3))
+        }
+        Cmd::Leaktest { project } => {
+            let p = byron_formats::open_project(&project)?;
+            let max = p
+                .store
+                .max_position_sort()?
+                .map(|k| parse_sort_key(&k))
+                .transpose()?;
+            let scopes: Vec<Scope> = match max {
+                None => Vec::new(),
+                Some((book, chapter)) => vec![
+                    Scope::Reader {
+                        upto: Position::end_of_chapter(book, chapter),
+                    },
+                    Scope::Translator {
+                        upto: Position::end_of_chapter(book, chapter),
+                        redact: Default::default(),
+                    },
+                ],
+            };
+            if scopes.is_empty() {
+                println!("leaktest PASS (project has no prose to leak)");
+                return Ok(Exit::Ok);
+            }
+            let work = std::env::temp_dir().join(format!("byron-leaktest-{}", std::process::id()));
+            let report = byron_formats::run_leaktest(&p.store, &scopes, &work)?;
+            for c in &report.results {
+                println!(
+                    "{} {} — {}",
+                    if c.passed { "PASS" } else { "FAIL" },
+                    c.name,
+                    c.detail.replace('\n', "; ")
+                );
+            }
+            if report.is_clean() {
+                println!("leaktest PASS ({} checks)", report.results.len());
+                let _ = std::fs::remove_dir_all(&work);
+                Ok(Exit::Ok)
+            } else {
+                println!("leaktest FAIL — kits left under {}", work.display());
+                Ok(Exit::Code(1))
+            }
+        }
+    }
+}
+
+fn run_canon(cmd: CanonCmd) -> Result<Exit> {
+    match cmd {
+        CanonCmd::Sync { project, canon } => {
+            let p = byron_formats::open_project(&project)?;
+            let canon = match canon {
+                Some(c) => c,
+                None => {
+                    let d = project.join("series.byron");
+                    if d.exists() {
+                        d
+                    } else {
+                        bail!("no --canon given and {} does not exist", d.display());
+                    }
+                }
+            };
+            let r = byron_formats::import_series(&p.store, &canon)
+                .with_context(|| format!("syncing from {}", canon.display()))?;
+            println!(
+                "synced from {}: {} entities, {} aliases, {} facts, {} threads, {} markers, {} scenes, {} plan nodes, {} phases",
+                canon.display(),
+                r.entities, r.aliases, r.facts, r.threads, r.markers, r.scenes, r.nodes, r.phases
+            );
+            Ok(Exit::Ok)
+        }
+        CanonCmd::Add(a) => run_canon_add(*a).map(|_| Exit::Ok),
+    }
+}
+
+fn run_canon_add(
+    AddArgs {
+        what,
+        project,
+        name,
+        kind,
+        entity,
+        known_from,
+        register,
+        subject,
+        predicate,
+        object_entity,
+        object_literal,
+        true_from,
+        true_until,
+        revealed_at,
+        note,
+        confidence,
+    }: AddArgs,
+) -> Result<()> {
+    let p = byron_formats::open_project(&project)?;
+    match what.as_str() {
+        "entity" => {
+            let name = name
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--name is required"))?;
+            let kind = kind
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--kind is required"))?;
+            let k = kind_from_str(&kind)
+                .ok_or_else(|| anyhow::anyhow!("unknown entity kind {kind:?}"))?;
+            let e = byron_core::model::Entity {
+                id: EntityId::new(),
+                kind: k,
+                canonical: name.clone(),
+                notes: String::new(),
+            };
+            p.store.upsert_entity(&e)?;
+            println!("entity {} added as {name:?}", e.id);
+        }
+        "alias" => {
+            let name = name
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--name is required"))?;
+            let entity = entity
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--entity is required"))?;
+            let kf = known_from
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--known-from is required"))?;
+            let eid = resolve_entity(&p.store, &entity)?;
+            let a = byron_core::model::Alias {
+                id: byron_core::AliasId::new(),
+                entity: eid,
+                name: name.clone(),
+                known_from: Position::parse(&kf)
+                    .with_context(|| format!("bad --known-from {kf:?}"))?,
+                known_until: None,
+                register: register.clone(),
+            };
+            p.store.upsert_alias(&a)?;
+            println!("alias {} added: {name:?} for {}", a.id, a.entity);
+        }
+        "fact" => {
+            let subject = subject
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--subject is required"))?;
+            let predicate = predicate
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--predicate is required"))?;
+            let tf = true_from
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--true-from is required"))?;
+            let ra = revealed_at
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--revealed-at is required"))?;
+            let object = match (object_entity.clone(), object_literal.clone()) {
+                (Some(e), None) => FactObject::Entity(resolve_entity(&p.store, &e)?),
+                (None, Some(l)) => FactObject::Literal(l),
+                (Some(_), Some(_)) => {
+                    bail!("--object-entity and --object-literal are mutually exclusive")
+                }
+                (None, None) => {
+                    bail!("one of --object-entity or --object-literal is required")
+                }
+            };
+            let conf = match confidence.as_str() {
+                "asserted" => Confidence::Asserted,
+                "proposed" => Confidence::Proposed,
+                "disputed" => Confidence::Disputed,
+                other => bail!("unknown confidence {other:?} (asserted|proposed|disputed)"),
+            };
+            let f = Fact {
+                id: byron_core::FactId::new(),
+                subject: resolve_entity(&p.store, &subject)?,
+                predicate: predicate.clone(),
+                object,
+                true_from: Position::parse(&tf)
+                    .with_context(|| format!("bad --true-from {tf:?}"))?,
+                true_until: true_until
+                    .as_deref()
+                    .map(Position::parse)
+                    .transpose()
+                    .with_context(|| format!("bad --true-until {true_until:?}"))?,
+                revealed_at: Position::parse(&ra)
+                    .with_context(|| format!("bad --revealed-at {ra:?}"))?,
+                known_by: Vec::new(),
+                provenance: Provenance::Author,
+                confidence: conf,
+                note: note.clone().unwrap_or_default(),
+                when: None,
+            };
+            p.store.insert_fact(&f)?;
+            println!("fact {} added: {} {} …", f.id, f.subject, f.predicate);
+        }
+        other => bail!("unknown canon row type {other:?} (entity|alias|fact)"),
+    }
     Ok(())
+}
+
+fn run_kit(cmd: KitCmd) -> Result<Exit> {
+    match cmd {
+        KitCmd::Export {
+            project,
+            scope,
+            upto,
+            out,
+        } => {
+            let p = byron_formats::open_project(&project)?;
+            let scope = match scope.as_str() {
+                "author" => Scope::Author,
+                "reader" => Scope::Reader {
+                    upto: parse_upto(upto.as_deref())?,
+                },
+                "translator" => Scope::Translator {
+                    upto: parse_upto(upto.as_deref())?,
+                    redact: Default::default(),
+                },
+                other => bail!("unknown scope {other:?} (reader|translator|author)"),
+            };
+            byron_formats::export_series(&p.store, &scope, &out)
+                .with_context(|| format!("exporting to {}", out.display()))?;
+            println!(
+                "exported {} kit to {} ({})",
+                scope_name(&scope),
+                out.display(),
+                scope_tag_name(&scope)
+            );
+            Ok(Exit::Ok)
+        }
+        KitCmd::Diff { a, b } => {
+            let entries = byron_formats::diff_kits(&a, &b)
+                .with_context(|| format!("diffing {} vs {}", a.display(), b.display()))?;
+            if entries.is_empty() {
+                Ok(Exit::Ok)
+            } else {
+                print!("{}", byron_formats::format_diff(&entries));
+                Ok(Exit::Code(1))
+            }
+        }
+    }
+}
+
+fn scope_name(scope: &Scope) -> &'static str {
+    match scope {
+        Scope::Author => "author",
+        Scope::Reader { .. } => "reader",
+        Scope::Translator { .. } => "translator",
+        Scope::Drafter { .. } => "drafter",
+    }
+}
+
+fn scope_tag_name(scope: &Scope) -> String {
+    match scope.upto() {
+        Some(p) => format!("{}@{p}", scope_name(scope)),
+        None => "author".to_string(),
+    }
+}
+
+fn parse_upto(upto: Option<&str>) -> Result<Position> {
+    let s =
+        upto.ok_or_else(|| anyhow::anyhow!("--upto is required for reader/translator scopes"))?;
+    Position::parse(s).with_context(|| format!("bad --upto {s:?}"))
+}
+
+/// Resolve an entity by ULID id, canonical name, or alias (Author scope).
+fn resolve_entity(store: &Store, name: &str) -> Result<EntityId> {
+    let by_id = EntityId::from_string(name.to_string());
+    if let Ok(Some(e)) = store.entity(&by_id, &Scope::Author) {
+        return Ok(e.id);
+    }
+    for e in store.entities(&Scope::Author, None)? {
+        if e.canonical == name {
+            return Ok(e.id);
+        }
+    }
+    for (eid, alias) in store.names_known_at(&Scope::Author)? {
+        if alias == name {
+            return Ok(eid);
+        }
+    }
+    bail!("no entity matches {name:?} (id, canonical name, or alias)")
+}
+
+/// Reverse a zero-padded `book.chapter.scene[.para]` sort key into the
+/// (book, chapter) it belongs to, for scope bounds.
+fn parse_sort_key(key: &str) -> Result<(u16, u32)> {
+    let mut parts = key.split('.');
+    let book: u16 = parts
+        .next()
+        .unwrap_or_default()
+        .parse()
+        .context("bad sort key")?;
+    let chapter: u32 = parts
+        .next()
+        .unwrap_or_default()
+        .parse()
+        .context("bad sort key")?;
+    Ok((book, chapter))
 }
