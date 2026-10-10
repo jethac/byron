@@ -20,6 +20,9 @@ use std::path::Path;
 use git2::{Diff, DiffFormat, DiffOptions, IndexAddOption, Oid, Repository, Signature, Sort, Tree};
 use serde::{Deserialize, Serialize};
 
+mod restore;
+pub use restore::{extract_commit_tree, validate_tree_path, TreeFile, MAX_EXTRACT_BYTES};
+
 /// A recorded checkpoint: one local commit on the project history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Checkpoint {

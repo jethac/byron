@@ -58,3 +58,7 @@ pub fn invoke_handler<R: tauri::Runtime>(
         crate::provider_commands::provider_accept_suggestion,
     ]
 }
+// Recovery lane #94: journal + checkpoint restore commands. Production
+// registration (generate_handler! and .manage(DraftJournalState)) is
+// coordinator-owned per the #94 assignment.
+pub mod recovery_commands;

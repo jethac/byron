@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 mod divergences;
+pub mod journal;
+mod restore;
+pub use restore::{restore_checkpoint_files, RestoreInput, RestoredFile};
 mod selection;
 pub mod translator_returns;
 
