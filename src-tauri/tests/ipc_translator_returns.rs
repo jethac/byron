@@ -522,3 +522,141 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+/// Corrective ruling I2 at the production boundary: the evidence a
+/// translator-side producer computes from an actually exported kit's
+/// `facts.jsonl` rows (WireFact wire encoding — position strings, private
+/// note redacted) imports as `verified` through the real handler.
+#[test]
+fn producer_evidence_from_an_exported_kit_imports_as_verified() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap().join("series.byron");
+    let application = app();
+    let view = tauri::WebviewWindowBuilder::new(&application, "main", Default::default())
+        .build()
+        .unwrap();
+    let (path, _scene, fact) = seed(&view, &project);
+
+    // The translator exports a real scoped kit from the open project.
+    let kit = dir.path().join("translator-kit");
+    byron_formats::export_series(
+        byron_studio::StudioProject::open(&project).unwrap().store(),
+        &byron_studio::Scope::Translator {
+            upto: byron_studio::Position::end_of_chapter(1, 40),
+            redact: Default::default(),
+        },
+        &kit,
+    )
+    .unwrap();
+
+    // The producer computes the documented recipe straight from the kit row.
+    let raw = std::fs::read_to_string(kit.join("facts.jsonl")).unwrap();
+    let wire: serde_json::Value = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|r| r["id"] == fact.as_str())
+        .unwrap();
+    let mut known_by: Vec<String> = wire["known_by"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    known_by.sort();
+    let evidence = serde_json::json!({
+        "confidence": wire["confidence"],
+        "known_by": known_by,
+        "object": wire["object"],
+        "predicate": wire["predicate"],
+        "provenance": wire["provenance"],
+        "revealed_at": wire["revealed_at"],
+        "subject": wire["subject"],
+        "true_from": wire["true_from"],
+        "true_until": wire["true_until"],
+        "when": wire["when"],
+    })
+    .to_string();
+
+    let returns = dir.path().join("producer-returns.jsonl");
+    std::fs::write(
+        &returns,
+        note_row(
+            "tn-producer",
+            "fact",
+            &fact,
+            "Evidence computed from the kit file.",
+            &format!(
+                r#""expect":{{"fact_fingerprint":{}}}"#,
+                serde_json::to_string(&evidence).unwrap()
+            ),
+        ),
+    )
+    .unwrap();
+    invoke(
+        &view,
+        "import_translator_notes",
+        json!({"path": returns, "project_path": path}),
+    )
+    .unwrap();
+    let listed = invoke(
+        &view,
+        "list_translator_notes",
+        json!({"project_path": path}),
+    )
+    .unwrap();
+    assert_eq!(listed[0]["target_status"], "verified");
+}
+
+/// Corrective ruling M3: exact filesystem path bytes are preserved — a
+/// returns file whose name carries meaningful leading/trailing spaces
+/// imports when addressed exactly, and empty arguments still refuse.
+#[test]
+fn exact_file_path_bytes_are_preserved_and_empty_args_refuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().canonicalize().unwrap().join("series.byron");
+    let application = app();
+    let view = tauri::WebviewWindowBuilder::new(&application, "main", Default::default())
+        .build()
+        .unwrap();
+    let (path, _scene, _fact) = seed(&view, &project);
+
+    let spaced = dir.path().join(" spaced returns.jsonl ");
+    std::fs::write(
+        &spaced,
+        note_row("tn-1", "chunk", "chunk-1", "Exact path bytes.", ""),
+    )
+    .unwrap();
+    let result = invoke(
+        &view,
+        "import_translator_notes",
+        json!({"path": spaced.display().to_string(), "project_path": path}),
+    )
+    .unwrap();
+    assert_eq!(result["report"]["imported"], 1);
+
+    let refused = invoke(
+        &view,
+        "import_translator_notes",
+        json!({"path": "   ", "project_path": path}),
+    )
+    .unwrap_err();
+    assert!(
+        refused.as_str().unwrap().contains("path"),
+        "a whitespace-only path is refused: {refused}"
+    );
+
+    let listed = invoke(
+        &view,
+        "list_translator_notes",
+        json!({"project_path": format!(" {path} ")}),
+    )
+    .unwrap_err();
+    assert!(
+        listed
+            .as_str()
+            .unwrap()
+            .contains("project binding mismatch"),
+        "a padded project path must not silently bind: {listed}"
+    );
+}

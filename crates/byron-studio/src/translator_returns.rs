@@ -16,7 +16,9 @@
 
 use anyhow::{bail, Context, Result};
 use byron_core::repo::queue::{ProposalRecord, ProposalStatus};
-use byron_core::{ChunkId, Fact, FactId, ProposalId, Scope, Store};
+use byron_core::{
+    ChunkId, Confidence, Fact, FactId, FactObject, ProposalId, Provenance, Scope, Store,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -94,32 +96,83 @@ pub struct TranslatorNoteRecord {
     pub format_version: u32,
 }
 
-/// Canonical fact fingerprint over PUBLIC semantic fields — everything a
-/// scoped kit row exposes — excluding the private/redacted `note` and the
-/// redundant id. Stable across reorders of `known_by`. The same function is
-/// used to derive current status on read, so the evidence can never be
-/// interpreted two ways.
-pub fn fact_fingerprint(fact: &Fact) -> String {
-    let mut known_by: Vec<&str> = fact.known_by.iter().map(|e| e.as_str()).collect();
-    known_by.sort_unstable();
-    let object = match &fact.object {
-        byron_core::FactObject::Literal(literal) => serde_json::json!({ "literal": literal }),
-        byron_core::FactObject::Entity(entity) => serde_json::json!({ "entity": entity.as_str() }),
+/// The public semantic fields of one fact, in the exact encoding a scoped
+/// kit's `facts.jsonl` row exposes (`WireFact`): positions as `b.c.s[.p]`
+/// strings, `FactObject`/`Provenance`/`Confidence` in their core serde
+/// shapes, `when` as a bare string or null. A translator-side producer
+/// computes evidence from these — never from the author-private `note` or
+/// the redundant `id`, both of which are excluded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublicFactFields<'a> {
+    pub subject: &'a str,
+    pub predicate: &'a str,
+    pub object: &'a FactObject,
+    pub true_from: &'a str,
+    pub true_until: Option<&'a str>,
+    pub revealed_at: &'a str,
+    pub known_by: Vec<String>,
+    pub provenance: &'a Provenance,
+    pub confidence: Confidence,
+    pub when: Option<&'a str>,
+}
+
+/// Canonical fact fingerprint over the PUBLIC semantic fields (see
+/// [`PublicFactFields`]): compact JSON with the keys sorted
+/// lexicographically (the serde_json default map order) and `known_by`
+/// order-normalized. The exact producer recipe — executable straight from a
+/// kit row — is pinned in `docs/translator-returns.md` and by the
+/// `fingerprint_is_reproducible_from_an_exported_kit_wire_row` regression,
+/// so an external producer cannot silently diverge from the reader-side
+/// interpretation (the same function derives status on every read).
+pub fn canonical_fact_fingerprint(fields: &PublicFactFields<'_>) -> String {
+    let mut known_by = fields.known_by.clone();
+    known_by.sort();
+    let object = match &fields.object {
+        FactObject::Literal(literal) => serde_json::json!({ "literal": literal }),
+        FactObject::Entity(entity) => serde_json::json!({ "entity": entity.as_str() }),
     };
-    let provenance = serde_json::to_value(&fact.provenance).unwrap_or_default();
+    let provenance = serde_json::to_value(fields.provenance).unwrap_or_default();
     serde_json::json!({
-        "confidence": fact.confidence,
+        "confidence": fields.confidence,
         "known_by": known_by,
         "object": object,
-        "predicate": fact.predicate,
+        "predicate": fields.predicate,
         "provenance": provenance,
-        "revealed_at": fact.revealed_at,
-        "subject": fact.subject.as_str(),
-        "true_from": fact.true_from,
-        "true_until": fact.true_until,
-        "when": fact.when,
+        "revealed_at": fields.revealed_at,
+        "subject": fields.subject,
+        "true_from": fields.true_from,
+        "true_until": fields.true_until,
+        "when": fields.when,
     })
     .to_string()
+}
+
+/// Author-side fingerprint of a stored fact: the same canonical encoding as
+/// [`canonical_fact_fingerprint`], with the core `Position` fields converted
+/// to the kit's `b.c.s[.p]` string form so both sides of the evidence
+/// boundary produce byte-identical output.
+pub fn fact_fingerprint(fact: &Fact) -> String {
+    let true_from = fact.true_from.to_string();
+    let true_until = fact.true_until.as_ref().map(|p| p.to_string());
+    let revealed_at = fact.revealed_at.to_string();
+    let when = fact.when.as_ref().map(|w| w.0.clone());
+    let known_by: Vec<String> = fact
+        .known_by
+        .iter()
+        .map(|e| e.as_str().to_string())
+        .collect();
+    canonical_fact_fingerprint(&PublicFactFields {
+        subject: fact.subject.as_str(),
+        predicate: fact.predicate.as_str(),
+        object: &fact.object,
+        true_from: &true_from,
+        true_until: true_until.as_deref(),
+        revealed_at: &revealed_at,
+        known_by,
+        provenance: &fact.provenance,
+        confidence: fact.confidence,
+        when: when.as_deref(),
+    })
 }
 
 /// Derived (never stored) status of a note's target, computed fresh on
@@ -249,8 +302,13 @@ fn validate_row(row: &TranslatorNoteRow) -> Result<()> {
 }
 
 /// Read a return file with the shared safety rules: regular files only (no
-/// symlinks or special files), bounded size, valid UTF-8.
+/// symlinks or special files), bounded size, valid UTF-8. The regular-type
+/// and size checks are repeated on the OPEN file descriptor (closing the
+/// stat→read swap window of the old symlink_metadata-only check), and the
+/// read itself is bounded to `MAX_NOTES_FILE_BYTES + 1` so a swapped-in
+/// file can never cause an unbounded read.
 fn read_notes_file(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
     let meta =
         std::fs::symlink_metadata(path).with_context(|| format!("stat {}", path.display()))?;
     if !meta.is_file() {
@@ -259,13 +317,33 @@ fn read_notes_file(path: &Path) -> Result<Vec<u8>> {
             path.display()
         );
     }
-    if meta.len() > MAX_NOTES_FILE_BYTES {
+    let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let open_meta = file
+        .metadata()
+        .with_context(|| format!("stat {}", path.display()))?;
+    if !open_meta.is_file() {
+        bail!(
+            "{} is not a regular file; translator returns must not contain links or special files",
+            path.display()
+        );
+    }
+    if open_meta.len() > MAX_NOTES_FILE_BYTES {
         bail!(
             "{} exceeds the {MAX_NOTES_FILE_BYTES}-byte translator-returns limit",
             path.display()
         );
     }
-    std::fs::read(path).with_context(|| format!("reading {}", path.display()))
+    let mut bytes = Vec::new();
+    file.take(MAX_NOTES_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("reading {}", path.display()))?;
+    if bytes.len() as u64 > MAX_NOTES_FILE_BYTES {
+        bail!(
+            "{} exceeds the {MAX_NOTES_FILE_BYTES}-byte translator-returns limit",
+            path.display()
+        );
+    }
+    Ok(bytes)
 }
 
 /// Import a validated return file into the open project's Author review

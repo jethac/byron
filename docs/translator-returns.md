@@ -41,20 +41,51 @@ carry the fingerprint of the fact as the translator saw it:
 ```
 
 The fingerprint is canonical JSON over the fact's **public semantic
-fields only** — subject, predicate, object, true_from, true_until,
-revealed_at, known_by (order-normalized), provenance, confidence and
-when. The private author-only `note` column and the redundant id are
-excluded, so a translator-side producer can recompute it from a scoped
-kit (scoped kits gate fact notes out). The same function
-(`byron_studio::translator_returns::fact_fingerprint`) is used to derive
+fields only**. The private author-only `note` and the redundant `id`
+are excluded, so a translator-side producer can recompute it from a
+scoped kit (scoped kits gate fact notes out). The same function
+(`byron_studio::translator_returns::canonical_fact_fingerprint`) derives
 status on every read, so the evidence can never be interpreted two ways.
+
+#### Exact producer recipe (v1, pinned)
+
+Take the fact's row from the kit's `facts.jsonl` (the `WireFact` wire
+encoding) and build one JSON object with **exactly** these keys:
+
+| key | encoding |
+|---|---|
+| `confidence` | the row's `confidence` string, verbatim (`"asserted"`, `"proposed"` or `"disputed"`) |
+| `known_by` | the row's `known_by` array of entity-id strings, **sorted lexicographically** (order-normalized; duplicates kept as-is) |
+| `object` | the row's `object` value, verbatim: `{"literal":"…"}` or `{"entity":"<entity id>"}` |
+| `predicate` | the row's `predicate` string |
+| `provenance` | the row's `provenance` value, verbatim core serde: `"author"`, `{"imported":{"source":"…"}}` or `{"extracted":{"model":"…","chunk":…}}` |
+| `revealed_at` | the row's position **string** `b.c.s[.p]` (e.g. `"1.1.2"`) |
+| `subject` | the row's `subject` entity-id string |
+| `true_from` | the row's position string `b.c.s[.p]` |
+| `true_until` | the row's position string, or `null` when open-ended |
+| `when` | the row's `when` string (in-world time label), or `null` |
+
+Serialize the object **compact, with the keys sorted
+lexicographically** — the canonical form is the single-line string
+
+```
+{"confidence":…,"known_by":…,"object":…,"predicate":…,"provenance":…,"revealed_at":…,"subject":…,"true_from":…,"true_until":…,"when":…}
+```
+
+(No whitespace; `serde_json`'s default map order and the order
+JavaScript's `JSON.stringify` yields after sorting keys both produce it.)
+Positions are the kit's `b.c.s[.p]` strings — the same encoding
+`Position::to_string()` produces author-side, so the producer-side and
+author-side fingerprints are byte-identical. A producer needs nothing
+but the kit file: no author store, no private fields.
 
 ## Import semantics
 
 * **Validation first, then one atomic transaction.** The whole file is
-  read and validated (regular file, no symlinks or special files, ≤ 4
-  MiB, valid UTF-8, every row schema-valid) before anything is written;
-  any rejection leaves the project verbatim.
+  read and validated (regular file — re-checked on the open file
+  descriptor — no symlinks or special files, ≤ 4 MiB with the read
+  itself bounded to 4 MiB + 1, valid UTF-8, every row schema-valid)
+  before anything is written; any rejection leaves the project verbatim.
 * **Queue mapping.** Note `X` becomes the queue proposal
   `translator_note:X` of kind `translator_note`. The stored payload is
   the immutable note content (`note_id`, `target_kind`, `target_id`,

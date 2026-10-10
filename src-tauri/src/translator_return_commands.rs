@@ -52,12 +52,15 @@ fn with_bound_project<R>(
     op(project).map_err(|error| error.to_string())
 }
 
+/// Validate that a wire argument is nonempty while preserving its EXACT
+/// bytes (#98 corrective M3): a file path with meaningful leading/trailing
+/// spaces is a legal filesystem path, and trimming it would silently break
+/// both the import and the canonical project binding.
 fn string_arg(value: &str, name: &str) -> Result<String, String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
+    if value.trim().is_empty() {
         return Err(format!("{name} must not be empty"));
     }
-    Ok(trimmed.to_string())
+    Ok(value.to_string())
 }
 
 /// The import report plus the fresh snapshot, mirroring the kit-import

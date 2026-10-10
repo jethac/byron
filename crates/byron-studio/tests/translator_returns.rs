@@ -8,10 +8,10 @@
 use byron_core::repo::queue::{ProposalRecord, ProposalStatus};
 use byron_core::testkit;
 use byron_studio::translator_returns::{
-    self, fact_fingerprint, list_translator_notes, TranslatorNoteDecision, TranslatorTargetStatus,
-    TRANSLATOR_NOTE_KIND,
+    self, canonical_fact_fingerprint, fact_fingerprint, list_translator_notes, PublicFactFields,
+    TranslatorNoteDecision, TranslatorTargetStatus, TRANSLATOR_NOTE_KIND,
 };
-use byron_studio::{Entity, Fact, ProposalId, Scope, Store};
+use byron_studio::{Confidence, Entity, Fact, FactObject, ProposalId, Provenance, Scope, Store};
 
 fn row(id: &str, target_kind: &str, target_id: &str, note: &str) -> String {
     format!(
@@ -272,6 +272,148 @@ fn canonical_fact_fingerprint_is_stable_and_changes_with_public_edits_only() {
     assert_ne!(base, fact_fingerprint(&object));
 
     let _ = &store;
+}
+
+#[test]
+fn fingerprint_is_reproducible_from_an_exported_kit_wire_row() {
+    // The producer boundary (corrective ruling I2): a translator-side
+    // producer sees only the kit's `facts.jsonl` rows (`WireFact` wire
+    // encoding — position STRINGS, no private note). The evidence it
+    // computes from that row must be byte-identical to the reader-side
+    // fingerprint of the stored fact.
+    let (store, fact, _chunk_id, _scene) = world();
+    let kit = tempfile::tempdir().unwrap();
+    byron_formats::export_series(
+        &store,
+        &byron_studio::Scope::Translator {
+            upto: byron_studio::Position::end_of_chapter(1, 40),
+            redact: Default::default(),
+        },
+        &kit.path().join("translator-kit"),
+    )
+    .unwrap();
+
+    // Read the kit row as plain JSON — exactly what an external producer
+    // can do — and compute the documented recipe from it (no author helper,
+    // no Fact, no private fields).
+    let raw = std::fs::read_to_string(kit.path().join("translator-kit/facts.jsonl")).unwrap();
+    let rows: Vec<serde_json::Value> = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let wire = rows
+        .iter()
+        .find(|r| r["id"] == fact.id.0.as_str())
+        .unwrap_or_else(|| panic!("fact {} missing from the exported kit", fact.id.0));
+    assert!(
+        wire.get("note").is_some(),
+        "the wire row shape is the real producer input"
+    );
+    let mut known_by: Vec<String> = wire["known_by"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    known_by.sort();
+    let evidence = serde_json::json!({
+        "confidence": wire["confidence"],
+        "known_by": known_by,
+        "object": wire["object"],
+        "predicate": wire["predicate"],
+        "provenance": wire["provenance"],
+        "revealed_at": wire["revealed_at"],
+        "subject": wire["subject"],
+        "true_from": wire["true_from"],
+        "true_until": wire["true_until"],
+        "when": wire["when"],
+    })
+    .to_string();
+    assert_eq!(
+        evidence,
+        fact_fingerprint(&fact),
+        "producer-side (kit row) and author-side (stored fact) fingerprints are byte-identical"
+    );
+
+    // The producer's evidence imports as Verified.
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_notes(
+        dir.path(),
+        "returns.jsonl",
+        &[row_with_extra(
+            "tn-wire",
+            "fact",
+            &fact.id.0,
+            "Producer evidence from the kit row.",
+            &format!(
+                r#""expect":{{"fact_fingerprint":{}}}"#,
+                serde_json::to_string(&evidence).unwrap()
+            ),
+        )],
+    );
+    translator_returns::import_translator_notes(&store, &path).unwrap();
+    assert_eq!(
+        view_by_id(&store, "translator_note:tn-wire").target_status,
+        TranslatorTargetStatus::Verified
+    );
+
+    // A PRIVATE note edit does not invalidate the producer's evidence.
+    let mut noted = fact.clone();
+    noted.note = "private research detail".into();
+    store.insert_fact(&noted).unwrap();
+    assert_eq!(
+        view_by_id(&store, "translator_note:tn-wire").target_status,
+        TranslatorTargetStatus::Verified,
+        "the private/redacted note is excluded from the canonical encoding"
+    );
+
+    // A PUBLIC edit is detected against the same producer evidence.
+    let mut edited = fact.clone();
+    edited.object = byron_core::FactObject::Literal("adrift".into());
+    store.insert_fact(&edited).unwrap();
+    assert_eq!(
+        view_by_id(&store, "translator_note:tn-wire").target_status,
+        TranslatorTargetStatus::Edited
+    );
+}
+
+#[test]
+fn canonical_fingerprint_encoding_is_pinned_for_producers() {
+    // The exact canonical string the format pins (docs/translator-returns.md):
+    // compact JSON, lexicographic key order, position strings, snake_case
+    // enums, `known_by` order-normalized, `true_until`/`when` null-able.
+    let provenance = Provenance::Imported {
+        source: "source-canon".into(),
+    };
+    let fields = PublicFactFields {
+        subject: "e-pilot",
+        predicate: "status",
+        object: &FactObject::Literal("missing".into()),
+        true_from: "1.1.1",
+        true_until: None,
+        revealed_at: "1.2.0",
+        known_by: vec!["e-bob".into(), "e-alice".into()],
+        provenance: &provenance,
+        confidence: Confidence::Asserted,
+        when: Some("operation-uresu"),
+    };
+    assert_eq!(
+        canonical_fact_fingerprint(&fields),
+        r#"{"confidence":"asserted","known_by":["e-alice","e-bob"],"object":{"literal":"missing"},"predicate":"status","provenance":{"imported":{"source":"source-canon"}},"revealed_at":"1.2.0","subject":"e-pilot","true_from":"1.1.1","true_until":null,"when":"operation-uresu"}"#
+    );
+    // Entity objects and open-ended nulls encode the same pinned way.
+    let entity = FactObject::Entity(byron_studio::EntityId::from_string("e-tavern"));
+    let fields = PublicFactFields {
+        object: &entity,
+        true_until: Some("2.1.0"),
+        when: None,
+        ..fields
+    };
+    assert_eq!(
+        canonical_fact_fingerprint(&fields),
+        r#"{"confidence":"asserted","known_by":["e-alice","e-bob"],"object":{"entity":"e-tavern"},"predicate":"status","provenance":{"imported":{"source":"source-canon"}},"revealed_at":"1.2.0","subject":"e-pilot","true_from":"1.1.1","true_until":"2.1.0","when":null}"#
+    );
 }
 
 #[test]
