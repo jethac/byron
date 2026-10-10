@@ -398,6 +398,17 @@ impl StudioProject {
                     .context("An active thread needs an opening position")?,
             )?;
         }
+        // TDD 3.4 keeps the payoff date optional, so a supplied paid_at is
+        // validated and ordered rather than required. It must be a canon
+        // position (no paragraph index) and never precede the opening.
+        if let Some(paid_at) = thread.paid_at {
+            validate_position(paid_at)?;
+            if let Some(opened_at) = thread.opened_at {
+                if paid_at < opened_at {
+                    bail!("The payoff position must not precede the opening position");
+                }
+            }
+        }
         for id in &thread.entities {
             self.require_entity(id)?;
         }
