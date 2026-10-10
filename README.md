@@ -25,16 +25,28 @@ phases, selection annotations, and an annotation review queue. Rust integration
 tests exercise persistence, source separation, and real Tauri IPC. Frontend tests
 cover save failures, typing during saves, and navigation guards.
 
-The CLI and formats crate implement project/import/export operations, lossless
-Markdown publishing, Author archives, and scoped kits. Import rollback, append
+The CLI and desktop Kits panel implement project/import/export operations,
+Markdown/HTML/DOCX publishing, Author archives, and scoped kits. Markdown preserves
+saved scene text bytes; HTML and DOCX preserve paragraphs, Unicode, and whitespace
+in reading formats. Real browser and LibreOffice checks supplement artifact tests.
+Import rollback, append
 positions, partial-scene bounds, and name privacy have regression coverage in
 [#14](https://github.com/jethac/byron/issues/14). The Git and provider crates have
-tested checkpoint/log/diff and optional HTTP adapter APIs. Desktop Kits and
-Providers panels remain placeholders: desktop import/export, publishing,
-checkpoint controls, and model assistance are not yet integrated. HTML/DOCX
-publishing remains pending. A Linux development AppImage builds; packaged GUI
-workflow validation and release packaging remain pending. The embedding crate is
-still a placeholder. The design documents include further planned functionality.
+tested checkpoint/log/diff and optional HTTP adapter APIs. Desktop checkpoint,
+history, and pending-diff controls are integrated; pending diffs reflect current
+saved prose and canon. File operations stop if a save fails, newer typing remains
+unsaved, or the project/scene changes while saving.
+
+Provider assistance, crash recovery, safe checkpoint restore, and explicit fix-it
+divergence decisions are still being implemented in
+[#2](https://github.com/jethac/byron/issues/2),
+[#94](https://github.com/jethac/byron/issues/94), and
+[#95](https://github.com/jethac/byron/issues/95). The writing layout correction in
+[#96](https://github.com/jethac/byron/issues/96) is under independent review.
+Development AppImages build, and native writing/save/reopen has been exercised
+with disposable synthetic projects. Verification of the final combined packaged
+workflow remains pending. The embedding crate remains a placeholder; the design
+documents include further planned functionality.
 
 This is a development checkout, not a completed release. Follow
 [#21](https://github.com/jethac/byron/issues/21) for desktop corrections and
@@ -64,8 +76,8 @@ custom-protocol build embeds them. Frontend checks and a native development buil
 npm run typecheck
 npm run lint
 npm test -- --run
-npm run tauri:build -- --debug --no-bundle
-npm run tauri:build -- --debug --bundles appimage
+CARGO_TARGET_DIR="$PWD/src-tauri/target" npm run tauri:build -- --debug --no-bundle
+CARGO_TARGET_DIR="$PWD/src-tauri/target" npm run tauri:build -- --debug --bundles appimage
 ```
 
 The native executable is `byron-desktop`; the CLI executable is `byron`.
@@ -79,7 +91,7 @@ do not require model calls.
 crates/byron-core/       Canon models, SQLite repositories, scoped retrieval, checker
 crates/byron-studio/     Durable author services, project snapshots, forks, annotations
 crates/byron-cli/        Command-line adapter
-crates/byron-formats/    Project interchange and Markdown import/publish
+crates/byron-formats/    Project interchange, Markdown import, Markdown/HTML/DOCX publish
 crates/byron-git/        Local checkpoint, log, and diff APIs
 crates/byron-providers/  Optional provider adapters and role configuration
 crates/byron-embed/      Embedding placeholder
