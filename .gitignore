@@ -5,3 +5,5 @@ dist/
 *.db-wal
 *.db-shm
 .env
+.worktrees/
+.delivery/
