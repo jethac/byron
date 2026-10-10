@@ -12,6 +12,9 @@ pub mod translator_return_commands;
 pub fn invoke_handler<R: tauri::Runtime>(
 ) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
+        crate::translator_return_commands::import_translator_notes,
+        crate::translator_return_commands::list_translator_notes,
+        crate::translator_return_commands::decide_translator_note,
         crate::commands::create_series,
         crate::commands::open_series,
         crate::commands::get_snapshot,

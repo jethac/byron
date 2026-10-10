@@ -4,7 +4,6 @@
 //! Wire shapes here are the contract the frontend codes against.
 
 use byron_lib::commands::*;
-use byron_lib::translator_return_commands::*;
 use serde_json::{json, Value};
 use tauri::{
     ipc::{CallbackFn, InvokeBody},
@@ -32,20 +31,7 @@ fn invoke(view: &WebviewWindow<MockRuntime>, command: &str, body: Value) -> Resu
 fn app() -> tauri::App<MockRuntime> {
     mock_builder()
         .manage(StudioState::new())
-        .invoke_handler(tauri::generate_handler![
-            create_series,
-            create_scene,
-            save_scene,
-            upsert_entity,
-            upsert_fact,
-            export_kit,
-            import_kit,
-            open_series,
-            get_snapshot,
-            import_translator_notes,
-            list_translator_notes,
-            decide_translator_note,
-        ])
+        .invoke_handler(byron_lib::invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap()
 }
