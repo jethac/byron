@@ -100,23 +100,62 @@ const JOURNAL_DEBOUNCE_MS = 300;
 let journalTimer: ReturnType<typeof setTimeout> | null = null;
 /** Serial journal queue: each job runs after the previous one settles. */
 let journalQueue: Promise<void> = Promise.resolve();
+
+/** The origin of a journal operation: every entry is per project + scene. */
+interface JournalScope {
+  path: string;
+  sceneId: SceneId;
+}
+
+function scopeKey(scope: JournalScope): string {
+  return `${scope.path}|${scope.sceneId}`;
+}
+
 /**
- * The generation of the active scene's journal entry the frontend last saw
- * (0 = known absent, null = unknown: read before writing).
+ * The generation of each (project, scene) journal entry the frontend last
+ * saw (0 = known absent, null = unknown: read before writing). Tokens are
+ * scoped per project+scene — a generation seen for one scene can never be
+ * spent on another (the reported S1→S2 generation collision), and `reset()`
+ * clears the map so a closed project's tokens never leak into a fresh
+ * session.
  */
-let journalGeneration: number | null = null;
+const journalGenerations = new Map<string, number | null>();
+
+function scopedGeneration(scope: JournalScope): number | null {
+  return journalGenerations.get(scopeKey(scope)) ?? null;
+}
+
+function setScopedGeneration(scope: JournalScope, generation: number | null): void {
+  journalGenerations.set(scopeKey(scope), generation);
+}
 
 function journalPath(): string | null {
   return useProjectStore.getState().project?.path ?? null;
 }
 
-function setJournal(state: { journalState: JournalState; journalError: string | null }): void {
-  useEditorStore.setState(state);
+/** The scope the desk is currently showing. */
+function scopeIsActive(scope: JournalScope): boolean {
+  return (
+    useEditorStore.getState().activeSceneId === scope.sceneId &&
+    journalPath() === scope.path
+  );
 }
 
-function journalFailed(error: unknown): void {
-  journalGeneration = null;
-  setJournal({
+/**
+ * Journal liveness belongs to the scene it is about: a late write for a
+ * previous scene or project must never flip the current desk's status,
+ * error or recovery display.
+ */
+function setScopedJournal(
+  scope: JournalScope,
+  state: { journalState: JournalState; journalError: string | null },
+): void {
+  if (scopeIsActive(scope)) useEditorStore.setState(state);
+}
+
+function journalFailed(scope: JournalScope, error: unknown): void {
+  setScopedGeneration(scope, null);
+  setScopedJournal(scope, {
     journalState: 'failed',
     journalError: error instanceof Error ? error.message : String(error),
   });
@@ -129,55 +168,57 @@ function enqueueJournal(job: () => Promise<void>): void {
 }
 
 /**
- * Journals the current draft with CAS + one re-sync retry. The debounced
+ * Journals one captured draft with CAS + one re-sync retry. Every queued
+ * write captures its origin scope, draft and confirmed base at ENQUEUE
+ * time, so a job queued for one scene can never re-read another scene when
+ * it executes (the reported post-save/navigation erasure). The debounced
  * timer is only a trigger: durability comes from this write, so it always
- * carries the newest draft, base and generation.
+ * carries the newest draft, base and generation captured for its scene.
  */
-function journalWriteJob(): () => Promise<void> {
+function journalWriteJob(scope: JournalScope, draft: string, baseText: string): () => Promise<void> {
   return async () => {
-    const state = useEditorStore.getState();
-    const path = journalPath();
-    if (!state.activeSceneId || !path) return;
-    const { activeSceneId, draft, savedText } = state;
-    setJournal({ journalState: 'pending', journalError: null });
+    setScopedJournal(scope, { journalState: 'pending', journalError: null });
     try {
-      let expected = journalGeneration;
+      let expected = scopedGeneration(scope);
       if (expected === null) {
-        const current = await getRecoveryApi().journalRead(path, activeSceneId);
+        const current = await getRecoveryApi().journalRead(scope.path, scope.sceneId);
         expected = current ? current.generation : 0;
-        journalGeneration = expected;
+        setScopedGeneration(scope, expected);
       }
       const written = await getRecoveryApi().journalRecord(
-        path,
-        activeSceneId,
+        scope.path,
+        scope.sceneId,
         draft,
-        savedText,
+        baseText,
         expected,
       );
-      journalGeneration = written.generation;
-      setJournal({ journalState: 'idle', journalError: null });
+      setScopedGeneration(scope, written.generation);
+      setScopedJournal(scope, { journalState: 'idle', journalError: null });
     } catch {
       // CAS conflict or IO failure: re-sync once so the newest draft still
       // lands; a conflict means a newer entry exists — never blind-overwrite.
       try {
-        const current = await getRecoveryApi().journalRead(path, activeSceneId);
+        const current = await getRecoveryApi().journalRead(scope.path, scope.sceneId);
         const expected = current ? current.generation : 0;
-        if (current && current.draft === draft) {
-          journalGeneration = current.generation;
-          setJournal({ journalState: 'idle', journalError: null });
+        // Adopt the stored entry only when it IS this draft AND it was
+        // typed on the same confirmed base; a same-text entry over a moved
+        // base is re-recorded so the journal keeps the true base (M2).
+        if (current && current.draft === draft && current.base_text === baseText) {
+          setScopedGeneration(scope, current.generation);
+          setScopedJournal(scope, { journalState: 'idle', journalError: null });
           return;
         }
         const written = await getRecoveryApi().journalRecord(
-          path,
-          activeSceneId,
+          scope.path,
+          scope.sceneId,
           draft,
-          savedText,
+          baseText,
           expected,
         );
-        journalGeneration = written.generation;
-        setJournal({ journalState: 'idle', journalError: null });
+        setScopedGeneration(scope, written.generation);
+        setScopedJournal(scope, { journalState: 'idle', journalError: null });
       } catch (retryError) {
-        journalFailed(retryError);
+        journalFailed(scope, retryError);
       }
     }
   };
@@ -186,53 +227,50 @@ function journalWriteJob(): () => Promise<void> {
 /**
  * Cleanup after a confirmed clean save: after every earlier journal write
  * has settled, read the entry and drop it only when its content is the
- * confirmed text — via its exact generation, never equality alone.
+ * confirmed text — via its exact generation, never equality alone. The
+ * scoped token reflects the outcome: absent (0) after a successful removal
+ * (M1), the entry's current generation otherwise.
  */
-function journalCleanupJob(sceneId: SceneId, projectPath: string, savedText: string): () => Promise<void> {
+function journalCleanupJob(scope: JournalScope, savedText: string): () => Promise<void> {
   return async () => {
-    setJournal({ journalState: 'pending', journalError: null });
+    setScopedJournal(scope, { journalState: 'pending', journalError: null });
     try {
-      const current = await getRecoveryApi().journalRead(projectPath, sceneId);
+      const current = await getRecoveryApi().journalRead(scope.path, scope.sceneId);
       if (current && current.draft === savedText) {
-        const removed = await getRecoveryApi().journalDiscard(projectPath, sceneId, current.generation);
-        if (!removed) {
-          // The entry was replaced meanwhile; its content differs from the
-          // saved text, so it stays journaled.
-          setJournal({ journalState: 'idle', journalError: null });
-          return;
-        }
+        const removed = await getRecoveryApi().journalDiscard(scope.path, scope.sceneId, current.generation);
+        setScopedGeneration(scope, removed ? 0 : current.generation);
+      } else {
+        setScopedGeneration(scope, current ? current.generation : 0);
       }
-      journalGeneration = current ? journalGeneration : 0;
-      setJournal({ journalState: 'idle', journalError: null });
+      setScopedJournal(scope, { journalState: 'idle', journalError: null });
     } catch (error) {
-      journalFailed(error);
+      journalFailed(scope, error);
     }
   };
 }
 
 function journalDiscardJob(
-  sceneId: SceneId,
-  projectPath: string,
+  scope: JournalScope,
   expectedGeneration: number | null,
 ): () => Promise<void> {
   return async () => {
-    setJournal({ journalState: 'pending', journalError: null });
+    setScopedJournal(scope, { journalState: 'pending', journalError: null });
     try {
       let expected = expectedGeneration;
       if (expected === null) {
-        // The decision is happening now, but the entry's generation is
-        // unknown (e.g. after a failed write): sync first, then discard
-        // with the current generation. A replacement written between the
-        // read and the discard is protected by the backend's CAS.
-        const current = await getRecoveryApi().journalRead(projectPath, sceneId);
+        // Explicit author decisions (navigation/markSaved discards) run
+        // after earlier journal writes have settled and re-sync the entry's
+        // then-current generation, so a preceding write's generation bump
+        // can never refuse the author's decision.
+        const current = await getRecoveryApi().journalRead(scope.path, scope.sceneId);
         expected = current ? current.generation : 0;
-        journalGeneration = expected;
+        setScopedGeneration(scope, expected);
       }
-      const removed = await getRecoveryApi().journalDiscard(projectPath, sceneId, expected);
-      if (removed) journalGeneration = 0;
-      setJournal({ journalState: 'idle', journalError: null });
+      const removed = await getRecoveryApi().journalDiscard(scope.path, scope.sceneId, expected);
+      if (removed) setScopedGeneration(scope, 0);
+      setScopedJournal(scope, { journalState: 'idle', journalError: null });
     } catch (error) {
-      journalFailed(error);
+      journalFailed(scope, error);
     }
   };
 }
@@ -241,7 +279,14 @@ function scheduleJournal(): void {
   if (journalTimer) clearTimeout(journalTimer);
   journalTimer = setTimeout(() => {
     journalTimer = null;
-    enqueueJournal(journalWriteJob());
+    // Capture origin, draft and base NOW: the queued write journals exactly
+    // this scene's draft even if the desk moves before the job executes.
+    const path = useProjectStore.getState().project?.path;
+    const state = useEditorStore.getState();
+    if (!path || !state.activeSceneId) return;
+    enqueueJournal(
+      journalWriteJob({ path, sceneId: state.activeSceneId }, state.draft, state.savedText),
+    );
   }, JOURNAL_DEBOUNCE_MS);
 }
 
@@ -271,6 +316,8 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set({ pendingNavigation: scene.id });
       return false;
     }
+    // A pending debounced write belongs to the previous scene's typing.
+    cancelScheduledJournal();
     set({
       activeSceneId: scene.id,
       activeSceneTitle: scene.title,
@@ -320,16 +367,16 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   confirmNavigation() {
-    const { pendingNavigation, activeSceneId, recovery } = get();
+    const { pendingNavigation, activeSceneId } = get();
     if (!pendingNavigation) return;
-    // The author explicitly abandoned this scene's unsaved work. The
-    // discard carries the exact generation the offer was read against and
-    // runs after all earlier journal writes have settled.
     const projectPath = journalPath();
     if (activeSceneId && projectPath) {
-      const expected =
-        recovery?.scene_id === activeSceneId ? recovery.generation : journalGeneration;
-      enqueueJournal(journalDiscardJob(activeSceneId, projectPath, expected));
+      // The author explicitly abandoned this scene's unsaved work. The
+      // discard runs after all earlier journal writes have settled and
+      // re-syncs the entry's then-current generation, so an earlier write
+      // can never resurrect the abandoned draft.
+      cancelScheduledJournal();
+      enqueueJournal(journalDiscardJob({ path: projectPath, sceneId: activeSceneId }, null));
     }
     set({
       activeSceneId: pendingNavigation,
@@ -354,14 +401,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   markSaved(text) {
     // Explicit adoption (e.g. the fork "discard and continue" choice):
-    // nothing of this scene stays pending for recovery. Generation-guarded
-    // and sequenced after earlier journal writes.
-    const { activeSceneId, recovery } = get();
+    // nothing of this scene stays pending for recovery. Sequenced after
+    // earlier journal writes and re-synced, and the abandoned typing's
+    // debounce is cancelled so it can never re-journal afterwards.
+    const { activeSceneId } = get();
     const projectPath = journalPath();
     if (activeSceneId && projectPath) {
-      const expected =
-        recovery?.scene_id === activeSceneId ? recovery.generation : journalGeneration;
-      enqueueJournal(journalDiscardJob(activeSceneId, projectPath, expected));
+      cancelScheduledJournal();
+      enqueueJournal(journalDiscardJob({ path: projectPath, sceneId: activeSceneId }, null));
     }
     set({ savedText: text, draft: text, saveState: 'clean', saveError: null, recovery: null });
   },
@@ -369,9 +416,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   reset() {
     // Journal entries are durable app data keyed by project+scene: closing
     // or switching projects never discards them, so a later open can still
-    // offer an explicit Restore/Discard.
+    // offer an explicit Restore/Discard. The scoped tokens are dropped with
+    // the session: a late completion can land its write, but it can never
+    // spend a closed session's generation in a fresh one.
     cancelScheduledJournal();
-    journalGeneration = null;
+    journalGenerations.clear();
     set({
       activeSceneId: null,
       activeSceneTitle: '',
@@ -387,15 +436,22 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   setRecovery(record) {
-    // Track the offered entry's generation: restores and discards use it
-    // as their compare-and-swap token.
-    journalGeneration = record ? record.generation : 0;
+    // Track the offered entry's generation — scoped to the project+scene
+    // the offer belongs to; restores and discards use it as their
+    // compare-and-swap token.
+    const path = useProjectStore.getState().project?.path;
+    const sceneId = record ? record.scene_id : get().activeSceneId;
+    if (path && sceneId) {
+      setScopedGeneration({ path, sceneId }, record ? record.generation : 0);
+    }
     set({ recovery: record, journalError: null });
   },
 
   setJournalError(message) {
     if (message) {
-      journalGeneration = null;
+      const path = useProjectStore.getState().project?.path;
+      const sceneId = get().activeSceneId;
+      if (path && sceneId) setScopedGeneration({ path, sceneId }, null);
       set({ journalState: 'failed', journalError: message });
     } else {
       set({ journalError: null });
@@ -403,18 +459,27 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   restoreRecovery() {
-    const { recovery } = get();
-    if (!recovery) return;
+    const { recovery, activeSceneId } = get();
+    const projectPath = journalPath();
+    if (!recovery || !activeSceneId || !projectPath) return;
     set({ draft: recovery.draft, saveState: 'dirty', saveError: null, recovery: null });
     // Keep the journal current with the restored draft right away: the
-    // queued CAS write carries the offered entry's generation.
-    enqueueJournal(journalWriteJob());
+    // queued CAS write captures the restored draft and its base at enqueue
+    // and carries the offered entry's generation.
+    enqueueJournal(
+      journalWriteJob(
+        { path: projectPath, sceneId: activeSceneId },
+        recovery.draft,
+        recovery.base_text,
+      ),
+    );
   },
 
   async discardRecovery() {
     const { recovery, activeSceneId } = get();
     const projectPath = journalPath();
     if (!recovery || !activeSceneId || !projectPath) return;
+    const scope = { path: projectPath, sceneId: activeSceneId };
     try {
       const removed = await getRecoveryApi().journalDiscard(
         projectPath,
@@ -422,17 +487,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         recovery.generation,
       );
       if (removed) {
-        journalGeneration = 0;
+        setScopedGeneration(scope, 0);
         set({ recovery: null, journalState: 'idle', journalError: null });
       } else {
         // The entry was replaced meanwhile: refresh the offer from disk.
         const current = await getRecoveryApi().journalRead(projectPath, activeSceneId);
-        journalGeneration = current ? current.generation : 0;
+        setScopedGeneration(scope, current ? current.generation : 0);
         set({ recovery: current, journalState: 'idle', journalError: null });
       }
     } catch (error) {
       // The entry survived; keep offering it and surface the failure.
-      journalGeneration = null;
+      setScopedGeneration(scope, null);
       set({
         journalState: 'failed',
         journalError: error instanceof Error ? error.message : String(error),
@@ -480,28 +545,40 @@ async function persist(
           saveError: null,
         });
         // Journal upkeep, ordered so newer typing can never be erased: a
-        // still-dirty editor is journaled immediately (the debounce is
-        // never treated as already durable), and a clean save's cleanup
-        // runs after every earlier write has settled, only via the entry's
-        // exact generation. A failed save never reaches either branch.
+        // still-dirty editor is journaled immediately with the draft and
+        // origin captured AT THIS POINT (the debounce is never treated as
+        // already durable), and a clean save's cleanup runs after every
+        // earlier write has settled, only via the entry's exact generation.
+        // A failed save never reaches either branch. Capturing here — not
+        // at job execution — means a scene or project switch can never
+        // retarget these jobs at another scene's entry.
         cancelScheduledJournal();
-        if (s.draft !== savedText) {
-          enqueueJournal(journalWriteJob());
-        } else if (projectPath !== null) {
-          enqueueJournal(journalCleanupJob(activeSceneId, projectPath, savedText));
+        if (projectPath !== null && activeSceneId !== null) {
+          if (s.draft !== savedText) {
+            enqueueJournal(
+              journalWriteJob({ path: projectPath, sceneId: activeSceneId }, s.draft, savedText),
+            );
+          } else {
+            enqueueJournal(journalCleanupJob({ path: projectPath, sceneId: activeSceneId }, savedText));
+          }
         }
       }
     }
     return true;
   } catch (error) {
     // Failed save: keep the draft exactly as the author left it, and keep
-    // the journal current so a crash cannot lose it either.
+    // the journal current so a crash cannot lose it either. The capture is
+    // the scene/draft this save belonged to, not whatever the desk shows.
     set({
       saveState: 'error',
       saveError: error instanceof Error ? error.message : String(error),
     });
     cancelScheduledJournal();
-    enqueueJournal(journalWriteJob());
+    if (activeSceneId && projectPath !== null) {
+      enqueueJournal(
+        journalWriteJob({ path: projectPath, sceneId: activeSceneId }, get().draft, get().savedText),
+      );
+    }
     return false;
   }
 }

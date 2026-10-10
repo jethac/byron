@@ -5,7 +5,7 @@
  * Restore (#94) copies one checkpoint into a NEW project directory — the
  * running project is never reset or checked out.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Input } from '@jethac/tools-frontend-stack/ui';
 import { getApi } from '../stores/apiHolder';
 import { getRecoveryApi } from '../stores/recoveryApiHolder';
@@ -22,6 +22,11 @@ function checkpointDate(timestamp: number): string {
   return new Date(timestamp * 1000).toISOString().slice(0, 10);
 }
 
+/** The byron-git "project has no history yet" failure (fresh or restored
+ * project without a first checkpoint): an ordinary empty state, not an
+ * internal error. */
+const NO_REPOSITORY_PATTERN = /no repository at .+; run init or checkpoint first/;
+
 export function CheckpointHistory() {
   const [message, setMessage] = useState('');
   const [entries, setEntries] = useState<Checkpoint[]>([]);
@@ -33,18 +38,51 @@ export function CheckpointHistory() {
   const [destination, setDestination] = useState('');
   const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [emptyHistory, setEmptyHistory] = useState(false);
+  // Panels stay mounted across forks/restores, so history is keyed to the
+  // canonical active project identity and reloaded on change.
+  const projectPath = useProjectStore((s) => s.project?.path ?? null);
+  const loadGeneration = useRef(0);
 
   const loadLog = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     try {
-      setEntries(await getApi().checkpointLog(50));
+      const log = await getApi().checkpointLog(50);
+      if (generation !== loadGeneration.current) return; // stale response
+      setEntries(log);
+      setEmptyHistory(log.length === 0);
+      setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (generation !== loadGeneration.current) return; // stale response
+      const messageText = e instanceof Error ? e.message : String(e);
+      if (NO_REPOSITORY_PATTERN.test(messageText)) {
+        // No first checkpoint yet: an ordinary empty-history state.
+        setEntries([]);
+        setEmptyHistory(true);
+        setError(null);
+      } else {
+        setError(messageText);
+      }
     }
   }, []);
 
   useEffect(() => {
+    // Project identity changed (open, fork, restore into a copy): drop
+    // everything the previous project showed and load this project's own
+    // history. In-flight loads of the previous project are invalidated.
+    loadGeneration.current += 1;
+    setEntries([]);
+    setReport(null);
+    setDiff(null);
+    setError(null);
+    setRestoreTarget(null);
+    setRestoreError(null);
+    setEmptyHistory(false);
     void loadLog();
-  }, [loadLog]);
+    return () => {
+      loadGeneration.current += 1;
+    };
+  }, [projectPath, loadLog]);
 
   const checkpoint = async () => {
     const trimmed = message.trim();
@@ -54,6 +92,7 @@ export function CheckpointHistory() {
     }
     setBusy(true);
     setError(null);
+    const projectAtStart = useProjectStore.getState().project?.path ?? null;
     try {
       // The checkpoint records the backend-confirmed state; the guard
       // refuses (with a visible retry message and the draft intact) unless
@@ -64,6 +103,7 @@ export function CheckpointHistory() {
         return;
       }
       const result = await getApi().checkpointProject(trimmed);
+      if (useProjectStore.getState().project?.path !== projectAtStart) return; // stale
       setReport(result);
       setMessage('');
       await loadLog();
@@ -77,6 +117,7 @@ export function CheckpointHistory() {
   const showDiff = async () => {
     setBusy(true);
     setError(null);
+    const projectAtStart = useProjectStore.getState().project?.path ?? null;
     try {
       // The pending diff reflects the saved state (the backend refreshes
       // the derived exports before diffing), so an unsaved draft must be
@@ -86,7 +127,9 @@ export function CheckpointHistory() {
         setError(ensured.reason);
         return;
       }
-      setDiff(await getApi().checkpointDiff());
+      const nextDiff = await getApi().checkpointDiff();
+      if (useProjectStore.getState().project?.path !== projectAtStart) return; // stale
+      setDiff(nextDiff);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -138,10 +181,8 @@ export function CheckpointHistory() {
       );
       setRestoreTarget(null);
       setDestination('');
-      // The log above belongs to the previous project's history.
-      setEntries([]);
-      setReport(null);
-      setDiff(null);
+      // History/result state for the previous project is cleared and the
+      // restored copy's own history loads via the project-identity effect.
     } catch (e) {
       setRestoreError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -190,6 +231,11 @@ export function CheckpointHistory() {
         ) : (
           <pre className="diff-view">{diff}</pre>
         ))}
+      {emptyHistory && entries.length === 0 && !error && (
+        <p className="muted" data-testid="history-empty">
+          No checkpoints yet. Create a checkpoint to start this project's history.
+        </p>
+      )}
       {entries.length > 0 && (
         <ul className="checkpoint-log">
           {entries.map((c) => (
