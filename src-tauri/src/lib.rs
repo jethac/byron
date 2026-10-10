@@ -7,6 +7,7 @@ pub mod commands;
 pub mod divergence_commands;
 pub mod provider_commands;
 pub mod translator_return_commands;
+pub mod recovery_commands;
 
 /// The production command registry, reused by native IPC workflow tests.
 pub fn invoke_handler<R: tauri::Runtime>(
@@ -56,9 +57,11 @@ pub fn invoke_handler<R: tauri::Runtime>(
         crate::provider_commands::provider_cancel,
         crate::provider_commands::provider_capture_result,
         crate::provider_commands::provider_accept_suggestion,
+        crate::recovery_commands::journal_record,
+        crate::recovery_commands::journal_read,
+        crate::recovery_commands::journal_list,
+        crate::recovery_commands::journal_confirm,
+        crate::recovery_commands::journal_discard,
+        crate::recovery_commands::restore_checkpoint,
     ]
 }
-// Recovery lane #94: journal + checkpoint restore commands. Production
-// registration (generate_handler! and .manage(DraftJournalState)) is
-// coordinator-owned per the #94 assignment.
-pub mod recovery_commands;

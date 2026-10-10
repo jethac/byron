@@ -1,8 +1,8 @@
 //! Recovery IPC tests (#94): the draft journal and checkpoint restore
 //! commands over REAL registered Tauri invoke handlers, with on-disk state.
 
-use byron_lib::commands::*;
-use byron_lib::recovery_commands::*;
+use byron_lib::commands::StudioState;
+use byron_lib::recovery_commands::DraftJournalState;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -45,21 +45,7 @@ fn app() -> tauri::App<MockRuntime> {
     mock_builder()
         .manage(StudioState::new())
         .manage(DraftJournalState::open(journal_root().to_path_buf()))
-        .invoke_handler(tauri::generate_handler![
-            create_series,
-            open_series,
-            create_scene,
-            save_scene,
-            get_snapshot,
-            close_series,
-            checkpoint_project,
-            journal_record,
-            journal_read,
-            journal_list,
-            journal_confirm,
-            journal_discard,
-            restore_checkpoint,
-        ])
+        .invoke_handler(byron_lib::invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap()
 }
