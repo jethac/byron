@@ -7,14 +7,17 @@
  * history. Imports/decisions never change the manuscript or canon, and a
  * failed operation keeps the author's typed path and draft untouched.
  */
-import { useEffect, useMemo, useState } from 'react';
-import { Button, Input } from '@jethac/tools-frontend-stack/ui';
-import { open as tauriOpen } from '@tauri-apps/plugin-dialog';
-import { useProjectStore } from '../stores/projectStore';
-import { useTranslatorReturnStore } from '../stores/translatorReturnStore';
-import { isTauriAvailable } from '../lib/ipc';
-import { ensureSaved, resyncEditorAfterImport } from '../lib/editorFlow';
-import type { TranslatorNoteView, TranslatorTargetStatus } from '../lib/translatorReturnApi';
+import { useEffect, useMemo, useState } from "react";
+import { Button, Input } from "@jethac/tools-frontend-stack/ui";
+import { open as tauriOpen } from "@tauri-apps/plugin-dialog";
+import { useProjectStore } from "../stores/projectStore";
+import { useTranslatorReturnStore } from "../stores/translatorReturnStore";
+import { isTauriAvailable } from "../lib/ipc";
+import { ensureSaved, resyncEditorAfterImport } from "../lib/editorFlow";
+import type {
+  TranslatorNoteView,
+  TranslatorTargetStatus,
+} from "../lib/translatorReturnApi";
 
 /** Native JSONL file picker; null outside a Tauri window (typed paths only). */
 function tauriReturnsFilePicker(): (() => Promise<string | null>) | null {
@@ -23,25 +26,25 @@ function tauriReturnsFilePicker(): (() => Promise<string | null>) | null {
     const selection = await tauriOpen({
       directory: false,
       multiple: false,
-      title: 'Choose a translator-returns JSONL file',
-      filters: [{ name: 'Translator returns', extensions: ['jsonl'] }],
+      title: "Choose a translator-returns JSONL file",
+      filters: [{ name: "Translator returns", extensions: ["jsonl"] }],
     });
-    return typeof selection === 'string' ? selection : null;
+    return typeof selection === "string" ? selection : null;
   };
 }
 
 const STATUS_LABELS: Record<TranslatorTargetStatus, string> = {
-  verified: 'target verified',
-  unverified: 'target unverified (no evidence supplied)',
-  edited: 'target edited since export',
-  missing: 'target missing — original target preserved',
+  verified: "target verified",
+  unverified: "target unverified (no evidence supplied)",
+  edited: "target edited since export",
+  missing: "target missing — original target preserved",
 };
 
 const DECISION_LABELS: Record<string, string> = {
-  accepted: 'resolved',
-  rejected: 'rejected',
-  edited: 'edited',
-  stale: 'stale',
+  accepted: "resolved",
+  rejected: "rejected",
+  edited: "edited",
+  stale: "stale",
 };
 
 function statusBadge(status: TranslatorTargetStatus) {
@@ -59,27 +62,34 @@ function NoteRow({
 }: {
   note: TranslatorNoteView;
   working: boolean;
-  onDecide: (id: string, decision: 'resolve' | 'reject') => void;
+  onDecide: (id: string, decision: "resolve" | "reject") => void;
 }) {
   const { record, decision, target_status: status } = note;
-  const source = record.source && typeof record.source === 'object' ? record.source : null;
+  const source =
+    record.source && typeof record.source === "object" ? record.source : null;
   const sourceLine = source
     ? Object.entries(source)
-        .filter(([, value]) => typeof value === 'string' || typeof value === 'number')
+        .filter(
+          ([, value]) => typeof value === "string" || typeof value === "number",
+        )
         .map(([key, value]) => `${key}: ${value}`)
-        .join(' · ')
-    : '';
+        .join(" · ")
+    : "";
   return (
-    <li className="translator-note" data-note-id={record.note_id} data-decision={decision ?? 'pending'}>
+    <li
+      className="translator-note"
+      data-note-id={record.note_id}
+      data-decision={decision ?? "pending"}
+    >
       <div>
-        <span className="fact-note">“{record.note}”</span>{' '}
+        <span className="fact-note">“{record.note}”</span>{" "}
         <span className="muted">
           — {record.target_kind} <code>{record.target_id}</code>
-        </span>{' '}
+        </span>{" "}
         {statusBadge(status)}
         {decision && (
           <span className="muted">
-            {' '}
+            {" "}
             · decision: {DECISION_LABELS[decision] ?? decision}
           </span>
         )}
@@ -90,7 +100,7 @@ function NoteRow({
           <Button
             type="button"
             disabled={working}
-            onClick={() => onDecide(note.proposal_id, 'resolve')}
+            onClick={() => onDecide(note.proposal_id, "resolve")}
           >
             Resolve {record.note_id}
           </Button>
@@ -98,7 +108,7 @@ function NoteRow({
             type="button"
             variant="ghost"
             disabled={working}
-            onClick={() => onDecide(note.proposal_id, 'reject')}
+            onClick={() => onDecide(note.proposal_id, "reject")}
           >
             Reject {record.note_id}
           </Button>
@@ -122,7 +132,7 @@ export function TranslatorReturnPanel() {
   const clear = useTranslatorReturnStore((s) => s.clear);
 
   const picker = useMemo(() => tauriReturnsFilePicker(), []);
-  const [filePath, setFilePath] = useState('');
+  const [filePath, setFilePath] = useState("");
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
@@ -136,9 +146,9 @@ export function TranslatorReturnPanel() {
   // Manual canon changes make the derived statuses outdated: re-read them
   // against the current facts (only from an already-ready state, so a
   // missing list never turns fact edits into repeated error alerts).
-  const factsSignature = snapshot ? JSON.stringify(snapshot.facts) : '';
+  const factsSignature = snapshot ? JSON.stringify(snapshot.facts) : "";
   useEffect(() => {
-    if (projectPath && status === 'ready' && !working) {
+    if (projectPath && status === "ready" && !working) {
       void refresh();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -163,12 +173,14 @@ export function TranslatorReturnPanel() {
     // scene switch outliving the save aborts with the visible retry reason.
     const originPath = useProjectStore.getState().project?.path ?? null;
     if (!originPath) {
-      setLocalError('Open a project before importing translator notes.');
+      setLocalError("Open a project before importing translator notes.");
       return;
     }
     const trimmed = filePath.trim();
     if (!trimmed) {
-      setLocalError('Choose or type the translator-returns JSONL file to import.');
+      setLocalError(
+        "Choose or type the translator-returns JSONL file to import.",
+      );
       return;
     }
     void (async () => {
@@ -181,14 +193,14 @@ export function TranslatorReturnPanel() {
         }
         if ((useProjectStore.getState().project?.path ?? null) !== originPath) {
           setLocalError(
-            'The project changed while saving. Reopen the project, then retry the import.',
+            "The project changed while saving. Reopen the project, then retry the import.",
           );
           return;
         }
         const result = await importNotes(trimmed);
         if (result) {
           resyncEditorAfterImport();
-          setFilePath('');
+          setFilePath("");
         }
       } catch (error) {
         setLocalError(error instanceof Error ? error.message : String(error));
@@ -198,19 +210,26 @@ export function TranslatorReturnPanel() {
     })();
   };
 
-  const onDecide = (id: string, decision: 'resolve' | 'reject') => {
-    void decide(id, decision);
+  const onDecide = (id: string, decision: "resolve" | "reject") => {
+    // A successful decision is a completed review action: an older local
+    // error (e.g. a failed import) must not keep alarming the author.
+    void decide(id, decision).then((ok) => {
+      if (ok) setLocalError(null);
+    });
   };
 
   const errorText = localError ?? storeError;
 
   return (
-    <section className="translator-returns stack" aria-label="Translator returns">
+    <section
+      className="translator-returns stack"
+      aria-label="Translator returns"
+    >
       <h4>Translator returns</h4>
       <p className="muted">
-        Import the notes a translator returned with their kit. Notes stay exactly as written,
-        keep their original target, and are decided here — resolving or rejecting never changes
-        the manuscript or canon.
+        Import the notes a translator returned with their kit. Notes stay
+        exactly as written, keep their original target, and are decided here —
+        resolving or rejecting never changes the manuscript or canon.
       </p>
       {errorText && (
         <p role="alert" className="error-line">
@@ -219,8 +238,9 @@ export function TranslatorReturnPanel() {
       )}
       {lastReport && (
         <p className="notice-line">
-          Imported {lastReport.imported} new note{lastReport.imported === 1 ? '' : 's'};{' '}
-          {lastReport.duplicates} duplicate{lastReport.duplicates === 1 ? '' : 's'} skipped of{' '}
+          Imported {lastReport.imported} new note
+          {lastReport.imported === 1 ? "" : "s"}; {lastReport.duplicates}{" "}
+          duplicate{lastReport.duplicates === 1 ? "" : "s"} skipped of{" "}
           {lastReport.total} in the file.
         </p>
       )}
@@ -246,23 +266,40 @@ export function TranslatorReturnPanel() {
             Browse…
           </Button>
         )}
-        <Button type="button" variant="primary" disabled={busy || working} onClick={runImport}>
+        <Button
+          type="button"
+          variant="primary"
+          disabled={busy || working}
+          onClick={runImport}
+        >
           Import notes
         </Button>
-        <Button type="button" variant="ghost" disabled={working || status === 'loading'} onClick={() => void refresh()}>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={working || status === "loading"}
+          onClick={() => void refresh()}
+        >
           Refresh statuses
         </Button>
       </div>
 
       <div className="stack">
         <h5>Pending notes ({pending.length})</h5>
-        {status === 'loading' && notes === null && <p className="muted">Loading notes…</p>}
-        {pending.length === 0 && status === 'ready' && (
+        {status === "loading" && notes === null && (
+          <p className="muted">Loading notes…</p>
+        )}
+        {pending.length === 0 && status === "ready" && (
           <p className="muted">No translator notes waiting for review.</p>
         )}
         <ul className="translator-note-list">
           {pending.map((note) => (
-            <NoteRow key={note.proposal_id} note={note} working={working} onDecide={onDecide} />
+            <NoteRow
+              key={note.proposal_id}
+              note={note}
+              working={working}
+              onDecide={onDecide}
+            />
           ))}
         </ul>
       </div>
@@ -272,7 +309,12 @@ export function TranslatorReturnPanel() {
           <h5>Decided notes ({decided.length})</h5>
           <ul className="translator-note-list">
             {decided.map((note) => (
-              <NoteRow key={note.proposal_id} note={note} working={working} onDecide={onDecide} />
+              <NoteRow
+                key={note.proposal_id}
+                note={note}
+                working={working}
+                onDecide={onDecide}
+              />
             ))}
           </ul>
         </div>
