@@ -12,6 +12,10 @@ pub use divergences::{
     DivergenceDecisionInput, DivergenceDecisionState, DivergenceKind, DivergenceReport,
     DivergenceRow, DIVERGENCE_DECISION_KIND,
 };
+// Re-exported so the desktop's divergence IPC tests can exercise proposal
+// records (e.g. deterministic-id kind collisions) without a direct
+// byron-core dependency.
+pub use byron_core::repo::queue::{ProposalRecord, ProposalStatus};
 
 const VERSION: u32 = 1;
 

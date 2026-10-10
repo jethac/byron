@@ -20,6 +20,10 @@ export interface DivergenceDecisionState {
   stale: boolean;
   reason: string;
   recorded_at: string;
+  /** Reference identity the decision was recorded against. */
+  source_path: string;
+  /** Originating working project (history only; never gates staleness). */
+  working_path: string;
   source_version: unknown | null;
   working_version: unknown | null;
 }
@@ -48,6 +52,8 @@ export interface DivergenceDecisionInput {
   reason: string;
   source_version: unknown | null;
   working_version: unknown | null;
+  /** Canonical reference path the comparison was taken against. */
+  source_path: string;
   working_path: string;
 }
 

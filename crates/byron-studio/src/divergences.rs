@@ -47,7 +47,11 @@ pub struct DivergenceRow {
 
 /// A recorded decision attached to a comparison row. `stale` is computed
 /// against the current comparison: a decision whose compared versions no
-/// longer match is displayed as stale, never silently rewritten.
+/// longer match, or whose recorded source identity differs from the
+/// reference now being compared, is displayed as stale — never silently
+/// rewritten. `source_path`/`working_path` retain the exact identities the
+/// decision was recorded against; the originating working path is history
+/// only and never gates staleness.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DivergenceDecisionState {
     pub id: String,
@@ -55,6 +59,8 @@ pub struct DivergenceDecisionState {
     pub stale: bool,
     pub reason: String,
     pub recorded_at: String,
+    pub source_path: String,
+    pub working_path: String,
     pub source_version: Option<Value>,
     pub working_version: Option<Value>,
 }
@@ -72,7 +78,9 @@ pub struct DivergenceReport {
 }
 
 /// An explicit author decision for one divergence row. The version tokens
-/// come verbatim from the comparison row being decided.
+/// and the compared source identity come verbatim from the comparison the
+/// decision was taken from; the backend re-verifies all of them against the
+/// current state before writing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DivergenceDecisionInput {
     pub fact_id: String,
@@ -82,6 +90,10 @@ pub struct DivergenceDecisionInput {
     pub reason: String,
     pub source_version: Option<Value>,
     pub working_version: Option<Value>,
+    /// Canonical reference path the comparison was taken against. The
+    /// backend verifies this still equals the project's currently resolved
+    /// source before binding it into the decision.
+    pub source_path: String,
     /// Canonical working project path the comparison was taken against. The
     /// backend re-verifies this against the actually open project.
     pub working_path: String,
@@ -184,6 +196,7 @@ impl StudioProject {
     /// writes anything.
     pub fn compare_source_divergences(&self) -> Result<DivergenceReport> {
         let (source_store, source_title, canonical_source) = self.open_source_for_divergence()?;
+        let canonical_source_string = canonical_source.to_string_lossy().into_owned();
         let source_facts = source_store.facts(&Scope::Author, None, None)?;
         let working_facts = self.store.facts(&Scope::Author, None, None)?;
         let decisions = self.divergence_decisions()?;
@@ -226,15 +239,27 @@ impl StudioProject {
             let decision = decisions
                 .iter()
                 .find(|d| d.id == format!("divergence:{id}"))
-                .map(|d| DivergenceDecisionState {
-                    id: d.id.clone(),
-                    status: d.status.clone(),
-                    reason: d.reason.clone(),
-                    recorded_at: d.recorded_at.clone(),
-                    stale: d.source_version != source_version
-                        || d.working_version != working_version,
-                    source_version: d.source_version.clone(),
-                    working_version: d.working_version.clone(),
+                .map(|d| {
+                    // Currency includes the compared source identity: a
+                    // decision copied into a fork (whose immediate source is
+                    // now the parent fix-it) stays history but is stale for
+                    // the new reference even when fact tokens coincide. The
+                    // originating working path is retained history only and
+                    // never gates staleness.
+                    let stale = d.source_path != canonical_source_string
+                        || d.source_version != source_version
+                        || d.working_version != working_version;
+                    DivergenceDecisionState {
+                        id: d.id.clone(),
+                        status: d.status.clone(),
+                        reason: d.reason.clone(),
+                        recorded_at: d.recorded_at.clone(),
+                        source_path: d.source_path.clone(),
+                        working_path: d.working_path.clone(),
+                        stale,
+                        source_version: d.source_version.clone(),
+                        working_version: d.working_version.clone(),
+                    }
                 });
             rows.push(DivergenceRow {
                 fact_id: id,
@@ -273,6 +298,8 @@ impl StudioProject {
                 stale: false,
                 reason: payload.reason,
                 recorded_at: record.created_at,
+                source_path: payload.source_path,
+                working_path: payload.working_path,
                 source_version: payload.source_version,
                 working_version: payload.working_version,
             });
@@ -283,10 +310,14 @@ impl StudioProject {
     /// Record an explicit author decision for one divergence row. Verified
     /// in order, under the caller's project lock: the decision names this
     /// open project by canonical path; the source still exists and is not
-    /// the working project; the compared source/working versions are still
-    /// current (a stale input is rejected and must be re-compared); and an
-    /// actual divergence exists at those versions. Recording never changes
-    /// canon facts.
+    /// the working project; the compared source identity still equals the
+    /// project's currently resolved reference (a decision compared against
+    /// a different reference — e.g. one copied down a fork chain — is
+    /// refused); the compared source/working versions are still current (a
+    /// stale input is rejected and must be re-compared); and an actual
+    /// divergence exists at those versions. A deterministic record id
+    /// already occupied by another review kind is never overwritten.
+    /// Recording never changes canon facts.
     pub fn record_divergence_decision(
         &self,
         decision: &DivergenceDecisionInput,
@@ -325,6 +356,28 @@ impl StudioProject {
         }
 
         let (source_store, _title, canonical_source) = self.open_source_for_divergence()?;
+        // Bind the compared source identity: the input must name the same
+        // reference the project currently resolves to, so an old decision's
+        // identity is never reinterpreted against a different reference.
+        let claimed_source = PathBuf::from(decision.source_path.trim());
+        if claimed_source.as_os_str().is_empty() {
+            bail!("A compared source path is required to record a divergence decision");
+        }
+        let canonical_claimed_source = claimed_source.canonicalize().with_context(|| {
+            format!(
+                "The compared source path {} does not exist",
+                claimed_source.display()
+            )
+        })?;
+        if canonical_claimed_source != canonical_source {
+            bail!(
+                "The decision was compared against reference {} but this project's \
+                 recorded reference is {}; compare against the current reference and \
+                 record from its rows",
+                claimed_source.display(),
+                canonical_source.display()
+            );
+        }
         let source_fact = source_store.fact(&FactId::from_string(fact_id), &Scope::Author)?;
         let working_fact = self
             .store
@@ -356,8 +409,20 @@ impl StudioProject {
             source_version: current_source_version.clone(),
             working_version: current_working_version.clone(),
         };
+        let record_id = format!("divergence:{fact_id}");
+        // The deterministic id must never overwrite unrelated author review
+        // data: an existing record of a different kind is a hard refusal.
+        for existing in self.store.proposal_records(&Scope::Author)? {
+            if existing.id.as_str() == record_id && existing.kind != DIVERGENCE_DECISION_KIND {
+                bail!(
+                    "Review record {record_id} already exists as kind {}; refusing to \
+                     overwrite unrelated review data",
+                    existing.kind
+                );
+            }
+        }
         let record = ProposalRecord {
-            id: ProposalId::from_string(format!("divergence:{fact_id}")),
+            id: ProposalId::from_string(record_id),
             kind: DIVERGENCE_DECISION_KIND.to_string(),
             payload: serde_json::to_value(&payload)?,
             status,

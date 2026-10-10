@@ -134,7 +134,7 @@ describe('DivergenceReview', () => {
     expect(screen.getAllByText('Fix-it').length).toBeGreaterThan(0);
   });
 
-  it('records an intentional decision with the exact row versions and working path', async () => {
+  it('records an intentional decision with the exact row versions and compared identities', async () => {
     const recorded = report([
       row({
         fact_id: 'fact-status',
@@ -147,6 +147,8 @@ describe('DivergenceReview', () => {
           stale: false,
           reason: 'Intentional rescue arc.',
           recorded_at: '2026-10-11 08:05:00',
+          source_path: SOURCE_PATH,
+          working_path: WORKING_PATH,
           source_version: { id: 'fact-status' },
           working_version: { id: 'fact-status', note: 'rescued' },
         },
@@ -172,6 +174,7 @@ describe('DivergenceReview', () => {
       reason: 'Intentional rescue arc.',
       source_version: { id: 'fact-status', note: '' },
       working_version: { id: 'fact-status', note: 'rescued' },
+      source_path: SOURCE_PATH,
       working_path: WORKING_PATH,
     });
     // The fresh report shows the decision with its reason.
@@ -193,6 +196,8 @@ describe('DivergenceReview', () => {
             stale: true,
             reason: 'Old reason.',
             recorded_at: '2026-10-11 08:05:00',
+            source_path: SOURCE_PATH,
+            working_path: WORKING_PATH,
             source_version: { id: 'fact-status' },
             working_version: { id: 'fact-status', note: 'rescued' },
           },
@@ -205,6 +210,38 @@ describe('DivergenceReview', () => {
     fireEvent.click(screen.getByRole('button', { name: /compare with reference/i }));
     await screen.findByText(/stale/i);
     expect(screen.getByText(/old reason\./i)).toBeTruthy();
+  });
+
+  it('marks a copied decision stale against a different reference and keeps its history', async () => {
+    const otherReference = '/tmp/parent-fixit.byron';
+    const { fn } = fakeInvoke(() =>
+      report([
+        row({
+          fact_id: 'fact-status',
+          kind: 'changed',
+          source_version: { id: 'fact-status' },
+          working_version: { id: 'fact-status', note: 'rescued' },
+          decision: {
+            id: 'divergence:fact-status',
+            status: 'accepted',
+            stale: true,
+            reason: 'Copied history from the parent fix-it.',
+            recorded_at: '2026-10-11 08:05:00',
+            source_path: otherReference,
+            working_path: WORKING_PATH,
+            source_version: { id: 'fact-status' },
+            working_version: { id: 'fact-status', note: 'rescued' },
+          },
+        }),
+      ]),
+    );
+    setDivergenceApi(new DivergenceApi(fn));
+    hydrateFixit();
+    render(<DivergenceReview />);
+    fireEvent.click(screen.getByRole('button', { name: /compare with reference/i }));
+    await screen.findByText(/stale/i);
+    expect(screen.getByText(/copied history from the parent fix-it\./i)).toBeTruthy();
+    expect(screen.getByText(new RegExp(otherReference.replace(/[/.]/g, '.')))).toBeTruthy();
   });
 
   it('surfaces a failed comparison as an alert and keeps any earlier report', async () => {
@@ -240,5 +277,81 @@ describe('DivergenceReview', () => {
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
     await waitFor(() => expect(calls.length).toBe(1)); // only compare ran
+  });
+
+  it('refreshes the comparison after manual canon fact changes', async () => {
+    const { fn, calls } = fakeInvoke(() => report([changedRow]));
+    setDivergenceApi(new DivergenceApi(fn));
+    hydrateFixit();
+    render(<DivergenceReview />);
+    fireEvent.click(screen.getByRole('button', { name: /compare with reference/i }));
+    await screen.findAllByText(/fact-status/);
+    expect(calls.length).toBe(1);
+    // A manual canon edit produces a new snapshot for the same project; the
+    // loaded comparison must refresh against the changed facts.
+    useProjectStore.getState().hydrate(
+      emptySnapshot({
+        project: {
+          path: WORKING_PATH,
+          title: 'Fix-it',
+          kind: 'fix_it',
+          source_path: SOURCE_PATH,
+        },
+        facts: [sideFact('rescued at dawn')],
+      }),
+    );
+    await waitFor(() => expect(calls.length).toBe(2));
+    expect(calls[1]?.cmd).toBe('compare_divergences');
+  });
+
+  it('keeps the reason draft when a record is refused so the author can retry', async () => {
+    let failRecord = true;
+    const recorded = report([
+      row({
+        fact_id: 'fact-status',
+        kind: 'changed',
+        source_version: { id: 'fact-status', note: '' },
+        working_version: { id: 'fact-status', note: 'rescued' },
+        decision: {
+          id: 'divergence:fact-status',
+          status: 'accepted',
+          stale: false,
+          reason: 'Intentional rescue arc.',
+          recorded_at: '2026-10-11 08:06:00',
+          source_path: SOURCE_PATH,
+          working_path: WORKING_PATH,
+          source_version: { id: 'fact-status', note: '' },
+          working_version: { id: 'fact-status', note: 'rescued' },
+        },
+      }),
+    ]);
+    const { fn, calls } = fakeInvoke((cmd) => {
+      if (cmd === 'record_divergence_decision') {
+        if (failRecord) {
+          throw 'The compared source or working fact fact-status changed since the comparison was taken; compare again and record the decision from its current rows';
+        }
+        return recorded;
+      }
+      return report([changedRow]);
+    });
+    setDivergenceApi(new DivergenceApi(fn));
+    hydrateFixit();
+    render(<DivergenceReview />);
+    fireEvent.click(screen.getByRole('button', { name: /compare with reference/i }));
+    await screen.findAllByText(/fact-status/);
+    fireEvent.change(screen.getByLabelText(/decision reason for fact-status/i), {
+      target: { value: 'Intentional rescue arc.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /record as intentional/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/changed since/);
+    const input = screen.getByLabelText(/decision reason for fact-status/i) as HTMLInputElement;
+    expect(input.value).toBe('Intentional rescue arc.');
+    failRecord = false;
+    fireEvent.click(screen.getByRole('button', { name: /record as intentional/i }));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.cmd === 'record_divergence_decision').length).toBe(2),
+    );
+    await screen.findByText('Decision: intentional');
   });
 });

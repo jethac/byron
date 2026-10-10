@@ -29,6 +29,7 @@ const decision = {
   reason: 'Intentional rescue arc.',
   source_version: { v: 1 },
   working_version: { v: 2 },
+  source_path: '/tmp/reference.byron',
   working_path: '/tmp/fixit.byron',
 };
 

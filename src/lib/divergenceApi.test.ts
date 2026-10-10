@@ -70,6 +70,7 @@ describe('DivergenceApi', () => {
       reason: 'Intentional rescue arc.',
       source_version: { id: 'fact-status' },
       working_version: { id: 'fact-status', note: 'changed' },
+      source_path: '/tmp/reference.byron',
       working_path: '/tmp/fixit.byron',
     };
     await api.recordDivergenceDecision(decision);
@@ -89,6 +90,7 @@ describe('DivergenceApi', () => {
         reason: 'r',
         source_version: null,
         working_version: null,
+        source_path: '/tmp/reference.byron',
         working_path: '/tmp/fixit.byron',
       }),
     ).rejects.toThrow(/malformed divergence report/i);

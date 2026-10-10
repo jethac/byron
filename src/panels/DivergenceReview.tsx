@@ -43,14 +43,19 @@ function SideLine({
   );
 }
 
-function DecisionBlock({ row, onRecord, disabled }: {
+function DecisionBlock({ row, reportSourcePath, onRecord, disabled }: {
   row: DivergenceRow;
+  reportSourcePath: string;
   onRecord: (row: DivergenceRow, status: 'accepted' | 'rejected', reason: string) => void;
   disabled: boolean;
 }) {
   const [reason, setReason] = useState('');
   const decision = row.decision;
   const stale = decision?.stale === true;
+  // A stale decision can mean version drift or a copied decision whose
+  // recorded reference differs from the one now compared; both keep the
+  // old reason visible and offer a re-record.
+  const differentReference = stale && decision != null && decision.source_path !== reportSourcePath;
   return (
     <div className="divergence-decision">
       {decision && (
@@ -62,7 +67,14 @@ function DecisionBlock({ row, onRecord, disabled }: {
           )}{' '}
           <span className="divergence-decision-reason">{decision.reason}</span>{' '}
           <span className="muted">(recorded {decision.recorded_at})</span>
-          {stale && (
+          {stale && differentReference && (
+            <span className="muted">
+              {' '}
+              — recorded against a different reference ({decision.source_path}); compare and
+              re-record for this reference.
+            </span>
+          )}
+          {stale && !differentReference && (
             <span className="muted">
               {' '}
               — the compared fact changed after this decision; compare again and re-record.
@@ -119,6 +131,18 @@ export function DivergenceReview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.path]);
 
+  // Manual canon changes make a loaded comparison outdated: refresh it
+  // against the current facts. Only a previously successful comparison is
+  // refreshed automatically, so a missing/moved source never turns fact
+  // edits into repeated error alerts; a failed state waits for the button.
+  const factsSignature = snapshot ? JSON.stringify(snapshot.facts) : '';
+  useEffect(() => {
+    if (report && status === 'ready' && !working) {
+      void compare();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [factsSignature]);
+
   if (!project) return null;
 
   if (!isFork) {
@@ -139,6 +163,7 @@ export function DivergenceReview() {
       reason: reason.trim(),
       source_version: row.source_version,
       working_version: row.working_version,
+      source_path: report.source_path,
       working_path: report.working_path,
     });
   };
@@ -186,7 +211,12 @@ export function DivergenceReview() {
                       <SideLine label="Reference" fact={row.source} />
                       <SideLine label="Fix-it" fact={row.working} />
                       {kind !== 'unchanged' && (
-                        <DecisionBlock row={row} onRecord={onRecord} disabled={working} />
+                        <DecisionBlock
+                          row={row}
+                          reportSourcePath={report.source_path}
+                          onRecord={onRecord}
+                          disabled={working}
+                        />
                       )}
                     </li>
                   ))}

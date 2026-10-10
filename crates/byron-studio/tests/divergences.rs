@@ -127,6 +127,26 @@ fn row<'a>(report: &'a DivergenceReport, fact_id: &str) -> &'a DivergenceRow {
         .unwrap_or_else(|| panic!("row {fact_id} missing in report"))
 }
 
+/// A decision input taken verbatim from a comparison row: the exact version
+/// tokens plus the compared source identity and canonical working path.
+fn decision(
+    report: &DivergenceReport,
+    fact_id: &str,
+    status: &str,
+    reason: &str,
+) -> DivergenceDecisionInput {
+    let r = row(report, fact_id);
+    DivergenceDecisionInput {
+        fact_id: fact_id.into(),
+        status: status.into(),
+        reason: reason.into(),
+        source_version: r.source_version.clone(),
+        working_version: r.working_version.clone(),
+        source_path: report.source_path.clone(),
+        working_path: report.working_path.clone(),
+    }
+}
+
 #[test]
 fn comparison_reports_unchanged_added_removed_changed_rows_with_exact_facts() {
     let d = tempfile::tempdir().unwrap();
@@ -187,16 +207,14 @@ fn comparison_and_recording_leave_source_bytes_manifest_and_canon_untouched() {
     let manifest_before = std::fs::read(source_root.join("byron.json")).unwrap();
 
     let report = fixit.compare_source_divergences().unwrap();
-    let changed = row(&report, "fact-status");
-    let decision = DivergenceDecisionInput {
-        fact_id: "fact-status".into(),
-        status: "accepted".into(),
-        reason: "Intentional rescue arc; reference stays canon for the parallel fic.".into(),
-        source_version: changed.source_version.clone(),
-        working_version: changed.working_version.clone(),
-        working_path: fixit.path().to_string_lossy().into(),
-    };
-    fixit.record_divergence_decision(&decision).unwrap();
+    fixit
+        .record_divergence_decision(&decision(
+            &report,
+            "fact-status",
+            "accepted",
+            "Intentional rescue arc; reference stays canon for the parallel fic.",
+        ))
+        .unwrap();
 
     assert_eq!(
         std::fs::read(source_root.join("canon.db")).unwrap(),
@@ -233,15 +251,13 @@ fn recorded_decision_links_reason_status_and_exact_versions() {
 
     let report = fixit.compare_source_divergences().unwrap();
     let changed = row(&report, "fact-status").clone();
-    let decision = DivergenceDecisionInput {
-        fact_id: "fact-status".into(),
-        status: "accepted".into(),
-        reason: "Intentional rescue arc.".into(),
-        source_version: changed.source_version.clone(),
-        working_version: changed.working_version.clone(),
-        working_path: fixit.path().to_string_lossy().into(),
-    };
-    let report = fixit.record_divergence_decision(&decision).unwrap();
+    let input = decision(
+        &report,
+        "fact-status",
+        "accepted",
+        "Intentional rescue arc.",
+    );
+    let report = fixit.record_divergence_decision(&input).unwrap();
 
     let recorded = row(&report, "fact-status")
         .decision
@@ -253,12 +269,16 @@ fn recorded_decision_links_reason_status_and_exact_versions() {
     assert_eq!(recorded.source_version, changed.source_version);
     assert_eq!(recorded.working_version, changed.working_version);
     assert!(recorded.id.starts_with("divergence:fact-status"));
+    // The recorded decision carries the exact compared source/working
+    // identities, not just versions.
+    assert_eq!(recorded.source_path, report.source_path);
+    assert_eq!(recorded.working_path, report.working_path);
 
     // Re-recording with a new reason updates the same explicit record.
     let updated = DivergenceDecisionInput {
         reason: "Reason refined after rereading the reference.".into(),
         status: "rejected".into(),
-        ..decision
+        ..input
     };
     let report = fixit.record_divergence_decision(&updated).unwrap();
     let recorded = row(&report, "fact-status").decision.as_ref().unwrap();
@@ -267,6 +287,8 @@ fn recorded_decision_links_reason_status_and_exact_versions() {
         recorded.reason,
         "Reason refined after rereading the reference."
     );
+    assert_eq!(recorded.source_path, report.source_path);
+    assert_eq!(recorded.working_path, report.working_path);
     assert_eq!(fixit.divergence_decisions().unwrap().len(), 1);
 }
 
@@ -278,15 +300,12 @@ fn recording_rejects_stale_source_versions_and_reports_recompare() {
     let fixit = forked_fixit(&reference, &d.path().join("fixit.byron"));
 
     let report = fixit.compare_source_divergences().unwrap();
-    let changed = row(&report, "fact-status").clone();
-    let decision = DivergenceDecisionInput {
-        fact_id: "fact-status".into(),
-        status: "accepted".into(),
-        reason: "Intentional rescue arc.".into(),
-        source_version: changed.source_version.clone(),
-        working_version: changed.working_version.clone(),
-        working_path: fixit.path().to_string_lossy().into(),
-    };
+    let input = decision(
+        &report,
+        "fact-status",
+        "accepted",
+        "Intentional rescue arc.",
+    );
 
     // The reference canon itself moves on (an actively edited reference).
     drop(reference);
@@ -302,7 +321,7 @@ fn recording_rejects_stale_source_versions_and_reports_recompare() {
         .unwrap();
     drop(source);
 
-    let Err(error) = fixit.record_divergence_decision(&decision) else {
+    let Err(error) = fixit.record_divergence_decision(&input) else {
         panic!("stale source version must be rejected");
     };
     let message = error.to_string();
@@ -321,15 +340,12 @@ fn recording_rejects_stale_working_versions() {
     let fixit = forked_fixit(&reference, &d.path().join("fixit.byron"));
 
     let report = fixit.compare_source_divergences().unwrap();
-    let changed = row(&report, "fact-status").clone();
-    let decision = DivergenceDecisionInput {
-        fact_id: "fact-status".into(),
-        status: "accepted".into(),
-        reason: "Intentional rescue arc.".into(),
-        source_version: changed.source_version.clone(),
-        working_version: changed.working_version.clone(),
-        working_path: fixit.path().to_string_lossy().into(),
-    };
+    let input = decision(
+        &report,
+        "fact-status",
+        "accepted",
+        "Intentional rescue arc.",
+    );
 
     // The working fact changes after the comparison was taken.
     fixit
@@ -342,7 +358,7 @@ fn recording_rejects_stale_working_versions() {
         ))
         .unwrap();
 
-    let Err(error) = fixit.record_divergence_decision(&decision) else {
+    let Err(error) = fixit.record_divergence_decision(&input) else {
         panic!("stale working version must be rejected");
     };
     assert!(error.to_string().contains("changed since"));
@@ -356,16 +372,14 @@ fn comparison_flags_recorded_decisions_stale_after_drift() {
     let fixit = forked_fixit(&reference, &d.path().join("fixit.byron"));
 
     let report = fixit.compare_source_divergences().unwrap();
-    let changed = row(&report, "fact-status").clone();
-    let decision = DivergenceDecisionInput {
-        fact_id: "fact-status".into(),
-        status: "accepted".into(),
-        reason: "Intentional rescue arc.".into(),
-        source_version: changed.source_version.clone(),
-        working_version: changed.working_version.clone(),
-        working_path: fixit.path().to_string_lossy().into(),
-    };
-    fixit.record_divergence_decision(&decision).unwrap();
+    fixit
+        .record_divergence_decision(&decision(
+            &report,
+            "fact-status",
+            "accepted",
+            "Intentional rescue arc.",
+        ))
+        .unwrap();
 
     // Working canon moves on: the recorded decision no longer matches.
     fixit
@@ -392,14 +406,14 @@ fn recording_rejects_a_wrong_working_project_path() {
     let other = StudioProject::create(&d.path().join("other.byron"), "Other", "original").unwrap();
 
     let report = fixit.compare_source_divergences().unwrap();
-    let changed = row(&report, "fact-status").clone();
     let Err(error) = fixit.record_divergence_decision(&DivergenceDecisionInput {
-        fact_id: "fact-status".into(),
-        status: "accepted".into(),
-        reason: "Intentional rescue arc.".into(),
-        source_version: changed.source_version.clone(),
-        working_version: changed.working_version.clone(),
         working_path: other.path().to_string_lossy().into(),
+        ..decision(
+            &report,
+            "fact-status",
+            "accepted",
+            "Intentional rescue arc.",
+        )
     }) else {
         panic!("decision naming another project must be rejected");
     };
@@ -418,29 +432,21 @@ fn recording_requires_a_reason_and_an_actual_divergence() {
     let fixit = forked_fixit(&reference, &d.path().join("fixit.byron"));
 
     let report = fixit.compare_source_divergences().unwrap();
-    let unchanged = row(&report, "fact-ship").clone();
 
-    let Err(empty_reason) = fixit.record_divergence_decision(&DivergenceDecisionInput {
-        fact_id: "fact-ship".into(),
-        status: "accepted".into(),
-        reason: "   ".into(),
-        source_version: unchanged.source_version.clone(),
-        working_version: unchanged.working_version.clone(),
-        working_path: fixit.path().to_string_lossy().into(),
-    }) else {
+    let Err(empty_reason) =
+        fixit.record_divergence_decision(&decision(&report, "fact-ship", "accepted", "   "))
+    else {
         panic!("an empty reason must be rejected");
     };
     assert!(empty_reason.to_string().contains("reason"));
 
     // The unchanged row carries no divergence to record at all.
-    let Err(no_divergence) = fixit.record_divergence_decision(&DivergenceDecisionInput {
-        fact_id: "fact-ship".into(),
-        status: "accepted".into(),
-        reason: "Same as reference".into(),
-        source_version: unchanged.source_version.clone(),
-        working_version: unchanged.working_version.clone(),
-        working_path: fixit.path().to_string_lossy().into(),
-    }) else {
+    let Err(no_divergence) = fixit.record_divergence_decision(&decision(
+        &report,
+        "fact-ship",
+        "accepted",
+        "Same as reference",
+    )) else {
         panic!("recording against an unchanged row must be rejected");
     };
     assert!(no_divergence.to_string().contains("no divergence"));
@@ -530,16 +536,8 @@ fn decision_survives_reopen_fork_and_author_archive_roundtrip_and_stays_out_of_k
     let reason = "Intentional rescue arc; keep the reference intact.";
 
     let report = fixit.compare_source_divergences().unwrap();
-    let changed = row(&report, "fact-status").clone();
     fixit
-        .record_divergence_decision(&DivergenceDecisionInput {
-            fact_id: "fact-status".into(),
-            status: "accepted".into(),
-            reason: reason.into(),
-            source_version: changed.source_version.clone(),
-            working_version: changed.working_version.clone(),
-            working_path: fixit.path().to_string_lossy().into(),
-        })
+        .record_divergence_decision(&decision(&report, "fact-status", "accepted", reason))
         .unwrap();
 
     // Reopen: the decision is still there and still current.
@@ -605,7 +603,264 @@ fn decision_survives_reopen_fork_and_author_archive_roundtrip_and_stays_out_of_k
             "kit file {} leaks the decision record kind",
             entry.display()
         );
+        // Source/working identities bound into the decision are equally
+        // Author-private.
+        assert!(
+            !text.contains(&decisions[0].source_path),
+            "kit file {} leaks the recorded source identity",
+            entry.display()
+        );
+        assert!(
+            !text.contains(&decisions[0].working_path),
+            "kit file {} leaks the recorded working identity",
+            entry.display()
+        );
     }
+}
+
+/// Forking a fix-it retargets its immediate source to the parent working
+/// project. A decision copied down the fork must stay durable history but be
+/// stale for the new reference — even when the fact tokens coincide exactly —
+/// and must never be reinterpreted against a different reference.
+#[test]
+fn fork_of_fixit_marks_copied_decision_stale_for_its_new_reference() {
+    let d = tempfile::tempdir().unwrap();
+    let (reference, _) = seed_reference(&d.path().join("reference.byron"));
+    let reference_path = reference.path().to_string_lossy().to_string();
+    let fixit1_path = d.path().join("fixit1.byron");
+    let fixit1 = forked_fixit(&reference, &fixit1_path);
+
+    // F1 records an accepted decision against R for the changed status fact.
+    let report = fixit1.compare_source_divergences().unwrap();
+    assert_eq!(report.source_path, reference_path);
+    fixit1
+        .record_divergence_decision(&decision(
+            &report,
+            "fact-status",
+            "accepted",
+            "F1 rescue arc against the original reference.",
+        ))
+        .unwrap();
+
+    // F1 reverts its fact back to the reference value...
+    fixit1
+        .upsert_fact(fact(
+            "fact-status",
+            "ent-mara",
+            "status",
+            "missing",
+            pos(1, 1, 0),
+        ))
+        .unwrap();
+
+    // ...and F2 forks the fix-it: its immediate reference is F1, not R.
+    let fixit2 = fixit1
+        .fork_to(&d.path().join("fixit2.byron"), "Fix-it two")
+        .unwrap();
+    assert_eq!(
+        fixit2.snapshot().unwrap().project.source_path,
+        Some(fixit1.path().to_string_lossy().into()),
+        "the fork's recorded source is its parent fix-it"
+    );
+
+    // F2 re-applies the same edit F1 originally made: the compared fact
+    // tokens now coincide exactly with the copied decision's versions.
+    fixit2
+        .upsert_fact(fact(
+            "fact-status",
+            "ent-mara",
+            "status",
+            "rescued",
+            pos(1, 1, 0),
+        ))
+        .unwrap();
+
+    let report = fixit2.compare_source_divergences().unwrap();
+    assert_eq!(
+        report.source_path,
+        fixit1.path().to_string_lossy(),
+        "F2 compares against F1, its own recorded reference"
+    );
+    let copied = row(&report, "fact-status")
+        .decision
+        .as_ref()
+        .expect("copied decision is attached as durable history");
+    assert_eq!(
+        copied.reason,
+        "F1 rescue arc against the original reference."
+    );
+    assert_eq!(
+        copied.source_path, reference_path,
+        "the copied decision keeps the reference it was recorded against"
+    );
+    assert_eq!(
+        copied.working_path,
+        fixit1.path().to_string_lossy(),
+        "the copied decision keeps its originating working project"
+    );
+    assert!(
+        copied.stale,
+        "equal fact tokens on a different reference must not present the \
+         copied decision as current"
+    );
+
+    // The durable history is also what divergence_decisions reports.
+    let decisions = fixit2.divergence_decisions().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].source_path, reference_path);
+    assert_eq!(decisions[0].working_path, fixit1.path().to_string_lossy());
+
+    // Recording in F2 while claiming the old reference identity is refused.
+    let Err(wrong_reference) = fixit2.record_divergence_decision(&DivergenceDecisionInput {
+        source_path: reference_path.clone(),
+        ..decision(
+            &report,
+            "fact-status",
+            "accepted",
+            "Attempting to reuse the old reference identity.",
+        )
+    }) else {
+        panic!("recording against a different reference identity must be rejected");
+    };
+    let message = wrong_reference.to_string();
+    assert!(
+        message.contains("reference") && message.contains("compare"),
+        "error must demand a re-compare against the current reference, got: {message}"
+    );
+    assert_eq!(
+        fixit2.divergence_decisions().unwrap()[0].reason,
+        "F1 rescue arc against the original reference.",
+        "a refused record never rewrites the copied history"
+    );
+
+    // An explicit F2 re-record binds F2's own compared identity; the same
+    // deterministic record is updated, now current for F1 as reference.
+    let report = fixit2
+        .record_divergence_decision(&decision(
+            &report,
+            "fact-status",
+            "accepted",
+            "F2's own rescue arc against F1.",
+        ))
+        .unwrap();
+    let recorded = row(&report, "fact-status").decision.as_ref().unwrap();
+    assert!(!recorded.stale);
+    assert_eq!(recorded.reason, "F2's own rescue arc against F1.");
+    assert_eq!(
+        recorded.source_path,
+        fixit1.path().to_string_lossy(),
+        "the new decision is bound to the reference F2 actually compares"
+    );
+    assert_eq!(recorded.working_path, fixit2.path().to_string_lossy());
+    assert_eq!(
+        fixit2.divergence_decisions().unwrap().len(),
+        1,
+        "re-record updates the same deterministic record"
+    );
+}
+
+/// A recorded divergence decision is an explicit typed record, not a generic
+/// pending review item: the pending queue never lists it and the generic
+/// reject path cannot flip its status into a contradictory state.
+#[test]
+fn generic_queue_cannot_mutate_recorded_divergence_decisions() {
+    let d = tempfile::tempdir().unwrap();
+    let (reference, _) = seed_reference(&d.path().join("reference.byron"));
+    let fixit = forked_fixit(&reference, &d.path().join("fixit.byron"));
+
+    let report = fixit.compare_source_divergences().unwrap();
+    fixit
+        .record_divergence_decision(&decision(
+            &report,
+            "fact-status",
+            "accepted",
+            "Intentional rescue arc.",
+        ))
+        .unwrap();
+
+    // The pending queue (the only list the generic review UI acts on) does
+    // not contain the decision.
+    let snapshot = fixit.snapshot().unwrap();
+    assert!(
+        snapshot
+            .proposals
+            .iter()
+            .all(|p| !p.id.starts_with("divergence:")),
+        "recorded decisions must never appear as generic pending items"
+    );
+
+    // The generic reject path only mutates pending rows; an accepted
+    // decision is not pending, so the flip is refused outright.
+    let Err(error) = fixit.reject_proposal("divergence:fact-status") else {
+        panic!("the generic queue must not be able to mutate a recorded decision");
+    };
+    assert!(
+        error.to_string().contains("Pending review item"),
+        "refusal must come from the not-pending guard, got: {error}"
+    );
+
+    // The decision survives unchanged in status, reason and currency.
+    let decisions = fixit.divergence_decisions().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].status, "accepted");
+    assert_eq!(decisions[0].reason, "Intentional rescue arc.");
+    let report = fixit.compare_source_divergences().unwrap();
+    let recorded = row(&report, "fact-status").decision.as_ref().unwrap();
+    assert!(!recorded.stale, "the untouched decision stays current");
+}
+
+/// A deterministic decision id that already exists with a different kind is
+/// unrelated author review data: recording must refuse instead of overwrite.
+#[test]
+fn recording_rejects_kind_collision_on_the_deterministic_record_id() {
+    use byron_core::repo::queue::{ProposalRecord, ProposalStatus};
+
+    let d = tempfile::tempdir().unwrap();
+    let (reference, _) = seed_reference(&d.path().join("reference.byron"));
+    let fixit = forked_fixit(&reference, &d.path().join("fixit.byron"));
+
+    // An unrelated review record already occupies the deterministic id.
+    let colliding = ProposalRecord {
+        id: ProposalId::from_string("divergence:fact-status"),
+        kind: "marker_reanchor".into(),
+        payload: serde_json::json!({"marker": {"note": "kept author metadata"}}),
+        status: ProposalStatus::Pending,
+        rank: 0.0,
+        created_at: "2026-10-10 10:00:00".into(),
+    };
+    fixit
+        .store()
+        .atomic(|store| store.upsert_proposal_record(&colliding))
+        .unwrap();
+
+    let report = fixit.compare_source_divergences().unwrap();
+    let Err(error) = fixit.record_divergence_decision(&decision(
+        &report,
+        "fact-status",
+        "accepted",
+        "Intentional rescue arc.",
+    )) else {
+        panic!("a kind collision on the deterministic id must be rejected");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains("marker_reanchor") && message.contains("already exists"),
+        "error must name the conflicting kind, got: {message}"
+    );
+
+    // The unrelated record is untouched and no decision was recorded.
+    let records = fixit.store().proposal_records(&Scope::Author).unwrap();
+    let kept = records
+        .iter()
+        .find(|r| r.id.as_str() == "divergence:fact-status")
+        .expect("the colliding record must survive");
+    assert_eq!(kept.kind, "marker_reanchor");
+    assert_eq!(kept.status, ProposalStatus::Pending);
+    assert_eq!(
+        kept.payload["marker"]["note"],
+        serde_json::json!("kept author metadata")
+    );
+    assert!(fixit.divergence_decisions().unwrap().is_empty());
 }
 
 fn walk_files(root: &Path) -> Vec<PathBuf> {
