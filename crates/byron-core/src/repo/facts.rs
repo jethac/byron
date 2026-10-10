@@ -112,7 +112,7 @@ impl Store {
                 known_by, provenance_kind, provenance_detail, confidence, note, when_label)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
              ON CONFLICT(id) DO UPDATE SET
-                predicate=excluded.predicate, object_kind=excluded.object_kind,
+                subject=excluded.subject, predicate=excluded.predicate, object_kind=excluded.object_kind,
                 object_entity=excluded.object_entity, object_literal=excluded.object_literal,
                 true_from=excluded.true_from, true_from_sort=excluded.true_from_sort,
                 true_until=excluded.true_until, true_until_sort=excluded.true_until_sort,

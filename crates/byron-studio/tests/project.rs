@@ -124,9 +124,9 @@ fn manifest_versions_and_project_kind_are_validated() {
     let path = d.path().join("story.byron");
     let p = StudioProject::create(&path, "Story", "original").unwrap();
     drop(p);
-    let meta = path.join("studio.json");
+    let meta = path.join("byron.json");
     let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&meta).unwrap()).unwrap();
-    v["version"] = serde_json::json!(999);
+    v["version"] = serde_json::json!("999");
     std::fs::write(meta, serde_json::to_vec(&v).unwrap()).unwrap();
     assert!(StudioProject::open(&path).is_err());
 }

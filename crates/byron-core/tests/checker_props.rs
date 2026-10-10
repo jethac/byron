@@ -115,7 +115,9 @@ proptest! {
                     parent: None,
                     order: 0,
                     label: format!("node {i}"),
-                    span: (*from, *until),
+                    // Generated optional endpoints are independent; normalize invalid
+                    // windows to open-ended so this fixture exercises valid plans.
+                    span: (*from, until.filter(|end| *end > *from)),
                     summary: format!("NSUMMARY{i}"),
                     synopsis: None,
                     synopsis_provenance: None,

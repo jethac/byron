@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 byron-core = { path = "../byron-core" }
+byron-formats = { path = "../byron-formats" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -23,6 +23,8 @@ struct Metadata {
     title: String,
     kind: String,
     source_path: Option<String>,
+    #[serde(default)]
+    extensions: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,7 +114,15 @@ fn prepare_destination(path: &Path) -> Result<PathBuf> {
 
 fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
     let temporary = path.join(format!(".studio-{}.tmp", ulid::Ulid::new()));
-    let bytes = serde_json::to_vec_pretty(metadata)?;
+    let manifest = byron_formats::ProjectManifest {
+        format: byron_formats::PROJECT_FORMAT.into(),
+        version: byron_formats::FORMAT_VERSION.into(),
+        title: metadata.title.clone(),
+        kind: metadata.kind.clone(),
+        source_path: metadata.source_path.clone(),
+        extensions: metadata.extensions.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&manifest)?;
     let result = (|| -> Result<()> {
         use std::io::Write;
         let mut file = fs::OpenOptions::new()
@@ -121,7 +131,7 @@ fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
             .open(&temporary)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
-        fs::rename(&temporary, path.join("studio.json"))?;
+        fs::rename(&temporary, path.join("byron.json"))?;
         Ok(())
     })();
     if result.is_err() {
@@ -142,6 +152,7 @@ impl StudioProject {
             title: title.trim().into(),
             kind: kind.into(),
             source_path: None,
+            extensions: Default::default(),
         };
         let store = Store::open(path.join("canon.db"))?;
         write_metadata(&path, &metadata)?;
@@ -156,13 +167,26 @@ impl StudioProject {
         let path = path
             .canonicalize()
             .context("Project directory does not exist")?;
-        let metadata: Metadata = serde_json::from_slice(
-            &fs::read(path.join("studio.json"))
-                .context("Not a Byron studio project: studio.json is missing")?,
-        )?;
-        if metadata.version != VERSION {
-            bail!("Unsupported studio version {}", metadata.version);
-        }
+        let metadata = if path.join("byron.json").exists() {
+            let manifest = byron_formats::read_project_manifest(&path)?;
+            Metadata {
+                version: VERSION,
+                title: manifest.title,
+                kind: manifest.kind,
+                source_path: manifest.source_path,
+                extensions: manifest.extensions,
+            }
+        } else {
+            // Earlier local builds used studio.json. Retain their readability.
+            let metadata: Metadata = serde_json::from_slice(
+                &fs::read(path.join("studio.json"))
+                    .context("Not a Byron project: byron.json is missing")?,
+            )?;
+            if metadata.version != VERSION {
+                bail!("Unsupported studio version {}", metadata.version);
+            }
+            metadata
+        };
         validate_kind(&metadata.kind)?;
         let db = path.join("canon.db");
         if !db.is_file() {
@@ -526,6 +550,7 @@ impl StudioProject {
             title: title.trim().into(),
             kind: "fix_it".into(),
             source_path: Some(self.path.to_string_lossy().into()),
+            extensions: self.metadata.extensions.clone(),
         };
         write_metadata(&path, &metadata)?;
         Self::open(&path)
