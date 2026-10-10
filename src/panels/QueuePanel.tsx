@@ -12,8 +12,12 @@ import { Button, Select, Textarea } from '@jethac/tools-frontend-stack/ui';
 import { useProjectStore } from '../stores/projectStore';
 import { getApi } from '../stores/apiHolder';
 import { sortScenesByPosition } from '../lib/canon';
+import { factLabel, threadLabel } from '../lib/planContext';
 import { TranslatorReturnPanel } from './TranslatorReturnPanel';
 import type { Finding, MarkerKind, ReviewProposal } from '@contract/snapshot';
+
+/** Select sentinel meaning "remove this link" (reattachment only). */
+export const REMOVE_LINK = '__clear__';
 
 function findingLine(finding: Finding): string {
   const at = finding.position
@@ -23,7 +27,7 @@ function findingLine(finding: Finding): string {
 }
 
 interface ReanchorPayload {
-  marker?: { kind?: MarkerKind; note?: string };
+  marker?: { kind?: MarkerKind; note?: string; thread?: string | null; fact?: string | null };
   selected_text?: string;
   scene_id?: string | null;
   reason?: string;
@@ -31,6 +35,22 @@ interface ReanchorPayload {
 
 function readReanchor(proposal: ReviewProposal): ReanchorPayload {
   return proposal.payload as ReanchorPayload;
+}
+
+/**
+ * Maps the reattach link select to the wire fields (#100): '' keeps the
+ * original link, a thread/fact id replaces it, REMOVE_LINK clears it.
+ */
+function linkFields(choice: string): { thread?: string | null; clear_thread?: boolean } {
+  if (choice === REMOVE_LINK) return { thread: null, clear_thread: true };
+  if (choice === '') return {};
+  return { thread: choice };
+}
+
+function factLinkFields(choice: string): { fact?: string | null; clear_fact?: boolean } {
+  if (choice === REMOVE_LINK) return { fact: null, clear_fact: true };
+  if (choice === '') return {};
+  return { fact: choice };
 }
 
 function ReattachControl({ proposal }: { proposal: ReviewProposal }) {
@@ -42,9 +62,13 @@ function ReattachControl({ proposal }: { proposal: ReviewProposal }) {
     ? payload.scene_id
     : (scenes[0]?.id ?? '');
   const [sceneId, setSceneId] = useState(fallbackScene);
+  const [threadChoice, setThreadChoice] = useState('');
+  const [factChoice, setFactChoice] = useState('');
   const [error, setError] = useState<string | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const scene = scenes.find((s) => s.id === sceneId) ?? null;
+  const originalThread = payload.marker?.thread ?? null;
+  const originalFact = payload.marker?.fact ?? null;
 
   const reattach = async () => {
     setError(null);
@@ -66,6 +90,8 @@ function ReattachControl({ proposal }: { proposal: ReviewProposal }) {
         thread: null,
         fact: null,
         proposal_id: proposal.id,
+        ...linkFields(threadChoice),
+        ...factLinkFields(factChoice),
       }),
     );
     if (!ok) setError(useProjectStore.getState().error);
@@ -96,6 +122,48 @@ function ReattachControl({ proposal }: { proposal: ReviewProposal }) {
       <Button type="button" onClick={() => void reattach()}>
         Reattach to selection
       </Button>
+      {snapshot && (
+        <div className="stack">
+          <p className="muted" data-testid="reattach-links">
+            {originalThread && <span>Linked to thread: {threadLabel(snapshot, originalThread)}. </span>}
+            {originalFact && <span>Linked to fact: {factLabel(snapshot, originalFact)}.</span>}
+            {!originalThread && !originalFact && <span>This marker has no links.</span>}
+          </p>
+          <Select
+            label="Reattach thread link"
+            value={threadChoice}
+            onChange={(value) => setThreadChoice(String(value))}
+            options={[
+              {
+                value: '',
+                label: originalThread
+                  ? `Keep original link: ${threadLabel(snapshot, originalThread)}`
+                  : 'No thread link',
+              },
+              ...snapshot.threads.map((t) => ({ value: t.id, label: threadLabel(snapshot, t.id) })),
+              ...(originalThread ? [{ value: REMOVE_LINK, label: 'Remove link' }] : []),
+            ]}
+          />
+          <Select
+            label="Reattach fact link"
+            value={factChoice}
+            onChange={(value) => setFactChoice(String(value))}
+            options={[
+              {
+                value: '',
+                label: originalFact
+                  ? `Keep original link: ${factLabel(snapshot, originalFact)}`
+                  : 'No fact link',
+              },
+              ...snapshot.facts.map((f) => ({ value: f.id, label: factLabel(snapshot, f.id) })),
+              ...(originalFact ? [{ value: REMOVE_LINK, label: 'Remove link' }] : []),
+            ]}
+          />
+          <p className="muted">
+            Links are kept unless you explicitly choose another thread/fact or remove a link.
+          </p>
+        </div>
+      )}
       <p className="muted">
         Select prose in the scene text above, then reattach. The marker's note is preserved; the
         new selection is exactly what you highlight.
