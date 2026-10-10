@@ -42,7 +42,8 @@ divergence decisions are still being implemented in
 [#2](https://github.com/jethac/byron/issues/2),
 [#94](https://github.com/jethac/byron/issues/94), and
 [#95](https://github.com/jethac/byron/issues/95). The writing layout correction in
-[#96](https://github.com/jethac/byron/issues/96) is under independent review.
+[#96](https://github.com/jethac/byron/issues/96) is integrated after independent
+review: Desk uses the main area, and narrow Desk/Canon panes stack their controls.
 Development AppImages build, and native writing/save/reopen has been exercised
 with disposable synthetic projects. Verification of the final combined packaged
 workflow remains pending. The embedding crate remains a placeholder; the design
@@ -84,6 +85,11 @@ The native executable is `byron-desktop`; the CLI executable is `byron`.
 Projects use `byron.json` and `canon.db`. Development model credentials belong in
 worker environments, never project files. Writing and manual canon maintenance
 do not require model calls.
+
+Before integrating panel CSS or dock layout changes, check the native app at
+1280×800 and resize Desk to about 380 pixels. Verify readable prose, scrolling to
+scene/notebook/annotation controls, usable Canon details, and exact text after
+typing, resizing, saving, and reopening. Frontend unit tests do not measure layout.
 
 ## Layout
 
