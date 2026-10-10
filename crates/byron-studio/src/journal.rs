@@ -367,9 +367,14 @@ impl DraftJournal {
         if draft == base_text {
             // Nothing unsaved: the exact current entry (generation-checked
             // above) is cleared; a high-water bump keeps its generation from
-            // ever matching a future entry.
+            // ever matching a future entry. The bump never rewinds a greater
+            // durable mark (crash/failure sequences can leave the mark ahead
+            // of the stored entry): max(high_water, stored) + 1.
             if stored.is_some() {
-                self.write_high_water(project_path, scene_id, next_generation(stored_generation)?)?;
+                let high_water = self
+                    .read_high_water(project_path, scene_id)?
+                    .max(stored_generation);
+                self.write_high_water(project_path, scene_id, next_generation(high_water)?)?;
                 self.remove_entry(&entry)?;
                 sync_dir(&dir);
             }
@@ -498,8 +503,12 @@ impl DraftJournal {
         };
         if record.generation == expected_generation && record.draft == saved_text {
             // Bump the high-water mark first: this generation must never
-            // match a future entry even if the process dies mid-clear.
-            self.write_high_water(project_path, scene_id, next_generation(record.generation)?)?;
+            // match a future entry even if the process dies mid-clear. The
+            // bump never rewinds a greater durable mark.
+            let high_water = self
+                .read_high_water(project_path, scene_id)?
+                .max(record.generation);
+            self.write_high_water(project_path, scene_id, next_generation(high_water)?)?;
             self.remove_entry(&entry)?;
             sync_dir(&self.project_dir(project_path));
             Ok(true)
@@ -529,7 +538,11 @@ impl DraftJournal {
             return Ok(false);
         };
         if record.generation == expected_generation {
-            self.write_high_water(project_path, scene_id, next_generation(record.generation)?)?;
+            // The bump never rewinds a greater durable mark (see `record`).
+            let high_water = self
+                .read_high_water(project_path, scene_id)?
+                .max(record.generation);
+            self.write_high_water(project_path, scene_id, next_generation(high_water)?)?;
             self.remove_entry(&entry)?;
             sync_dir(&self.project_dir(project_path));
             Ok(true)

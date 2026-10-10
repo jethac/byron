@@ -7,6 +7,7 @@
 //! only the exact generation under the journal mutex, so a delayed or
 //! stale write can never erase a newer unsaved draft.
 
+use anyhow::Result;
 use byron_studio::journal::{resolve_root, DraftJournal, Platform};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -517,5 +518,127 @@ fn corrupt_generation_metadata_never_reuses_an_old_cleanup_token() {
         } else {
             assert!(watermark.is_dir());
         }
+    }
+}
+
+/// Builds the failure-sequence state the durable watermark exists for: the
+/// high-water mark has advanced past a stored entry's generation (exactly
+/// what a crash between the durable watermark write and the entry rename
+/// leaves behind, with the older entry file recovered from the surviving
+/// bytes). Returns the journal, the project path and the saved older entry.
+fn watermark_ahead_of_entry(dir: &Path, scene: &str) -> (DraftJournal, PathBuf) {
+    let journal = journal_at(dir);
+    let project = dir.join("project.byron");
+    let entry_path = journal
+        .test_entry_dir(&project)
+        .join(format!("{scene}.json"));
+    let first = journal
+        .record(&project, scene, "older draft", "base", 0)
+        .unwrap();
+    assert_eq!(first.generation, 1);
+    let older_entry = fs::read(&entry_path).unwrap();
+    let second = journal
+        .record(&project, scene, "newer draft", "base", first.generation)
+        .unwrap();
+    assert_eq!(second.generation, 2);
+    assert!(journal.discard(&project, scene, second.generation).unwrap());
+    // The durable watermark now reads 3 while no entry exists.
+    // Crash/backup state: the older entry file is back, watermark still 3.
+    fs::write(&entry_path, older_entry).unwrap();
+    (journal, project)
+}
+
+fn watermark_of(journal: &DraftJournal, project: &Path, scene: &str) -> u64 {
+    let path = journal.test_entry_dir(project).join(format!("{scene}.gen"));
+    fs::read_to_string(&path)
+        .unwrap_or_else(|_| panic!("watermark {} must be readable", path.display()))
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn clear_paths_never_rewind_the_durable_generation_watermark() {
+    // discard (clear path 1): the stored entry is generation 1, the durable
+    // mark is 3. Writing stored+1 would rewind the mark to 2 and let a new
+    // entry reuse the retired generation 3 — which an older cleanup token
+    // may already target.
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, project) = watermark_ahead_of_entry(dir.path(), "scene-wm");
+    let removed = journal.discard(&project, "scene-wm", 1).unwrap();
+    assert!(removed);
+    assert!(
+        watermark_of(&journal, &project, "scene-wm") >= 3,
+        "a clear path must never rewind the durable watermark (discard)"
+    );
+    let next = journal
+        .record(&project, "scene-wm", "fresh draft", "base", 0)
+        .unwrap();
+    assert!(
+        next.generation > 3,
+        "no retired generation may be reused after a clear-path watermark rewind"
+    );
+
+    // confirm (clear path 2): same failure-sequence state.
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, project) = watermark_ahead_of_entry(dir.path(), "scene-wm");
+    let confirmed = journal
+        .confirm(&project, "scene-wm", "older draft", 1)
+        .unwrap();
+    assert!(confirmed);
+    assert!(
+        watermark_of(&journal, &project, "scene-wm") >= 3,
+        "a clear path must never rewind the durable watermark (confirm)"
+    );
+
+    // record's draft==base clear (clear path 3): same state; the caller
+    // confirms the scene now equals the saved base.
+    let dir = tempfile::tempdir().unwrap();
+    let (journal, project) = watermark_ahead_of_entry(dir.path(), "scene-wm");
+    let cleared = journal
+        .record(&project, "scene-wm", "older draft", "older draft", 1)
+        .unwrap();
+    assert_eq!(cleared.generation, 0);
+    assert!(
+        watermark_of(&journal, &project, "scene-wm") >= 3,
+        "a clear path must never rewind the durable watermark (record clear)"
+    );
+    let next = journal
+        .record(&project, "scene-wm", "fresh draft", "base", 0)
+        .unwrap();
+    assert!(
+        next.generation > 3,
+        "no retired generation may be reused after a record-clear watermark rewind"
+    );
+}
+
+#[test]
+fn clear_paths_refuse_to_run_when_the_durable_watermark_is_unreadable() {
+    // A clear path must surface a read/parse failure of the durable
+    // watermark instead of proceeding with a rewound mark; entry and files
+    // stay untouched.
+    for clear in ["discard", "confirm", "record-clear"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (journal, project) = watermark_ahead_of_entry(dir.path(), "scene-wm");
+        let watermark = journal.test_entry_dir(&project).join("scene-wm.gen");
+        fs::write(&watermark, "not a generation").unwrap();
+        let result: Result<bool> = match clear {
+            "discard" => journal.discard(&project, "scene-wm", 1),
+            "confirm" => journal.confirm(&project, "scene-wm", "older draft", 1),
+            _ => journal
+                .record(&project, "scene-wm", "older draft", "older draft", 1)
+                .map(|record| record.generation == 0),
+        };
+        assert!(
+            result.is_err(),
+            "{clear} must refuse to run when the durable watermark is unreadable"
+        );
+        assert_eq!(
+            fs::read_to_string(&watermark).unwrap(),
+            "not a generation",
+            "{clear} must leave the failing watermark file untouched"
+        );
+        let stored = journal.read(&project, "scene-wm").unwrap();
+        assert!(stored.is_some(), "{clear} must leave the entry untouched");
     }
 }
