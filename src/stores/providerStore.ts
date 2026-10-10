@@ -4,10 +4,18 @@
  * draft; canon writes happen only through an explicit per-suggestion
  * acceptance in the panel, with delayed mutation results bound to their
  * originating project.
+ *
+ * Request identity: the prepared preview is the approved artifact and its
+ * id is a display identity only. Every explicit Send mints a fresh request
+ * id, so repeated sends of the same preview produce distinct scratch
+ * entries with independently cached responses and acceptance state, and a
+ * duplicate id can never alias a previous execution (the backend refuses
+ * active/completed duplicates outright). Only one send runs at a time.
  */
 import { create } from 'zustand';
 import type { ProjectSnapshot } from '@contract/snapshot';
 import { useProjectStore } from './projectStore';
+import { ulid } from '../lib/ulid';
 import {
   acceptanceRequest,
   getProviderApi,
@@ -53,7 +61,10 @@ export interface ProviderState {
   keyStatus: Record<string, boolean>;
   /** Session-only responses; dismissed entries are gone for good. */
   scratch: ScratchEntry[];
+  /** The request id of the one in-flight execution (its cancel identity). */
   inFlightRequestId: string | null;
+  /** The prepared preview whose send is in flight (Cancel-button identity). */
+  inFlightPreviewId: string | null;
 
   load(): Promise<void>;
   refreshKeyStatus(name: string): Promise<void>;
@@ -121,6 +132,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   keyStatus: {},
   scratch: [],
   inFlightRequestId: null,
+  inFlightPreviewId: null,
 
   async load() {
     set({ busy: true, error: null });
@@ -216,13 +228,25 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   },
 
   async execute(preview) {
-    set({ inFlightRequestId: preview.requestId, error: null });
+    // One send at a time: a second send while one is in flight is refused
+    // visibly, before any IPC call, and leaves no scratch entry.
+    if (get().inFlightRequestId !== null) {
+      set({
+        error:
+          'A provider request is already in flight — wait for it to finish or cancel it before sending again.',
+      });
+      return;
+    }
+    // Fresh identity per execution: the approved preview stays untouched,
+    // each Send travels under its own request id.
+    const requestId = ulid();
+    set({ inFlightRequestId: requestId, inFlightPreviewId: preview.requestId, error: null });
     let response: ProviderResultWire | null = null;
     let failure: string | null = null;
     let parse: ExtractionParse | null = null;
     try {
       response = await getProviderApi().execute({
-        request_id: preview.requestId,
+        request_id: requestId,
         operation: preview.operation,
         provider: preview.provider,
         model: preview.model,
@@ -237,9 +261,10 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
     } finally {
       set((state) => ({
         inFlightRequestId: null,
+        inFlightPreviewId: null,
         scratch: [
           {
-            id: preview.requestId,
+            id: requestId,
             operation: preview.operation,
             provider: preview.provider,
             model: preview.model,
@@ -336,5 +361,6 @@ export function resetProviderStore(): void {
     keyStatus: {},
     scratch: [],
     inFlightRequestId: null,
+    inFlightPreviewId: null,
   });
 }

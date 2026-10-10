@@ -483,6 +483,123 @@ describe('errors', () => {
   });
 });
 
+describe('repeated sends on one prepared preview', () => {
+  const respond = (text: string) => (cmd: string) => {
+    if (cmd === 'provider_execute') return { text, model: 'test-model', input_tokens: 1, output_tokens: 1 };
+    return undefined;
+  };
+
+  function executeCalls(calls: FakeCall[]) {
+    return calls.filter((call) => call.cmd === 'provider_execute').map((call) => call.args?.request as Record<string, unknown>);
+  }
+
+  it('mints a fresh request id per send with identical approved content and distinct scratch cards', async () => {
+    const calls: FakeCall[] = [];
+    install({ calls, respond: respond('Answer') });
+    seedStores();
+    render(<ProvidersPanel />);
+
+    fireEvent.change(screen.getByLabelText('Question'), { target: { value: 'Who flies the jet?' } });
+    fireEvent.click(screen.getByRole('button', { name: /prepare request/i }));
+    const previewId = document.querySelector('.preview')?.getAttribute('data-request-id');
+    expect(previewId).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /send to local/i }));
+    await waitFor(() => expect(executeCalls(calls).length).toBe(1));
+    // Send is available again after a response.
+    await waitFor(() => expect(screen.getByRole('button', { name: /send to local/i })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /send to local/i }));
+    await waitFor(() => expect(executeCalls(calls).length).toBe(2));
+
+    const requests = executeCalls(calls);
+    const ids = requests.map((request) => request.request_id);
+    expect(new Set(ids).size).toBe(2);
+    // The prepared preview's id is never used as an execution id.
+    expect(ids).not.toContain(previewId);
+    // The approved context is exactly the same in both executions.
+    for (const request of requests) {
+      expect(request.messages).toEqual(requests[0]!.messages);
+      expect(request.revision).toBe(requests[0]!.revision);
+      expect(request.origin).toEqual(requests[0]!.origin);
+      expect(request).toMatchObject({ operation: 'ask', provider: 'local', model: 'test-model' });
+    }
+    // Each execution has its own scratch card, keyed by its own id.
+    const scratchIds = Array.from(document.querySelectorAll('.scratch-card')).map((card) => card.getAttribute('data-request-id'));
+    expect(new Set(scratchIds).size).toBe(2);
+    expect(scratchIds).toEqual(ids.slice().reverse());
+    expect(scratchIds).not.toContain(previewId);
+  });
+
+  it('starts a fresh note for a new response instead of reusing the previous card edits', async () => {
+    const calls: FakeCall[] = [];
+    let send = 0;
+    install({
+      calls,
+      respond: (cmd) => {
+        if (cmd === 'provider_execute') {
+          send += 1;
+          return { text: send === 1 ? 'First answer' : 'Second answer', model: 'test-model' };
+        }
+        return undefined;
+      },
+    });
+    seedStores();
+    render(<ProvidersPanel />);
+
+    fireEvent.change(screen.getByLabelText('Question'), { target: { value: 'Who flies the jet?' } });
+    fireEvent.click(screen.getByRole('button', { name: /prepare request/i }));
+    fireEvent.click(screen.getByRole('button', { name: /send to local/i }));
+    await waitFor(() => expect(screen.getAllByText('First answer').length).toBeGreaterThan(0));
+
+    // The author edits the note on the first card before sending again.
+    fireEvent.change(screen.getAllByLabelText('Capture to notebook')[0]!, { target: { value: 'My edited note' } });
+    fireEvent.click(screen.getByRole('button', { name: /send to local/i }));
+    await waitFor(() => expect(screen.getAllByText('Second answer').length).toBeGreaterThan(0));
+
+    // The newest card's note starts from its own response, never from the
+    // previous card's edited text.
+    const noteAreas = screen.getAllByLabelText('Capture to notebook') as HTMLTextAreaElement[];
+    expect(noteAreas.length).toBe(2);
+    expect(noteAreas[0]!.value).toBe('Second answer');
+    expect(noteAreas[1]!.value).toBe('My edited note');
+  });
+
+  it('cancels the in-flight execution id minted for this send', async () => {
+    const calls: FakeCall[] = [];
+    const releaseRef: { current: ((value: unknown) => void) | null } = { current: null };
+    install({
+      calls,
+      respond: (cmd) => {
+        if (cmd === 'provider_execute') {
+          return new Promise((resolve) => {
+            releaseRef.current = resolve;
+          });
+        }
+        if (cmd === 'provider_cancel') return true;
+        return undefined;
+      },
+    });
+    seedStores();
+    render(<ProvidersPanel />);
+
+    fireEvent.change(screen.getByLabelText('Question'), { target: { value: 'Who flies the jet?' } });
+    fireEvent.click(screen.getByRole('button', { name: /prepare request/i }));
+    fireEvent.click(screen.getByRole('button', { name: /send to local/i }));
+    await waitFor(() => expect(executeCalls(calls).length).toBe(1));
+
+    // The in-flight UI identity is the prepared preview, and cancelling
+    // targets the minted execution id.
+    const previewId = document.querySelector('.preview')?.getAttribute('data-request-id');
+    expect(screen.getByRole('button', { name: /cancel request/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /cancel request/i }));
+    await waitFor(() => expect(calls.some((call) => call.cmd === 'provider_cancel')).toBe(true));
+    const cancelCall = calls.find((call) => call.cmd === 'provider_cancel')!;
+    expect(cancelCall.args).toMatchObject({ id: executeCalls(calls)[0]!.request_id });
+    expect(cancelCall.args?.id).not.toBe(previewId);
+    releaseRef.current?.(new Error('Provider request cancelled'));
+  });
+});
+
 
 describe('delayed project-bound mutations', () => {
   const extractionResponse = JSON.stringify({ facts: [
