@@ -3,13 +3,19 @@ use byron_core::{Chunk, Position, Span};
 
 fn byte_index(text: &str, target: u32) -> Result<usize> {
     let mut units = 0;
-    for (byte, ch) in text.char_indices() {
+    let mut characters = text.char_indices().peekable();
+    while let Some((byte, ch)) = characters.next() {
         if units == target {
             return Ok(byte);
         }
         units += ch.len_utf16() as u32;
         if units > target {
             bail!("Selection splits a Unicode character");
+        }
+        // HTML textarea API values normalize CRLF to one LF. Selection
+        // offsets use that value; saved prose and byte spans remain verbatim.
+        if ch == '\r' && characters.peek().is_some_and(|(_, next)| *next == '\n') {
+            characters.next();
         }
     }
     if units == target {
