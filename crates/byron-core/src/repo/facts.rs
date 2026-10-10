@@ -40,11 +40,24 @@ fn map_fact(row: &rusqlite::Row) -> rusqlite::Result<Fact> {
 
     let provenance = match prov_kind.as_str() {
         "extracted" => {
-            let (model, chunk) = match prov_detail.as_deref().map(|s| s.split_once(':')) {
-                Some(Some((m, c))) => (m.to_string(), Some(crate::ids::ChunkId(c.to_string()))),
-                _ => (prov_detail.clone().unwrap_or_default(), None),
-            };
-            Provenance::Extracted { model, chunk }
+            match prov_detail
+                .as_deref()
+                .and_then(|detail| serde_json::from_str::<Provenance>(detail).ok())
+            {
+                Some(provenance @ Provenance::Extracted { .. }) => provenance,
+                _ => {
+                    // Older databases stored model[:chunk] without escaping.
+                    let (model, chunk) =
+                        match prov_detail.as_deref().map(|detail| detail.split_once(':')) {
+                            Some(Some((model, chunk))) => (
+                                model.to_string(),
+                                Some(crate::ids::ChunkId(chunk.to_string())),
+                            ),
+                            _ => (prov_detail.clone().unwrap_or_default(), None),
+                        };
+                    Provenance::Extracted { model, chunk }
+                }
+            }
         }
         "imported" => Provenance::Imported {
             source: prov_detail.clone().unwrap_or_default(),
@@ -90,13 +103,9 @@ impl Store {
         };
         let (pk, pd) = match &f.provenance {
             Provenance::Author => ("author", None),
-            Provenance::Extracted { model, chunk } => (
-                "extracted",
-                Some(match chunk {
-                    Some(c) => format!("{}:{}", model, c.as_str()),
-                    None => model.clone(),
-                }),
-            ),
+            Provenance::Extracted { .. } => {
+                ("extracted", Some(serde_json::to_string(&f.provenance)?))
+            }
             Provenance::Imported { source } => ("imported", Some(source.clone())),
         };
         let known_by =
