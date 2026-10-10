@@ -11,7 +11,7 @@ import { Button, ConfirmModal, Input, Select, Textarea } from '@jethac/tools-fro
 import { useEditorStore, editorIsDirty } from '../stores/editorStore';
 import { useProjectStore } from '../stores/projectStore';
 import { getApi } from '../stores/apiHolder';
-import { positionFromInput, sortScenesByPosition } from '../lib/canon';
+import { writingPositionFromInput, sortScenesByPosition } from '../lib/canon';
 import { positionLabel, type MarkerKind, type Scene } from '@contract/snapshot';
 
 const MARKER_KIND_OPTIONS: { value: MarkerKind; label: string }[] = [
@@ -26,6 +26,10 @@ const MARKER_KIND_OPTIONS: { value: MarkerKind; label: string }[] = [
 
 function sceneButtonLabel(scene: Scene): string {
   return `Chapter ${scene.position.chapter}, scene ${scene.position.scene} — ${scene.title}`;
+}
+
+function endBeforeStart(editor: HTMLTextAreaElement): boolean {
+  return editor.selectionEnd <= editor.selectionStart;
 }
 
 export function DeskPanel() {
@@ -46,8 +50,8 @@ export function DeskPanel() {
 
   const [newTitle, setNewTitle] = useState('');
   const [newBook, setNewBook] = useState('1');
-  const [newChapter, setNewChapter] = useState('');
-  const [newSceneNo, setNewSceneNo] = useState('0');
+  const [newChapter, setNewChapter] = useState('1');
+  const [newSceneNo, setNewSceneNo] = useState('1');
   const [sceneError, setSceneError] = useState<string | null>(null);
   const [noteBody, setNoteBody] = useState('');
   const [markerKind, setMarkerKind] = useState<MarkerKind>('note');
@@ -72,9 +76,11 @@ export function DeskPanel() {
 
   const createScene = async () => {
     setSceneError(null);
-    const position = positionFromInput(newBook, newChapter, newSceneNo);
+    // Writing scenes need positive numbers; canon-only positions (such as
+    // pre-story 0.0.0) are entered in the Canon panel, not here.
+    const position = writingPositionFromInput(newBook, newChapter, newSceneNo);
     if (!newTitle.trim() || !position) {
-      setSceneError('A scene needs a title and a book.chapter.scene position.');
+      setSceneError('A scene needs a title and positive book, chapter and scene numbers.');
       return;
     }
     const ok = await useProjectStore
@@ -82,8 +88,8 @@ export function DeskPanel() {
       .apply(() => getApi().createScene(newTitle.trim(), position));
     if (ok) {
       setNewTitle('');
-      setNewChapter('');
-      setNewSceneNo('0');
+      setNewChapter('1');
+      setNewSceneNo('1');
     } else {
       setSceneError(useProjectStore.getState().error);
     }
@@ -96,15 +102,17 @@ export function DeskPanel() {
    * Annotate the current textarea selection. The offsets are the DOM's own
    * UTF-16 units, sent untouched; repeated phrases and astral characters are
    * resolved by the backend from offsets, never by text matching. A dirty
-   * draft is saved first and must succeed, otherwise nothing is anchored.
+   * draft is saved first and must succeed; after the save the draft must
+   * still be exactly the version that was persisted and the scene must be
+   * unchanged — otherwise the selection is refused instead of anchoring
+   * offsets into an older draft. Prose is never changed by a failed or
+   * refused annotation.
    */
   const addMarkerFromSelection = async () => {
     setMarkerError(null);
     const editor = editorRef.current;
     if (!editor || !active) return;
-    const start = editor.selectionStart;
-    const end = editor.selectionEnd;
-    if (end <= start) {
+    if (endBeforeStart(editor)) {
       setMarkerError('Select some prose before adding a marker.');
       return;
     }
@@ -112,11 +120,27 @@ export function DeskPanel() {
       const saved = await save();
       if (!saved) return; // the save error is already surfaced
     }
+    // Re-check after the save: the author may have edited or moved on while
+    // the round trip was in flight. Never annotate a stale draft or scene.
+    const after = useEditorStore.getState();
+    if (after.activeSceneId !== active.id) {
+      setMarkerError('The scene changed while saving. Reopen it, select the prose and try again.');
+      return;
+    }
+    if (after.draft !== after.savedText) {
+      setMarkerError('The text changed while saving. Select the prose again, then add the marker.');
+      return;
+    }
+    const current = editorRef.current;
+    if (!current || endBeforeStart(current)) {
+      setMarkerError('Select some prose before adding a marker.');
+      return;
+    }
     await useProjectStore.getState().apply(() =>
       getApi().markSelection({
         scene_id: active.id,
-        start,
-        end,
+        start: current.selectionStart,
+        end: current.selectionEnd,
         kind: markerKind,
         note: markerNote,
         thread: null,
@@ -282,7 +306,7 @@ export function DeskPanel() {
         onClose={cancelNavigation}
         onConfirm={confirmNavigation}
         title="Unsaved changes"
-        message="This scene has unsaved changes. Discard them and switch scenes, or keep editing and save first?"
+        message="This scene has unsaved changes or a save in flight. Discard them and switch scenes, or keep editing and save first?"
         confirmText="Discard and switch"
         cancelText="Keep editing"
         variant="danger"

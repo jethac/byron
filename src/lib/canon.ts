@@ -115,6 +115,23 @@ export function positionFromInput(book: string, chapter: string, scene: string):
 }
 
 /**
+ * Like `positionFromInput`, but for writing scenes: the facade requires
+ * positive book, chapter and scene numbers for scenes in the manuscript.
+ * Canon-only positions (pre-story `0.0.0`, chapter starts with scene 0)
+ * remain valid elsewhere — this gate is only for new writing scenes.
+ */
+export function writingPositionFromInput(
+  book: string,
+  chapter: string,
+  scene: string,
+): Position | null {
+  const position = positionFromInput(book, chapter, scene);
+  if (!position) return null;
+  if (position.book < 1 || position.chapter < 1 || position.scene < 1) return null;
+  return position;
+}
+
+/**
  * Parses a canon position typed as `b.c.s` (or a bare `c`, meaning the start
  * of that chapter in book 1, matching Position::parse's tolerant form).
  * Canon positions never carry `para`; pre-story `0.0.0` is valid.

@@ -1,15 +1,24 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { useEditorStore } from './editorStore';
+import { useEditorStore, editorIsDirty } from './editorStore';
+import { useProjectStore } from './projectStore';
 import { setApi } from './apiHolder';
 import { apiWith } from '../lib/ipc';
-import { emptySnapshot, fakeInvoke } from '../test/fixtures';
+import { emptySnapshot, fakeInvoke, makeScene } from '../test/fixtures';
 
 beforeEach(() => {
   useEditorStore.getState().reset();
+  useProjectStore.getState().close();
 });
 
 function openScene(text = 'Existing prose.') {
   useEditorStore.getState().openScene({ id: 'S1', title: 'One', text });
+}
+
+function projectSnapshot(sceneText: string) {
+  return emptySnapshot({
+    project: { path: '/tmp/p1.byron', title: 'P1', kind: 'original', source_path: null },
+    scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 1 }, title: 'One', text: sceneText })],
+  });
 }
 
 describe('editorStore save protection', () => {
@@ -47,7 +56,7 @@ describe('editorStore save protection', () => {
     let failing = true;
     const { fn } = fakeInvoke(() => {
       if (failing) throw 'still down';
-      return emptySnapshot();
+      return projectSnapshot('Retry text.');
     });
     setApi(apiWith(fn));
     expect(await useEditorStore.getState().save()).toBe(false);
@@ -61,7 +70,7 @@ describe('editorStore save protection', () => {
   it('a successful save clears the dirty state', async () => {
     openScene('Draft.');
     useEditorStore.getState().edit('Saved text.');
-    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    const { fn, calls } = fakeInvoke(() => projectSnapshot('Saved text.'));
     setApi(apiWith(fn));
     expect(await useEditorStore.getState().save()).toBe(true);
     expect(calls[0]).toEqual({ cmd: 'save_scene', args: { id: 'S1', text: 'Saved text.' } });
@@ -127,3 +136,123 @@ describe('editorStore navigation protection', () => {
     expect(useEditorStore.getState().draft).toBe('changed');
   });
 });
+
+describe('editorStore save hydration', () => {
+  it('installs the returned snapshot into the project store', async () => {
+    useProjectStore.getState().hydrate(projectSnapshot('old text'));
+    openScene('old text');
+    useEditorStore.getState().edit('new text');
+    const { fn, calls } = fakeInvoke(() => projectSnapshot('new text'));
+    setApi(apiWith(fn));
+    expect(await useEditorStore.getState().save()).toBe(true);
+    expect(calls[0]).toEqual({ cmd: 'save_scene', args: { id: 'S1', text: 'new text' } });
+    // The project store now holds the authoritative snapshot, so scene
+    // links and panels read the persisted text instead of a stale copy.
+    expect(useProjectStore.getState().snapshot?.scenes.find((s) => s.id === 'S1')?.text).toBe('new text');
+    const s = useEditorStore.getState();
+    expect(s.savedText).toBe('new text');
+    expect(s.saveState).toBe('clean');
+  });
+
+  it('keeps a newer draft dirty when the save resolves after more typing', async () => {
+    let resolveSave!: (snapshot: unknown) => void;
+    const { fn } = fakeInvoke(
+      () => new Promise((resolve) => {
+        resolveSave = resolve;
+      }),
+    );
+    setApi(apiWith(fn));
+    openScene('A');
+    useEditorStore.getState().edit('A plus');
+    const saving = useEditorStore.getState().save();
+    // The author keeps typing while the first save is on the wire.
+    useEditorStore.getState().edit('B');
+    resolveSave(projectSnapshot('A plus'));
+    expect(await saving).toBe(true);
+    const s = useEditorStore.getState();
+    expect(s.savedText).toBe('A plus');
+    expect(s.draft).toBe('B');
+    expect(s.saveState).toBe('dirty');
+    expect(s.tryNavigate('S2')).toBe(false);
+  });
+
+  it('does not let a stale save result cross into another open project', async () => {
+    useProjectStore.getState().hydrate(projectSnapshot('old text'));
+    openScene('old text');
+    useEditorStore.getState().edit('new text');
+    let resolveSave!: (snapshot: unknown) => void;
+    const { fn } = fakeInvoke(
+      () => new Promise((resolve) => {
+        resolveSave = resolve;
+      }),
+    );
+    setApi(apiWith(fn));
+    const saving = useEditorStore.getState().save();
+    // Meanwhile the author forked into a different project.
+    useProjectStore.getState().hydrate(
+      emptySnapshot({ project: { path: '/tmp/p2.byron', title: 'P2', kind: 'fix_it', source_path: '/tmp/p1.byron' } }),
+    );
+    resolveSave(projectSnapshot('new text'));
+    expect(await saving).toBe(true);
+    expect(useProjectStore.getState().project?.path).toBe('/tmp/p2.byron');
+    expect(useProjectStore.getState().snapshot?.project.title).toBe('P2');
+    // The editor never claims prose it cannot verify: the draft survives.
+    expect(useEditorStore.getState().draft).toBe('new text');
+  });
+});
+
+describe('editorStore serialized saves', () => {
+  it('coalesces a second save during flight and persists the newest draft', async () => {
+    const resolvers: Array<(snapshot: unknown) => void> = [];
+    const { fn, calls } = fakeInvoke(
+      () => new Promise((resolve) => {
+        resolvers.push(resolve);
+      }),
+    );
+    setApi(apiWith(fn));
+    openScene('A');
+    useEditorStore.getState().edit('A2');
+    const first = useEditorStore.getState().save();
+    useEditorStore.getState().edit('A3');
+    const second = useEditorStore.getState().save();
+    // No second in-flight call while the first is unresolved.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.args).toEqual({ id: 'S1', text: 'A2' });
+    resolvers[0]?.(projectSnapshot('A2'));
+    expect(await first).toBe(true);
+    await waitForCall(calls, 2);
+    expect(calls[1]?.args).toEqual({ id: 'S1', text: 'A3' });
+    resolvers[1]?.(projectSnapshot('A3'));
+    expect(await second).toBe(true);
+    const s = useEditorStore.getState();
+    expect(s.savedText).toBe('A3');
+    expect(s.draft).toBe('A3');
+    expect(s.saveState).toBe('clean');
+  });
+
+  it('blocks the navigation guards while a save is in flight', async () => {
+    let resolveSave!: (snapshot: unknown) => void;
+    const { fn } = fakeInvoke(
+      () => new Promise((resolve) => {
+        resolveSave = resolve;
+      }),
+    );
+    setApi(apiWith(fn));
+    openScene('A');
+    useEditorStore.getState().edit('A2');
+    const saving = useEditorStore.getState().save();
+    expect(useEditorStore.getState().tryNavigate('S2')).toBe(false);
+    expect(editorIsDirty(useEditorStore.getState())).toBe(true);
+    resolveSave(projectSnapshot('A2'));
+    expect(await saving).toBe(true);
+    expect(useEditorStore.getState().tryNavigate('S2')).toBe(true);
+  });
+});
+
+async function waitForCall(calls: unknown[], count: number): Promise<void> {
+  for (let i = 0; i < 50; i += 1) {
+    if (calls.length >= count) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw new Error(`expected ${count} calls, saw ${calls.length}`);
+}

@@ -101,24 +101,53 @@ describe('DeskPanel', () => {
     await waitFor(() => expect(useEditorStore.getState().activeSceneId).toBe('S2'));
   });
 
-  it('creates a scene through create_scene with a position', async () => {
+  it('creates a scene with default positive numbers when only a title is typed', async () => {
     const created = emptySnapshot({
-      scenes: [
-        makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One' }),
-        makeScene({ id: 'S9', position: { book: 1, chapter: 2, scene: 0 }, title: 'New scene' }),
-      ],
+      scenes: [makeScene({ id: 'S9', position: { book: 1, chapter: 1, scene: 1 }, title: 'New scene' })],
+    });
+    const { fn, calls } = fakeInvoke(() => created);
+    setApi(apiWith(fn));
+    render(<DeskPanel />);
+    const sceneNo = screen.getByLabelText(/new scene scene number/i) as HTMLInputElement;
+    expect(sceneNo.value).toBe('1');
+    fireEvent.change(screen.getByLabelText(/new scene title/i), { target: { value: 'New scene' } });
+    fireEvent.click(screen.getByRole('button', { name: /add scene/i }));
+    await waitFor(() => expect(useProjectStore.getState().snapshot?.scenes).toHaveLength(1));
+    expect(calls[0]).toEqual({
+      cmd: 'create_scene',
+      args: { title: 'New scene', position: { book: 1, chapter: 1, scene: 1 } },
+    });
+  });
+
+  it('creates a scene at explicitly typed positive numbers', async () => {
+    const created = emptySnapshot({
+      scenes: [makeScene({ id: 'S9', position: { book: 2, chapter: 3, scene: 4 }, title: 'New scene' })],
     });
     const { fn, calls } = fakeInvoke(() => created);
     setApi(apiWith(fn));
     render(<DeskPanel />);
     fireEvent.change(screen.getByLabelText(/new scene title/i), { target: { value: 'New scene' } });
-    fireEvent.change(screen.getByLabelText(/new scene chapter/i), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText(/new scene book/i), { target: { value: '2' } });
+    fireEvent.change(screen.getByLabelText(/new scene chapter/i), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText(/new scene scene number/i), { target: { value: '4' } });
     fireEvent.click(screen.getByRole('button', { name: /add scene/i }));
-    await waitFor(() => expect(useProjectStore.getState().snapshot?.scenes).toHaveLength(2));
+    await waitFor(() => expect(useProjectStore.getState().snapshot?.scenes).toHaveLength(1));
     expect(calls[0]).toEqual({
       cmd: 'create_scene',
-      args: { title: 'New scene', position: { book: 1, chapter: 2, scene: 0 } },
+      args: { title: 'New scene', position: { book: 2, chapter: 3, scene: 4 } },
     });
+  });
+
+  it('refuses non-positive positions for writing scenes', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    render(<DeskPanel />);
+    fireEvent.change(screen.getByLabelText(/new scene title/i), { target: { value: 'New scene' } });
+    fireEvent.change(screen.getByLabelText(/new scene scene number/i), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: /add scene/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/positive book, chapter and scene numbers/i);
+    expect(calls.some((c) => c.cmd === 'create_scene')).toBe(false);
   });
 });
 
@@ -189,8 +218,9 @@ describe('DeskPanel annotation from selection', () => {
   });
 
   it('saves dirty prose first, then annotates', async () => {
+    // The backend echoes a snapshot that really contains the saved text.
     const { fn, calls } = fakeInvoke(() => emptySnapshot({
-      scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose.' })],
+      scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose, now edited.' })],
     }));
     setApi(apiWith(fn));
     render(<DeskPanel />);
@@ -237,5 +267,74 @@ describe('DeskPanel annotation from selection', () => {
     fireEvent.click(screen.getByRole('button', { name: /add marker from selection/i }));
     expect(await screen.findByText(/select some prose/i)).toBeTruthy();
     expect(calls.some((c) => c.cmd === 'mark_selection')).toBe(false);
+  });
+
+  it('never annotates offsets into a draft edited during the save', async () => {
+    let resolveSave!: (snapshot: unknown) => void;
+    const { fn, calls } = fakeInvoke((cmd) => {
+      if (cmd === 'save_scene') {
+        return new Promise((resolve) => {
+          resolveSave = resolve;
+        });
+      }
+      return emptySnapshot({
+        scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose.' })],
+      });
+    });
+    setApi(apiWith(fn));
+    render(<DeskPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /chapter 1, scene 0 .* One/i }));
+    await waitFor(() => expect(useEditorStore.getState().activeSceneId).toBe('S1'));
+    openEditorWithSelection(9, 14, 'Existing prose, edited.');
+    fireEvent.click(screen.getByRole('button', { name: /add marker from selection/i }));
+    // The author keeps typing while the save is on the wire: the captured
+    // offsets no longer match the version being annotated.
+    fireEvent.change(screen.getByRole('textbox', { name: /scene text/i }), {
+      target: { value: 'Existing prose, edited. More words.' },
+    });
+    resolveSave(emptySnapshot({
+      scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose, edited.' })],
+    }));
+    expect(await screen.findByText(/select the prose again/i)).toBeTruthy();
+    expect(calls.some((c) => c.cmd === 'mark_selection')).toBe(false);
+    // Prose is intact and still editable.
+    expect(useEditorStore.getState().draft).toBe('Existing prose, edited. More words.');
+    expect((screen.getByRole('textbox', { name: /scene text/i }) as HTMLTextAreaElement).value).toBe(
+      'Existing prose, edited. More words.',
+    );
+  });
+
+  it('annotates the selection that is current once the save completes', async () => {
+    let resolveSave!: (snapshot: unknown) => void;
+    const { fn, calls } = fakeInvoke((cmd) => {
+      if (cmd === 'save_scene') {
+        return new Promise((resolve) => {
+          resolveSave = resolve;
+        });
+      }
+      return emptySnapshot({
+        scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose.' })],
+      });
+    });
+    setApi(apiWith(fn));
+    render(<DeskPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /chapter 1, scene 0 .* One/i }));
+    await waitFor(() => expect(useEditorStore.getState().activeSceneId).toBe('S1'));
+    openEditorWithSelection(9, 14, 'Existing prose, edited.');
+    fireEvent.click(screen.getByRole('button', { name: /add marker from selection/i }));
+    // The author adjusts the highlight while the save is on the wire; the
+    // annotation must use the selection that is visible after saving.
+    const editor = screen.getByRole('textbox', { name: /scene text/i }) as HTMLTextAreaElement;
+    editor.selectionStart = 2;
+    editor.selectionEnd = 5;
+    resolveSave(emptySnapshot({
+      scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'Existing prose, edited.' })],
+    }));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'mark_selection')).toBe(true));
+    expect(calls.map((c) => c.cmd)).toEqual(['save_scene', 'mark_selection']);
+    const selection = (calls[1]?.args as { selection: { start: number; end: number } }).selection;
+    expect(selection.start).toBe(2);
+    expect(selection.end).toBe(5);
+    expect(useEditorStore.getState().saveState).toBe('clean');
   });
 });

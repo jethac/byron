@@ -302,7 +302,7 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
           setForkOpen(true);
         }}
         title="Unsaved changes"
-        message="This scene has unsaved changes. Discard them and continue to the fork, or keep editing and save first?"
+        message="This scene has unsaved changes or a save in flight. Discard them and continue to the fork, or keep editing and save first?"
         confirmText="Discard and continue"
         cancelText="Keep editing"
         variant="danger"
@@ -318,7 +318,7 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
         title="Close project"
         message={
           editorIsDirty(useEditorStore.getState())
-            ? 'This scene has unsaved changes. Discard them and close the project, or keep editing and save first?'
+            ? 'This scene has unsaved changes or a save in flight. Discard them and close the project, or keep editing and save first?'
             : 'Close this project and return to the launcher?'
         }
         confirmText={editorIsDirty(useEditorStore.getState()) ? 'Discard and close' : 'Close project'}
@@ -333,7 +333,7 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
           forceCloseRef.current?.();
         }}
         title="Unsaved changes"
-        message="This scene has unsaved changes. Closing the window now discards them. Save first, or discard and close?"
+        message="This scene has unsaved changes or a save in flight. Closing the window now discards them. Save first, or discard and close?"
         confirmText="Discard and close window"
         cancelText="Keep editing"
         variant="danger"
