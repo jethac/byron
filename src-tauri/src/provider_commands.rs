@@ -79,6 +79,21 @@ pub struct ExecuteRequest {
     pub model: String,
     pub max_output_tokens: u32,
     pub messages: Vec<Message>,
+    /// Opaque revision of the provider configuration the request was
+    /// prepared against. The backend refuses to send when the live
+    /// revision has moved on.
+    #[serde(default)]
+    pub revision: u64,
+}
+
+/// The current settings plus the opaque revision of the effective
+/// provider configuration. Every successful settings change increments
+/// the revision, so a prepared request can be refused the moment anything
+/// under it (endpoint, key reference, temperature, budget, model) moved.
+#[derive(Debug, Clone, Serialize)]
+pub struct SettingsView {
+    pub settings: RoleSettings,
+    pub revision: u64,
 }
 
 /// Key storage seam. The production store is the OS keychain; tests inject
@@ -89,8 +104,8 @@ pub trait KeyStore: Send + Sync {
     fn delete(&self, name: &str) -> anyhow::Result<()>;
 }
 
-/// OS keychain store (Secret Service on Linux, Keychain on macOS,
-/// Credential Manager on Windows). Semantics match byron-providers'
+/// OS keychain store (durable DBus Secret Service on Linux, Keychain on
+/// macOS, Credential Manager on Windows). Semantics match byron-providers'
 /// keychain helpers: an empty value deletes, and reading a missing entry
 /// is `None`, not an error.
 #[allow(dead_code)] // constructed by ProviderState::new once main.rs registers the state
@@ -141,13 +156,19 @@ struct InFlight {
 /// an await point.
 pub struct ProviderService {
     config_path: PathBuf,
-    settings: Mutex<RoleSettings>,
+    book: Mutex<SettingsBook>,
     keys: Arc<dyn KeyStore>,
     /// Set when the persisted settings file exists but is unreadable. The
     /// service still runs from defaults and reports the problem instead of
     /// silently discarding the author's configuration.
     load_error: Mutex<Option<String>>,
     in_flight: Mutex<HashMap<String, InFlight>>,
+}
+
+#[derive(Clone)]
+struct SettingsBook {
+    settings: RoleSettings,
+    revision: u64,
 }
 
 fn persist(config_path: &PathBuf, settings: &RoleSettings) -> anyhow::Result<()> {
@@ -176,22 +197,36 @@ fn persist(config_path: &PathBuf, settings: &RoleSettings) -> anyhow::Result<()>
 impl ProviderService {
     pub fn new(config_dir: PathBuf, keys: Arc<dyn KeyStore>) -> Self {
         let config_path = config_dir.join(CONFIG_FILE);
-        let mut load_error = None;
-        let settings = match std::fs::read(&config_path) {
-            Err(_) => RoleSettings::default(),
+        let (settings, load_error) = match std::fs::read(&config_path) {
+            // Only a missing file means fresh defaults. Every other read
+            // failure is surfaced and the file is left untouched, so a
+            // permission or I/O problem cannot silently reset the
+            // author's configuration.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (RoleSettings::default(), None)
+            }
+            Err(error) => (
+                RoleSettings::default(),
+                Some(format!(
+                    "The provider settings file could not be read ({error}); starting from defaults. The file is left untouched."
+                )),
+            ),
             Ok(bytes) => match serde_json::from_slice::<RoleSettings>(&bytes) {
-                Ok(settings) => settings,
-                Err(error) => {
-                    load_error = Some(format!(
+                Ok(settings) => (settings, None),
+                Err(error) => (
+                    RoleSettings::default(),
+                    Some(format!(
                         "The provider settings file could not be read ({error}); starting from defaults. Saving will replace it."
-                    ));
-                    RoleSettings::default()
-                }
+                    )),
+                ),
             },
         };
         Self {
             config_path,
-            settings: Mutex::new(settings),
+            book: Mutex::new(SettingsBook {
+                settings,
+                revision: 0,
+            }),
             keys,
             load_error: Mutex::new(load_error),
             in_flight: Mutex::new(HashMap::new()),
@@ -201,7 +236,17 @@ impl ProviderService {
     /// A snapshot of the current settings. Serializes without any key
     /// material by construction (`key_ref` names only).
     pub fn settings(&self) -> RoleSettings {
-        self.settings.lock().expect("settings lock").clone()
+        self.book.lock().expect("settings lock").settings.clone()
+    }
+
+    /// The settings plus the opaque revision they carry, for preparing
+    /// requests that must be refused when settings move underneath them.
+    pub fn settings_view(&self) -> SettingsView {
+        let book = self.book.lock().expect("settings lock");
+        SettingsView {
+            settings: book.settings.clone(),
+            revision: book.revision,
+        }
     }
 
     pub fn load_error(&self) -> Option<String> {
@@ -216,79 +261,102 @@ impl ProviderService {
         Ok(())
     }
 
-    pub fn save_config(&self, config: ProviderConfig) -> anyhow::Result<RoleSettings> {
-        let name = config.name.trim();
+    pub fn save_config(&self, config: ProviderConfig) -> anyhow::Result<SettingsView> {
+        let name = config.name.trim().to_string();
         anyhow::ensure!(!name.is_empty(), "Provider name is required");
-        let model = config.model.trim();
+        let model = config.model.trim().to_string();
         anyhow::ensure!(!model.is_empty(), "Provider model is required");
         // Reuse the compatible adapter's tested URL validation (http(s),
         // host, no userinfo/query/fragment; generic errors).
-        OpenAiCompatibleProvider::new(&config.base_url, model, None)
+        OpenAiCompatibleProvider::new(&config.base_url, &model, None)
             .map_err(|error| anyhow::anyhow!("Provider endpoint is not usable: {error}"))?;
 
-        let mut settings = self.settings.lock().expect("settings lock");
-        settings.providers.insert(
-            name.to_string(),
-            ProviderConfig {
-                model: model.to_string(),
-                ..config
-            },
-        );
-        self.persist_settings(&settings)?;
-        Ok(settings.clone())
+        // Transactional: mutate a candidate, persist it, and only then
+        // swap it into the live settings under the same lock. A failed
+        // persist leaves the previously confirmed settings in force.
+        let mut book = self.book.lock().expect("settings lock");
+        let mut candidate = book.settings.clone();
+        candidate
+            .providers
+            .insert(name.clone(), ProviderConfig { name, model, ..config });
+        self.persist_settings(&candidate)?;
+        book.revision += 1;
+        book.settings = candidate;
+        Ok(SettingsView {
+            settings: book.settings.clone(),
+            revision: book.revision,
+        })
     }
 
-    pub fn remove_config(&self, name: &str) -> anyhow::Result<RoleSettings> {
+    pub fn remove_config(&self, name: &str) -> anyhow::Result<SettingsView> {
         let name = name.trim();
         anyhow::ensure!(!name.is_empty(), "Provider name is required");
-        let mut settings = self.settings.lock().expect("settings lock");
+        let mut book = self.book.lock().expect("settings lock");
+        let mut candidate = book.settings.clone();
         anyhow::ensure!(
-            settings.providers.remove(name).is_some(),
+            candidate.providers.remove(name).is_some(),
             "No provider named “{name}” is configured"
         );
         // A binding that points nowhere is a trap; drop it with the provider.
-        settings
+        candidate
             .bindings
             .retain(|_, binding| binding.provider != name);
-        self.persist_settings(&settings)?;
-        Ok(settings.clone())
+        self.persist_settings(&candidate)?;
+        book.revision += 1;
+        book.settings = candidate;
+        Ok(SettingsView {
+            settings: book.settings.clone(),
+            revision: book.revision,
+        })
     }
 
-    pub fn save_binding(&self, binding: RoleBinding) -> anyhow::Result<RoleSettings> {
+    pub fn save_binding(&self, binding: RoleBinding) -> anyhow::Result<SettingsView> {
         anyhow::ensure!(
             binding.budget_tokens > 0,
             "Token budget must be greater than zero"
         );
-        let model = binding.model.trim();
+        let model = binding.model.trim().to_string();
         anyhow::ensure!(!model.is_empty(), "Bound model is required");
-        let provider = binding.provider.trim();
-        {
-            let settings = self.settings.lock().expect("settings lock");
-            anyhow::ensure!(
-                settings.providers.contains_key(provider),
-                "Bind the role to a configured provider first"
-            );
-        }
-        let mut settings = self.settings.lock().expect("settings lock");
-        settings.bindings.insert(
+        let provider = binding.provider.trim().to_string();
+        // One lock covers provider-existence validation, candidate
+        // mutation, persist and swap — no check-then-act gap.
+        let mut book = self.book.lock().expect("settings lock");
+        anyhow::ensure!(
+            book.settings.providers.contains_key(provider.as_str()),
+            "Bind the role to a configured provider first"
+        );
+        let mut candidate = book.settings.clone();
+        candidate.bindings.insert(
             binding.role,
             RoleBinding {
-                model: model.to_string(),
+                model,
+                provider,
                 ..binding
             },
         );
-        self.persist_settings(&settings)?;
-        Ok(settings.clone())
+        self.persist_settings(&candidate)?;
+        book.revision += 1;
+        book.settings = candidate;
+        Ok(SettingsView {
+            settings: book.settings.clone(),
+            revision: book.revision,
+        })
     }
 
-    pub fn remove_binding(&self, role: Role) -> anyhow::Result<RoleSettings> {
-        let mut settings = self.settings.lock().expect("settings lock");
+    pub fn remove_binding(&self, role: Role) -> anyhow::Result<SettingsView> {
+        let mut book = self.book.lock().expect("settings lock");
+        let mut candidate = book.settings.clone();
         anyhow::ensure!(
-            settings.bindings.remove(&role).is_some(),
+            candidate.bindings.remove(&role).is_some(),
             "No binding is configured for that role"
         );
-        self.persist_settings(&settings)?;
-        Ok(settings.clone())
+        self.persist_settings(&candidate)?;
+        book.revision += 1;
+        book.settings = candidate;
+        Ok(SettingsView {
+            settings: book.settings.clone(),
+            revision: book.revision,
+        })
     }
 
     /// Store a key in the OS keychain. An empty value deletes the entry so
@@ -331,14 +399,22 @@ impl ProviderService {
         );
         let role = request.operation.role();
         let (binding, config) = {
-            let settings = self.settings.lock().expect("settings lock");
-            let binding = settings.bindings.get(&role).cloned().ok_or_else(|| {
+            let settings = self.book.lock().expect("settings lock");
+            // The request was prepared against a specific effective
+            // configuration (endpoint, key reference, temperature, budget,
+            // model). Any confirmed settings change since then invalidates
+            // it — checked here, before any network activity.
+            anyhow::ensure!(
+                request.revision == settings.revision,
+                "Provider settings changed since this request was prepared — review the request and send it again"
+            );
+            let binding = settings.settings.bindings.get(&role).cloned().ok_or_else(|| {
                 anyhow::anyhow!(
                     "No provider binding is configured for the {} role — add one in Providers first",
                     request.operation.label()
                 )
             })?;
-            let config = settings.providers.get(&binding.provider).cloned();
+            let config = settings.settings.providers.get(&binding.provider).cloned();
             (binding, config)
         };
         let config = config.ok_or_else(|| {
@@ -459,15 +535,15 @@ impl ProviderState {
 // --------------------------------------------------------------- commands
 
 #[tauri::command]
-pub fn provider_settings(state: State<'_, ProviderState>) -> Result<RoleSettings, String> {
-    Ok(state.0.settings())
+pub fn provider_settings(state: State<'_, ProviderState>) -> Result<SettingsView, String> {
+    Ok(state.0.settings_view())
 }
 
 #[tauri::command]
 pub async fn provider_save_config(
     config: ProviderConfig,
     state: State<'_, ProviderState>,
-) -> Result<RoleSettings, String> {
+) -> Result<SettingsView, String> {
     let service = Arc::clone(&state.0);
     match tokio::task::spawn_blocking(move || service.save_config(config)).await {
         Ok(result) => result.map_err(|error| error.to_string()),
@@ -479,7 +555,7 @@ pub async fn provider_save_config(
 pub async fn provider_remove_config(
     name: String,
     state: State<'_, ProviderState>,
-) -> Result<RoleSettings, String> {
+) -> Result<SettingsView, String> {
     let service = Arc::clone(&state.0);
     match tokio::task::spawn_blocking(move || service.remove_config(&name)).await {
         Ok(result) => result.map_err(|error| error.to_string()),
@@ -491,7 +567,7 @@ pub async fn provider_remove_config(
 pub async fn provider_save_binding(
     binding: RoleBinding,
     state: State<'_, ProviderState>,
-) -> Result<RoleSettings, String> {
+) -> Result<SettingsView, String> {
     let service = Arc::clone(&state.0);
     match tokio::task::spawn_blocking(move || service.save_binding(binding)).await {
         Ok(result) => result.map_err(|error| error.to_string()),
@@ -503,7 +579,7 @@ pub async fn provider_save_binding(
 pub async fn provider_remove_binding(
     role: Role,
     state: State<'_, ProviderState>,
-) -> Result<RoleSettings, String> {
+) -> Result<SettingsView, String> {
     let service = Arc::clone(&state.0);
     match tokio::task::spawn_blocking(move || service.remove_binding(role)).await {
         Ok(result) => result.map_err(|error| error.to_string()),

@@ -197,13 +197,14 @@ fn role_binding(role: Role, provider: &str, model: &str, budget: u32) -> RoleBin
     }
 }
 
-fn execute_request(
+fn execute_request_with_revision(
     id: &str,
     operation: ProviderOperation,
     provider: &str,
     model: &str,
     max_output_tokens: u32,
     messages: Vec<byron_providers::Message>,
+    revision: u64,
 ) -> ExecuteRequest {
     ExecuteRequest {
         request_id: id.to_string(),
@@ -212,6 +213,7 @@ fn execute_request(
         model: model.to_string(),
         max_output_tokens,
         messages,
+        revision,
     }
 }
 
@@ -324,13 +326,15 @@ fn execute_sends_the_approved_messages_with_budget_clamp_and_stored_key() {
         .unwrap();
     tauri::async_runtime::block_on(state.0.set_key("test-key", SECRET)).unwrap();
 
-    let request = execute_request(
+    let revision = state.0.settings_view().revision;
+    let request = execute_request_with_revision(
         "req-1",
         ProviderOperation::Ask,
         "local",
         "test-model",
         9999, // over budget on purpose; the binding must clamp it
         ask_messages(),
+        revision,
     );
     let response = tauri::async_runtime::block_on(state.0.execute(request)).expect("execute");
     assert_eq!(response.text, "Answer");
@@ -376,7 +380,8 @@ fn execute_without_a_key_ref_sends_no_authorization_header() {
         .save_binding(role_binding(Role::Critic, "local", "test-model", 256))
         .unwrap();
 
-    let request = execute_request(
+    let revision = state.0.settings_view().revision;
+    let request = execute_request_with_revision(
         "req-2",
         ProviderOperation::Critique,
         "local",
@@ -386,6 +391,7 @@ fn execute_without_a_key_ref_sends_no_authorization_header() {
             role: "user".to_string(),
             content: "Critique this scene.".to_string(),
         }],
+        revision,
     );
     tauri::async_runtime::block_on(state.0.execute(request)).expect("execute");
     let sent = &mock.requests()[0];
@@ -406,13 +412,15 @@ fn execute_reports_missing_binding_and_missing_key_clearly() {
         .unwrap();
 
     // No binding for the operation's role.
-    let error = tauri::async_runtime::block_on(state.0.execute(execute_request(
+    let revision = state.0.settings_view().revision;
+    let error = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
         "req-3",
         ProviderOperation::Ask,
         "local",
         "test-model",
         128,
         ask_messages(),
+        revision,
     )))
     .expect_err("no ask binding");
     assert!(
@@ -425,13 +433,15 @@ fn execute_reports_missing_binding_and_missing_key_clearly() {
         .0
         .save_binding(role_binding(Role::Ask, "local", "test-model", 128))
         .unwrap();
-    let error = tauri::async_runtime::block_on(state.0.execute(execute_request(
+    let revision = state.0.settings_view().revision;
+    let error = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
         "req-4",
         ProviderOperation::Ask,
         "local",
         "test-model",
         128,
         ask_messages(),
+        revision,
     )))
     .expect_err("no key stored");
     let message = error.to_string();
@@ -469,13 +479,15 @@ fn execute_rejects_when_settings_changed_since_the_request_was_prepared() {
         .0
         .save_binding(role_binding(Role::Ask, "local", "other-model", 128))
         .unwrap();
-    let error = tauri::async_runtime::block_on(state.0.execute(execute_request(
+    let revision = state.0.settings_view().revision;
+    let error = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
         "req-5",
         ProviderOperation::Ask,
         "local",
         "test-model",
         128,
         ask_messages(),
+        revision,
     )))
     .expect_err("settings changed under the approved request");
     let message = error.to_string().to_lowercase();
@@ -501,13 +513,15 @@ fn execute_rejects_oversized_requests_before_any_network_call() {
         role: "user".to_string(),
         content: "x".repeat(300_000),
     }];
-    let error = tauri::async_runtime::block_on(state.0.execute(execute_request(
+    let revision = state.0.settings_view().revision;
+    let error = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
         "req-6",
         ProviderOperation::Extract,
         "local",
         "test-model",
         4096,
         oversized,
+        revision,
     )))
     .expect_err("oversized request");
     assert!(
@@ -535,13 +549,15 @@ fn cancelled_request_is_discarded_and_reports_cancellation() {
         .unwrap();
 
     let task_state = std::sync::Arc::clone(&state.0);
-    let request = execute_request(
+    let revision = state.0.settings_view().revision;
+    let request = execute_request_with_revision(
         "cancel-me",
         ProviderOperation::Ask,
         "local",
         "test-model",
         128,
         ask_messages(),
+        revision,
     );
     let task = tauri::async_runtime::spawn(async move { task_state.execute(request).await });
 
@@ -613,9 +629,9 @@ fn removing_a_provider_cascades_its_bindings() {
         .save_binding(role_binding(Role::Ask, "local", "test-model", 64))
         .unwrap();
     let settings = state.0.remove_config("local").unwrap();
-    assert!(settings.providers.is_empty());
+    assert!(settings.settings.providers.is_empty());
     assert!(
-        settings.bindings.is_empty(),
+        settings.settings.bindings.is_empty(),
         "bindings pointing at a removed provider must not survive"
     );
 }
@@ -676,13 +692,15 @@ fn keychain_absence_is_reported_clearly_and_never_leaks_the_value() {
         .0
         .save_binding(role_binding(Role::Ask, "local", "test-model", 64))
         .unwrap();
-    let error = tauri::async_runtime::block_on(state.0.execute(execute_request(
+    let revision = state.0.settings_view().revision;
+    let error = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
         "req-7",
         ProviderOperation::Ask,
         "local",
         "test-model",
         64,
         ask_messages(),
+        revision,
     )))
     .expect_err("keychain broken");
     let message = error.to_string().to_lowercase();
@@ -716,6 +734,233 @@ fn empty_config_directory_starts_from_defaults() {
     let settings: RoleSettings = state.0.settings();
     assert!(settings.providers.is_empty());
     assert!(settings.bindings.is_empty());
+}
+
+/// Replaces the settings file with a directory: every persist then fails
+/// at the atomic rename, while the service itself still runs.
+fn break_persistence(dir: &tempfile::TempDir) {
+    let path = dir.path().join("providers.json");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+}
+
+#[test]
+fn failed_persistence_leaves_confirmed_settings_and_calls_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = mock::MockServer::start(chat_ok("Answer"));
+    let state = service_with_keys(&dir, Arc::new(MemoryKeys::default()));
+    state
+        .0
+        .save_config(provider_config(&mock.base_url, None))
+        .unwrap();
+    state
+        .0
+        .save_binding(role_binding(Role::Ask, "local", "test-model", 128))
+        .unwrap();
+
+    break_persistence(&dir);
+
+    // Every mutation now fails visibly at the persist step…
+    let error = state
+        .0
+        .save_config(provider_config("http://127.0.0.1:9/v1", None))
+        .expect_err("save must fail when the file is not writable");
+    assert!(
+        error.to_string().to_lowercase().contains("writ"),
+        "clear error: {error}"
+    );
+    assert!(
+        state.0.remove_config("local").is_err(),
+        "remove must fail when the file is not writable"
+    );
+    assert!(
+        state
+            .0
+            .save_binding(role_binding(Role::Critic, "local", "test-model", 64))
+            .is_err(),
+        "binding save must fail when the file is not writable"
+    );
+    assert!(
+        state.0.remove_binding(Role::Ask).is_err(),
+        "binding remove must fail when the file is not writable"
+    );
+
+    // …and the live settings are exactly the previously confirmed ones.
+    let settings: RoleSettings = state.0.settings();
+    assert!(settings.providers.contains_key("local"), "confirmed config must survive a failed save");
+    assert!(
+        !settings.providers.contains_key("unconfirmed"),
+        "a failed save must not leave its candidate in the live settings"
+    );
+    assert!(
+        settings.bindings.contains_key(&Role::Ask),
+        "confirmed binding must survive a failed remove"
+    );
+    assert!(
+        !settings.bindings.contains_key(&Role::Critic),
+        "a failed binding save must not leave its candidate in the live settings"
+    );
+
+    // Calls keep using the previously confirmed binding and endpoint.
+    let revision = state.0.settings_view().revision;
+    let response = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
+        "req-tx",
+        ProviderOperation::Ask,
+        "local",
+        "test-model",
+        64,
+        ask_messages(),
+        revision,
+    )))
+    .expect("execute must keep using the confirmed settings");
+    assert_eq!(response.text, "Answer");
+    assert_eq!(mock.requests()[0].path, "/v1/chat/completions");
+}
+
+#[test]
+fn unreadable_settings_file_is_surfaced_and_preserved_not_silently_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    // A directory named like the settings file: reading it fails with an
+    // I/O error (not "missing"), so fresh defaults would hide a real
+    // problem with the author's configuration.
+    std::fs::create_dir(dir.path().join("providers.json")).unwrap();
+
+    let state = service_with_keys(&dir, Arc::new(MemoryKeys::default()));
+    let error = state
+        .0
+        .load_error()
+        .expect("a read failure other than a missing file must be surfaced");
+    assert!(
+        error.to_lowercase().contains("could not be read"),
+        "clear error: {error}"
+    );
+    assert!(
+        dir.path().join("providers.json").is_dir(),
+        "the unreadable settings file must be preserved, not deleted or reset"
+    );
+}
+
+#[test]
+fn same_name_settings_changes_reject_a_prepared_request_before_http() {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = mock::MockServer::start(chat_ok("Answer"));
+    let state = service_with_keys(&dir, Arc::new(MemoryKeys::default()));
+    state
+        .0
+        .save_config(provider_config(&mock.base_url, None))
+        .unwrap();
+    state
+        .0
+        .save_binding(role_binding(Role::Ask, "local", "test-model", 128))
+        .unwrap();
+    let prepared = state.0.settings_view().revision;
+    let request = |revision: u64| {
+        execute_request_with_revision(
+            "req-rev",
+            ProviderOperation::Ask,
+            "local",
+            "test-model",
+            128,
+            ask_messages(),
+            revision,
+        )
+    };
+
+    // Same provider and model, but a different endpoint: the prepared
+    // request must be refused before any network call.
+    let moved = provider_config("http://127.0.0.1:9/v1", None);
+    state.0.save_config(moved).unwrap();
+    let error = tauri::async_runtime::block_on(state.0.execute(request(prepared)))
+        .expect_err("endpoint changed under the prepared request");
+    assert!(
+        error.to_string().to_lowercase().contains("changed"),
+        "unclear error: {error}"
+    );
+    assert!(
+        mock.requests().is_empty(),
+        "a stale request must not reach the network"
+    );
+
+    // Restore the endpoint, then change only the temperature: still stale.
+    state
+        .0
+        .save_config(provider_config(&mock.base_url, None))
+        .unwrap();
+    let mut hot = role_binding(Role::Ask, "local", "test-model", 128);
+    hot.params.temperature = Some(0.9);
+    state.0.save_binding(hot).unwrap();
+    let error = tauri::async_runtime::block_on(state.0.execute(request(prepared)))
+        .expect_err("temperature changed under the prepared request");
+    assert!(error.to_string().to_lowercase().contains("changed"));
+    assert!(mock.requests().is_empty());
+
+    // A fresh preview (current revision) after the temperature change works.
+    let fresh = state.0.settings_view().revision;
+    let response =
+        tauri::async_runtime::block_on(state.0.execute(request(fresh))).expect("fresh request");
+    assert_eq!(response.text, "Answer");
+    assert_eq!(mock.requests().len(), 1);
+
+    // Same for budget changes…
+    state
+        .0
+        .save_binding(role_binding(Role::Ask, "local", "test-model", 4096))
+        .unwrap();
+    let error = tauri::async_runtime::block_on(state.0.execute(request(fresh)))
+        .expect_err("budget changed under the prepared request");
+    assert!(error.to_string().to_lowercase().contains("changed"));
+    assert_eq!(mock.requests().len(), 1);
+
+    // …and key-reference changes.
+    let fresh = state.0.settings_view().revision;
+    state
+        .0
+        .save_config(provider_config(&mock.base_url, Some("test-key")))
+        .unwrap();
+    let error = tauri::async_runtime::block_on(state.0.execute(request(fresh)))
+        .expect_err("key reference changed under the prepared request");
+    assert!(error.to_string().to_lowercase().contains("changed"));
+    assert_eq!(mock.requests().len(), 1, "stale request must not reach the network");
+
+    // Removals also invalidate: removing the binding rejects a prepared ask.
+    let fresh = state.0.settings_view().revision;
+    state.0.remove_binding(Role::Ask).unwrap();
+    let error = tauri::async_runtime::block_on(state.0.execute(request(fresh)))
+        .expect_err("binding removed under the prepared request");
+    assert!(error.to_string().to_lowercase().contains("changed") || error.to_string().to_lowercase().contains("binding"));
+    assert_eq!(mock.requests().len(), 1);
+}
+
+#[test]
+fn settings_view_revision_is_opaque_and_advances_on_every_confirmed_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = service_with_keys(&dir, Arc::new(MemoryKeys::default()));
+    let start = state.0.settings_view().revision;
+    state
+        .0
+        .save_config(provider_config("http://127.0.0.1:9/v1", None))
+        .unwrap();
+    let after_config = state.0.settings_view().revision;
+    assert_ne!(after_config, start, "a confirmed config save must advance the revision");
+    state
+        .0
+        .save_binding(role_binding(Role::Ask, "local", "test-model", 64))
+        .unwrap();
+    let after_binding = state.0.settings_view().revision;
+    assert_ne!(after_binding, after_config);
+    state.0.remove_binding(Role::Ask).unwrap();
+    let after_remove = state.0.settings_view().revision;
+    assert_ne!(after_remove, after_binding);
+    state.0.remove_config("local").unwrap();
+    assert_ne!(state.0.settings_view().revision, after_remove);
+    // A failed mutation must not advance the revision.
+    break_persistence(&dir);
+    let before = state.0.settings_view().revision;
+    assert!(state
+        .0
+        .save_config(provider_config("http://127.0.0.1:9/v1", None))
+        .is_err());
+    assert_eq!(state.0.settings_view().revision, before);
 }
 
 #[test]
@@ -772,7 +1017,8 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
         .unwrap();
 
     let settings = invoke(&view, "provider_settings", json!({})).unwrap();
-    assert_eq!(settings["providers"], json!({}));
+    assert_eq!(settings["settings"]["providers"], json!({}));
+    assert_eq!(settings["revision"], json!(0));
 
     let config = json!({
         "name": "local",
@@ -805,6 +1051,16 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
     )
     .unwrap();
 
+    // The settings view carries the opaque revision a prepared request
+    // must echo back.
+    let view_settings = invoke(&view, "provider_settings", json!({})).unwrap();
+    let revision = view_settings["revision"].as_u64().expect("revision");
+    assert!(
+        view_settings["settings"]["providers"].as_object().unwrap().is_empty()
+            || view_settings["settings"]["providers"]["local"].is_object(),
+        "settings payload shape"
+    );
+
     let response = invoke(
         &view,
         "provider_execute",
@@ -815,6 +1071,7 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
                 "provider": "local",
                 "model": "test-model",
                 "max_output_tokens": 9999,
+                "revision": revision,
                 "messages": [
                     { "role": "system", "content": "system text" },
                     { "role": "user", "content": "user question" }
@@ -837,5 +1094,5 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
     assert_eq!(cancelled, json!(false), "nothing in flight");
 
     let removed = invoke(&view, "provider_remove_config", json!({ "name": "local" })).unwrap();
-    assert!(removed["providers"].as_object().unwrap().is_empty());
+    assert!(removed["settings"]["providers"].as_object().unwrap().is_empty());
 }
