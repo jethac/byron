@@ -8,6 +8,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
 
 jobs:
   rust:
@@ -16,6 +17,20 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/../cargo-target
     steps:
       - uses: actions/checkout@v4
+      - name: Authenticate private shared-stack dependency
+        shell: bash
+        env:
+          BYRON_SHARED_STACK_READ_TOKEN: ${{ secrets.BYRON_SHARED_STACK_READ_TOKEN }}
+          BYRON_SHARED_STACK_DEPLOY_KEY: ${{ secrets.BYRON_SHARED_STACK_DEPLOY_KEY }}
+        run: bash scripts/configure-shared-stack-auth.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # The desktop is part of the workspace. Tauri embeds these assets when
+      # compiling its default custom-protocol feature, including clippy/tests.
+      - run: npm ci
+      - run: npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
