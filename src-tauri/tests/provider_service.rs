@@ -591,6 +591,72 @@ fn cancelled_request_is_discarded_and_reports_cancellation() {
 }
 
 #[test]
+fn duplicate_request_id_is_refused_and_never_reaches_http() {
+    // Each accepted HTTP call answers differently, so an overwrite would be
+    // observable.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let responder_calls = Arc::clone(&calls);
+    let mock = mock::MockServer::start(move |_request| {
+        let index = responder_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let text = if index == 0 {
+            "first answer"
+        } else {
+            "second answer"
+        };
+        (
+            200,
+            json!({
+                "choices": [{"message": {"content": text}}],
+                "model": "test-model",
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
+            })
+            .to_string(),
+        )
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let state = service_with_keys(&dir, Arc::new(MemoryKeys::default()));
+    state
+        .0
+        .save_config(provider_config(&mock.base_url, None))
+        .unwrap();
+    state
+        .0
+        .save_binding(role_binding(Role::Ask, "local", "test-model", 128))
+        .unwrap();
+    let revision = state.0.settings_view().revision;
+
+    let request = |id: &str| {
+        execute_request_with_revision(
+            id,
+            ProviderOperation::Ask,
+            "local",
+            "test-model",
+            128,
+            ask_messages(),
+            revision,
+        )
+    };
+
+    let first = tauri::async_runtime::block_on(state.0.execute(request("send-1")))
+        .expect("first execution with this id");
+    assert_eq!(first.text, "first answer");
+
+    // The same identifier must not reuse — let alone overwrite — the
+    // completed identity. It is refused before any network activity.
+    let error = tauri::async_runtime::block_on(state.0.execute(request("send-1")))
+        .expect_err("duplicate request id");
+    let message = error.to_string().to_lowercase();
+    assert!(message.contains("already"), "unclear error: {error}");
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "a duplicate request id must not reach the network"
+    );
+    // And the recorded response for that id is still the first one; the
+    // IPC-level regression below proves acceptance still binds to it.
+}
+
+#[test]
 fn saving_config_validates_base_url_like_the_compatible_adapter() {
     let dir = tempfile::tempdir().unwrap();
     let state = service_with_keys(&dir, Arc::new(MemoryKeys::default()));
@@ -2232,4 +2298,406 @@ fn exact_scene_whitespace_survives_execute_and_capture_guards() {
         assert_eq!(snapshot["scenes"][0]["text"], scene_text);
     }
     assert_eq!(h.mock.requests().len(), 3);
+}
+
+// ============================================ review 21:37:42Z corrections
+
+/// A duplicate request id must never overwrite the completed identity: the
+/// first response's candidates stay authoritative for delayed acceptance.
+#[test]
+fn duplicate_request_id_cannot_overwrite_a_completed_identity() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let responder_calls = Arc::clone(&calls);
+    let mut h = bound::Harness::start(move |_request| {
+        let index = responder_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // A second send with the same id would answer differently; an
+        // overwrite would therefore be observable through acceptance.
+        let content = if index == 0 {
+            extraction_response()
+        } else {
+            json!({
+                "facts": [{
+                    "subject": "e1",
+                    "predicate": "cheats",
+                    "object": { "literal": "death" },
+                    "true_from": "1.1.1",
+                    "revealed_at": "1.1.1"
+                }]
+            })
+            .to_string()
+        };
+        (
+            200,
+            json!({ "choices": [{ "message": { "content": content } }], "model": "test-model" })
+                .to_string(),
+        )
+    });
+    h.configure();
+    let (path, scene_id, scene_text) = h.create_project("identity-guard");
+    run_extract(&h, "send-1", &path, &scene_id, &scene_text);
+    assert_eq!(h.mock.requests().len(), 1);
+
+    // The identical prepared request sent again under the same id is
+    // refused before any network activity.
+    let duplicate = json!({
+        "request_id": "send-1",
+        "operation": "extract",
+        "provider": "local",
+        "model": "test-model",
+        "max_output_tokens": 512,
+        "revision": h.revision(),
+        "origin": extract_origin(&path, &scene_id, &scene_text),
+        "messages": [
+            { "role": "system", "content": "extract" },
+            { "role": "user", "content": scene_text }
+        ]
+    });
+    let error = run_execute(&h, duplicate).expect_err("duplicate request id");
+    assert!(error.as_str().unwrap().contains("already"), "{error}");
+    assert_eq!(
+        h.mock.requests().len(),
+        1,
+        "the duplicate must not reach the network"
+    );
+
+    // Acceptance still binds to the FIRST response's candidate at index 0.
+    let snapshot = h
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": {
+                "request_id": "send-1",
+                "suggestion_index": 0,
+                "suggestion": {
+                    "subject": "e1",
+                    "predicate": "lands",
+                    "object": { "literal": "on the runway" },
+                    "true_from": { "book": 1, "chapter": 1, "scene": 1 },
+                    "revealed_at": { "book": 1, "chapter": 1, "scene": 1 }
+                },
+                "project_path": path,
+                "scene_id": scene_id,
+                "scene_text": scene_text
+            } }),
+        )
+        .expect("the first response's candidate still binds");
+    let facts = snapshot["facts"].as_array().unwrap();
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0]["predicate"], "lands");
+    assert_eq!(facts[0]["object"], json!({ "literal": "on the runway" }));
+
+    // The double-accept guard of the preserved record is intact.
+    let error = h
+        .invoke(
+            "provider_accept_suggestion",
+            json!({ "accept": {
+                "request_id": "send-1",
+                "suggestion_index": 0,
+                "suggestion": {
+                    "subject": "e1",
+                    "predicate": "lands",
+                    "object": { "literal": "on the runway" },
+                    "true_from": { "book": 1, "chapter": 1, "scene": 1 },
+                    "revealed_at": { "book": 1, "chapter": 1, "scene": 1 }
+                },
+                "project_path": path,
+                "scene_id": scene_id,
+                "scene_text": scene_text
+            } }),
+        )
+        .expect_err("double accept on the preserved identity");
+    assert!(error.as_str().unwrap().contains("already"), "{error}");
+}
+
+/// A duplicate id must not overwrite an *active* request either: the
+/// in-flight claim is exclusive. Once that request is cancelled it never
+/// completed, so its identifier is released and nothing was recorded.
+#[test]
+fn duplicate_request_id_cannot_overwrite_an_active_request() {
+    // The first request stalls until released; later connections answer
+    // immediately, so a duplicate (which must never happen) cannot hang.
+    let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let responder_release = Arc::clone(&release);
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let responder_seen = Arc::clone(&seen);
+    let mut h = bound::Harness::start(move |_request| {
+        if responder_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            let (lock, cvar) = &*responder_release;
+            let mut pending = lock.lock().expect("release lock");
+            while !*pending {
+                pending = cvar.wait(pending).expect("release condvar");
+            }
+        }
+        (
+            200,
+            json!({ "choices": [{ "message": { "content": "late answer" } }], "model": "test-model" })
+                .to_string(),
+        )
+    });
+    h.configure();
+    let (path, _s, _t) = h.create_project("active-guard");
+    let revision = h.revision();
+    let request = json!({
+        "request_id": "live-1",
+        "operation": "ask",
+        "provider": "local",
+        "model": "test-model",
+        "max_output_tokens": 64,
+        "revision": revision,
+        "origin": ask_origin(&path),
+        "messages": ask_messages()
+    });
+
+    let view = h.view.clone();
+    let request_for_thread = request.clone();
+    let handle = std::thread::spawn(move || {
+        use tauri::{
+            ipc::{CallbackFn, InvokeBody},
+            test::{get_ipc_response, INVOKE_KEY},
+            webview::InvokeRequest,
+        };
+        get_ipc_response(
+            &view,
+            InvokeRequest {
+                cmd: "provider_execute".into(),
+                callback: CallbackFn(0),
+                error: CallbackFn(1),
+                url: "tauri://localhost".parse().unwrap(),
+                body: InvokeBody::Json(json!({ "request": request_for_thread })),
+                headers: Default::default(),
+                invoke_key: INVOKE_KEY.into(),
+            },
+        )
+        .map(|response| response.deserialize::<Value>().unwrap())
+    });
+
+    // Wait until the request is genuinely in flight at the (stalling)
+    // server, then send the duplicate through the same registry.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.mock.requests().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "request never reached the server"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let error = run_execute(&h, request.clone()).expect_err("duplicate of an active id");
+    assert!(error.as_str().unwrap().contains("in flight"), "{error}");
+    assert_eq!(
+        h.mock.requests().len(),
+        1,
+        "the duplicate must not reach the network"
+    );
+    // The original in-flight identity is undisturbed and still cancellable.
+    let cancelled = h
+        .invoke("provider_cancel", json!({ "id": "live-1" }))
+        .expect("cancel the active request");
+    assert_eq!(
+        cancelled,
+        json!(true),
+        "the first claim must still own the cancellation identity"
+    );
+
+    // Release the stalled server so the cancelled task can unwind.
+    let (lock, cvar) = &*release;
+    *lock.lock().expect("release lock") = true;
+    cvar.notify_all();
+    let outcome = handle.join().expect("execute thread");
+    assert!(outcome.is_err(), "a cancelled request must not succeed");
+
+    // The cancelled request never completed: its identifier is free again.
+    let reused = run_execute(&h, request).expect("the id is released after cancellation");
+    assert_eq!(reused["text"], "late answer");
+}
+
+/// The executed book is session-bounded (64 entries): expiry must stay
+/// explicit — an expired identity no longer guards capture or duplicate
+/// refusal, while cached ones still do.
+#[test]
+fn executed_history_stays_bounded_and_expiry_is_explicit() {
+    let mut h = bound::Harness::start(chat_ok("Answer"));
+    h.configure();
+    let (path, _s, _t) = h.create_project("bounded-history");
+    let revision = h.revision();
+    let request = |id: String| {
+        json!({
+            "request_id": id,
+            "operation": "ask",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": ask_origin(&path),
+            "messages": ask_messages()
+        })
+    };
+    // Fill the bounded book (64) and push one more, evicting the oldest.
+    for index in 1..=65u32 {
+        run_execute(&h, request(format!("hist-{index}"))).expect("execute");
+    }
+    assert_eq!(h.mock.requests().len(), 65);
+
+    // The oldest identity has expired: a delayed capture is refused.
+    let error = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "hist-1", "body": "expired", "project_path": path } }),
+        )
+        .expect_err("the oldest identity expired");
+    assert!(error.as_str().unwrap().contains("expired"), "{error}");
+
+    // The newest identity is still capturable.
+    let snapshot = h
+        .invoke(
+            "provider_capture_result",
+            json!({ "capture": { "request_id": "hist-65", "body": "fresh note", "project_path": path } }),
+        )
+        .expect("the newest identity is still valid");
+    assert_eq!(snapshot["notebook"][0]["body"], "fresh note");
+
+    // Expiry semantics, explicitly: a duplicate of a still-cached id is
+    // refused before HTTP, while an expired id is reusable.
+    let error = run_execute(&h, request("hist-65".to_string()))
+        .expect_err("duplicate of a still-cached identity");
+    assert!(error.as_str().unwrap().contains("already"), "{error}");
+    assert_eq!(h.mock.requests().len(), 65);
+    run_execute(&h, request("hist-1".to_string())).expect("an expired identity is reusable");
+    assert_eq!(h.mock.requests().len(), 66);
+}
+
+/// The cancel/reuse race, explicitly: after a cancellation releases an id,
+/// a newer reservation for that same id must stay live and cancellable no
+/// matter when the old task's cleanup unwinds. Ownership tokens make the
+/// steal structurally impossible; this test exercises the observable
+/// invariant repeatedly with both tasks genuinely in flight.
+#[test]
+fn cancelled_identity_reuse_race_keeps_the_new_reservation_cancellable() {
+    // Every request stalls until its arrival index is released, so each
+    // phase of the race can be observed while genuinely in flight.
+    use std::collections::HashSet;
+    let releases = Arc::new(std::sync::Mutex::new(HashSet::<usize>::new()));
+    let cvar = Arc::new(std::sync::Condvar::new());
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let responder_releases = Arc::clone(&releases);
+    let responder_cvar = Arc::clone(&cvar);
+    let responder_seen = Arc::clone(&seen);
+    let mut h = bound::Harness::start(move |_request| {
+        let index = responder_seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let guard = responder_releases.lock().expect("releases lock");
+        let mut guard = guard;
+        while !guard.contains(&index) {
+            guard = responder_cvar.wait(guard).expect("releases condvar");
+        }
+        (
+            200,
+            json!({ "choices": [{ "message": { "content": "late answer" } }], "model": "test-model" })
+                .to_string(),
+        )
+    });
+    h.configure();
+    let (path, _s, _t) = h.create_project("reuse-race");
+    let revision = h.revision();
+    let request_for = |id: &str| {
+        json!({
+            "request_id": id,
+            "operation": "ask",
+            "provider": "local",
+            "model": "test-model",
+            "max_output_tokens": 64,
+            "revision": revision,
+            "origin": ask_origin(&path),
+            "messages": ask_messages()
+        })
+    };
+    let spawn_execute = |h: &bound::Harness, id: &'static str| {
+        let view = h.view.clone();
+        let body = request_for(id);
+        std::thread::spawn(move || {
+            use tauri::{
+                ipc::{CallbackFn, InvokeBody},
+                test::{get_ipc_response, INVOKE_KEY},
+                webview::InvokeRequest,
+            };
+            get_ipc_response(
+                &view,
+                InvokeRequest {
+                    cmd: "provider_execute".into(),
+                    callback: CallbackFn(0),
+                    error: CallbackFn(1),
+                    url: "tauri://localhost".parse().unwrap(),
+                    body: InvokeBody::Json(json!({ "request": body })),
+                    headers: Default::default(),
+                    invoke_key: INVOKE_KEY.into(),
+                },
+            )
+            .map(|response| response.deserialize::<Value>().unwrap())
+        })
+    };
+    let wait_for_requests = |h: &bound::Harness, at_least: usize, total_seen: &mut usize| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while h.mock.requests().len() < at_least {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "request {at_least} never reached the server"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        *total_seen = at_least;
+    };
+
+    let iterations = 3;
+    for iteration in 0..iterations {
+        let id: &'static str = match iteration {
+            0 => "race-0",
+            1 => "race-1",
+            _ => "race-2",
+        };
+        let first_index = 2 * iteration;
+        let reuse_index = 2 * iteration + 1;
+
+        // The first execution with this id is genuinely in flight.
+        let mut arrived = 0usize;
+        let original = spawn_execute(&h, id);
+        wait_for_requests(&h, first_index + 1, &mut arrived);
+        assert!(
+            h.invoke("provider_cancel", json!({ "id": id }))
+                .expect("cancel")
+                == json!(true),
+            "the active request must be cancellable"
+        );
+
+        // The id is immediately reusable; the reuse claims its own
+        // reservation and is genuinely in flight again.
+        let reuse = spawn_execute(&h, id);
+        wait_for_requests(&h, reuse_index + 1, &mut arrived);
+
+        // Whatever the old task's cleanup does while unwinding, the newer
+        // reservation for this id must still be live and cancellable.
+        assert!(
+            h.invoke("provider_cancel", json!({ "id": id }))
+                .expect("cancel")
+                == json!(true),
+            "the newer reservation must not be stolen by the cancelled task's cleanup"
+        );
+
+        // Both tasks end as cancelled requests — never completed.
+        releases.lock().expect("releases lock").insert(first_index);
+        cvar.notify_all();
+        releases.lock().expect("releases lock").insert(reuse_index);
+        cvar.notify_all();
+        for outcome in [
+            original.join().expect("original thread"),
+            reuse.join().expect("reuse thread"),
+        ] {
+            assert!(outcome.is_err(), "both raced tasks were cancelled");
+        }
+    }
+
+    // Nothing was completed in the whole race, so the id stays free.
+    releases
+        .lock()
+        .expect("releases lock")
+        .insert(2 * iterations);
+    cvar.notify_all();
+    let result = run_execute(&h, request_for("race-0")).expect("the raced id is still reusable");
+    assert_eq!(result["text"], "late answer");
 }

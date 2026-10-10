@@ -19,6 +19,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use byron_providers::{
@@ -257,7 +258,23 @@ impl KeyStore for OsKeyStore {
 }
 
 struct InFlight {
-    handle: JoinHandle<()>,
+    /// The abortable HTTP task, filled in right after it is spawned. It is
+    /// absent only between the reservation and that fill step.
+    handle: Option<JoinHandle<()>>,
+    /// Distinguishes claims of the same request id: a finishing task may
+    /// only release the in-flight slot it claimed itself, never one a
+    /// later request has taken.
+    generation: u64,
+}
+
+/// The trusted identity of an executed request, built from what the
+/// backend itself sent — never from frontend or model echoes. It becomes
+/// both the returned result's and the executed record's provenance.
+struct ExecutedContext {
+    operation: ProviderOperation,
+    origin: RequestOrigin,
+    provider: String,
+    model: String,
 }
 
 /// Provider configuration, role bindings, keys and the execute path.
@@ -272,6 +289,7 @@ pub struct ProviderService {
     /// silently discarding the author's configuration.
     load_error: Mutex<Option<String>>,
     in_flight: Mutex<HashMap<String, InFlight>>,
+    identity_sequence: AtomicU64,
     /// Session memory of completed requests, keyed by request id, used to
     /// validate delayed capture/acceptance identities.
     executed: Mutex<HashMap<String, ExecutedRecord>>,
@@ -343,6 +361,7 @@ impl ProviderService {
             keys,
             load_error: Mutex::new(load_error),
             in_flight: Mutex::new(HashMap::new()),
+            identity_sequence: AtomicU64::new(0),
             executed: Mutex::new(HashMap::new()),
             executed_order: Mutex::new(VecDeque::new()),
         }
@@ -512,6 +531,14 @@ impl ProviderService {
     /// Execute an author-approved request. The approved `messages` go out
     /// verbatim; provider, model, budget and temperature come from the live
     /// role binding, and the echo is validated against it first.
+    ///
+    /// Request identities are exclusive: a request id that is currently in
+    /// flight or already completed is refused before any network activity,
+    /// so a duplicate send can never overwrite an active task handle or a
+    /// completed response's cached identity/candidates. The settings
+    /// validation runs first so a stale duplicate reports the settings
+    /// change; the authoritative exclusivity check is the claim at the
+    /// spawn below.
     pub async fn execute(&self, request: ExecuteRequest) -> anyhow::Result<ExecutedResult> {
         anyhow::ensure!(
             !request.request_id.trim().is_empty(),
@@ -552,6 +579,15 @@ impl ProviderService {
             "Provider settings changed since this request was prepared — review the request and send it again"
         );
 
+        // A request id that is currently in flight or already completed is
+        // refused here (fast path) and, authoritatively, again at the
+        // atomic claim below — never reaching the network.
+        {
+            let in_flight = self.in_flight.lock().expect("in-flight lock");
+            let executed = self.executed.lock().expect("executed lock");
+            Self::ensure_fresh_identity(&in_flight, &executed, &request.request_id)?;
+        }
+
         let total_chars: usize = request
             .messages
             .iter()
@@ -589,62 +625,147 @@ impl ProviderService {
             temperature,
         };
 
-        // Spawn so another command can abort the call; the approved payload
-        // is sent exactly once and a cancelled call is fully discarded.
+        // The identity is reserved BEFORE any task that can reach HTTP is
+        // spawned: under one short lock the id is re-checked against
+        // active and completed requests and a (handle-less) reservation is
+        // inserted, so no other send can claim or start this id in the
+        // meantime. Only then is the HTTP task spawned, and its handle is
+        // attached to this reservation — or, if the reservation was
+        // cancelled during the spawn, the orphaned task is aborted here.
         let request_id = request.request_id.clone();
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let generation = self.identity_sequence.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut in_flight = self.in_flight.lock().expect("in-flight lock");
+            let executed = self.executed.lock().expect("executed lock");
+            Self::ensure_fresh_identity(&in_flight, &executed, &request_id)?;
+            in_flight.insert(
+                request_id.clone(),
+                InFlight {
+                    handle: None,
+                    generation,
+                },
+            );
+        }
         let handle = spawn(async move {
             let result = provider.complete(completion).await;
             let _ = result_tx.send(result);
         });
-        self.in_flight
-            .lock()
-            .expect("in-flight lock")
-            .insert(request_id.clone(), InFlight { handle });
+        {
+            let mut in_flight = self.in_flight.lock().expect("in-flight lock");
+            match in_flight.get_mut(&request_id) {
+                Some(flight) if flight.generation == generation => flight.handle = Some(handle),
+                // The reservation was cancelled while the task spawned:
+                // cancel could not abort what did not exist yet, so this
+                // task aborts itself. The oneshot then closes and the
+                // caller below reports a cancelled request.
+                _ => handle.abort(),
+            }
+        }
 
         let outcome = result_rx.await;
-        self.in_flight
-            .lock()
-            .expect("in-flight lock")
-            .remove(&request_id);
-
-        let response: CompletionResponse = match outcome {
-            Ok(result) => result?,
-            Err(_closed) => anyhow::bail!("Provider request cancelled"),
-        };
-
-        let result = ExecutedResult {
-            request_id,
+        let context = ExecutedContext {
             operation: request.operation,
             origin: request.origin,
             provider: request.provider,
-            model: binding.model.clone(),
+            model: binding.model,
+        };
+        self.complete_execution(&request_id, generation, context, outcome)
+    }
+
+    /// Transfers a finished execution into its authoritative end state.
+    ///
+    /// On success, the completed identity moves into the executed cache
+    /// and the in-flight slot is released in ONE ownership-checked
+    /// critical section: the slot must still belong to this generation,
+    /// otherwise the request was cancelled (its id possibly already
+    /// reused) and the late response is refused outright — it can never
+    /// poison or rewrite a newer reservation's cache record or accepted
+    /// set. Error/cancellation outcomes release only their own
+    /// reservation (generation-checked), leaving a newer claim intact.
+    fn complete_execution<E>(
+        &self,
+        request_id: &str,
+        generation: u64,
+        context: ExecutedContext,
+        outcome: Result<anyhow::Result<CompletionResponse>, E>,
+    ) -> anyhow::Result<ExecutedResult> {
+        let response: CompletionResponse = match outcome {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => {
+                self.release_in_flight(request_id, generation);
+                return Err(error);
+            }
+            Err(_closed) => {
+                self.release_in_flight(request_id, generation);
+                anyhow::bail!("Provider request cancelled");
+            }
+        };
+
+        let record = ExecutedRecord {
+            origin: context.origin.clone(),
+            operation: context.operation,
+            model: context.model.clone(),
+            candidates: match context.operation {
+                ProviderOperation::Extract => parse_wire_candidates(&response.text),
+                ProviderOperation::Ask | ProviderOperation::Critique => Vec::new(),
+            },
+            accepted: Mutex::new(HashSet::new()),
+        };
+        let result = ExecutedResult {
+            request_id: request_id.to_string(),
+            operation: context.operation,
+            origin: context.origin,
+            provider: context.provider,
+            model: context.model,
             text: response.text.clone(),
             input_tokens: response.input_tokens,
             output_tokens: response.output_tokens,
         };
-        self.record_executed(
-            result.request_id.clone(),
-            ExecutedRecord {
-                origin: result.origin.clone(),
-                operation: result.operation,
-                model: binding.model,
-                candidates: match result.operation {
-                    ProviderOperation::Extract => parse_wire_candidates(&response.text),
-                    ProviderOperation::Ask | ProviderOperation::Critique => Vec::new(),
-                },
-                accepted: Mutex::new(HashSet::new()),
-            },
-        );
+
+        {
+            let mut in_flight = self.in_flight.lock().expect("in-flight lock");
+            anyhow::ensure!(
+                in_flight
+                    .get(request_id)
+                    .is_some_and(|flight| flight.generation == generation),
+                "Provider request was cancelled after completing — its late response is discarded"
+            );
+            // The transfer is atomic while the in-flight lock is held:
+            // insert the completed record and release the slot together,
+            // in the service-wide in_flight -> executed lock order.
+            {
+                let mut executed = self.executed.lock().expect("executed lock");
+                let mut order = self.executed_order.lock().expect("executed order lock");
+                Self::insert_executed(&mut executed, &mut order, request_id.to_string(), record);
+            }
+            in_flight.remove(request_id);
+        }
         Ok(result)
     }
 
-    /// Remember a completed request so delayed captures and acceptances
-    /// can be validated against what was actually executed (never against
-    /// frontend or model claims). Bounded: the oldest records expire.
-    fn record_executed(&self, request_id: String, record: ExecutedRecord) {
-        let mut executed = self.executed.lock().expect("executed lock");
-        let mut order = self.executed_order.lock().expect("executed order lock");
+    /// Releases the in-flight slot for a request id, but only if this
+    /// task's claim is still the one stored: a cancelled task unwinding
+    /// must never drop a later request's claim on the same id.
+    fn release_in_flight(&self, request_id: &str, generation: u64) {
+        let mut in_flight = self.in_flight.lock().expect("in-flight lock");
+        if in_flight
+            .get(request_id)
+            .is_some_and(|flight| flight.generation == generation)
+        {
+            in_flight.remove(request_id);
+        }
+    }
+
+    /// Inserts a completed record into the bounded executed book: the
+    /// oldest records expire once the history exceeds its bound. The
+    /// caller holds the executed and order locks.
+    fn insert_executed(
+        executed: &mut HashMap<String, ExecutedRecord>,
+        order: &mut VecDeque<String>,
+        request_id: String,
+        record: ExecutedRecord,
+    ) {
         if !executed.contains_key(&request_id) {
             order.push_back(request_id.clone());
             while order.len() > EXECUTED_HISTORY {
@@ -654,6 +775,25 @@ impl ProviderService {
             }
         }
         executed.insert(request_id, record);
+    }
+
+    /// Refuses a request id that is currently in flight or already
+    /// completed. Neither case may be overwritten, and neither may reach
+    /// the network; the caller holds both maps' locks.
+    fn ensure_fresh_identity(
+        in_flight: &HashMap<String, InFlight>,
+        executed: &HashMap<String, ExecutedRecord>,
+        request_id: &str,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !in_flight.contains_key(request_id),
+            "A provider request with this identifier is already in flight — wait for it to finish or cancel it"
+        );
+        anyhow::ensure!(
+            !executed.contains_key(request_id),
+            "This request identifier has already been executed — prepare a new request before sending again"
+        );
+        Ok(())
     }
 
     /// A snapshot of a completed request's identity, for validating a
@@ -703,8 +843,11 @@ impl ProviderService {
         }
     }
 
-    /// Abort an in-flight request. Returns whether a task was aborted;
-    /// cancelling an unknown or already-finished request is not an error.
+    /// Abort an in-flight request. Returns whether a request was
+    /// cancelled; cancelling an unknown or already-finished request is not
+    /// an error. A reservation whose task has not been attached yet is
+    /// cancelled by removing it — the spawning task notices and aborts the
+    /// orphaned task itself.
     pub fn cancel(&self, request_id: &str) -> bool {
         let handle = self
             .in_flight
@@ -713,10 +856,13 @@ impl ProviderService {
             .remove(request_id)
             .map(|in_flight| in_flight.handle);
         match handle {
-            Some(handle) => {
+            Some(Some(handle)) => {
                 handle.abort();
                 true
             }
+            // Reserved but not spawned yet (or the spawn already noticed):
+            // the reservation is gone, which is what cancelling means.
+            Some(None) => true,
             None => false,
         }
     }
@@ -1237,5 +1383,358 @@ fn normalize_suggestion(suggestion: &SuggestionPayload) -> SuggestionPayload {
         },
         true_from: suggestion.true_from,
         revealed_at: suggestion.revealed_at,
+    }
+}
+
+// ------------------------------------------------------- finalization unit
+//
+// Deterministic state-machine tests for the ownership-checked transfer of
+// a finished execution into the executed cache (review 22:15:10Z). The
+// integration suites prove the real execute path; here the exact
+// cancel/reuse/finalize interleavings are constructed directly so no
+// timing sleeps are needed.
+
+#[cfg(test)]
+mod finalization_tests {
+    use super::*;
+
+    /// A keychain that is never touched: these tests never execute a
+    /// request, they drive the finalization state machine directly.
+    struct NoKeys;
+
+    impl KeyStore for NoKeys {
+        fn set(&self, _name: &str, _value: &str) -> anyhow::Result<()> {
+            anyhow::bail!("no keychain in this test")
+        }
+        fn get(&self, _name: &str) -> anyhow::Result<Option<String>> {
+            anyhow::bail!("no keychain in this test")
+        }
+        fn delete(&self, _name: &str) -> anyhow::Result<()> {
+            anyhow::bail!("no keychain in this test")
+        }
+    }
+
+    fn service() -> (ProviderService, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        (
+            ProviderService::new(dir.path().to_path_buf(), Arc::new(NoKeys)),
+            dir,
+        )
+    }
+
+    fn reserve(service: &ProviderService, id: &str, generation: u64) {
+        service.in_flight.lock().expect("in-flight lock").insert(
+            id.to_string(),
+            InFlight {
+                handle: None,
+                generation,
+            },
+        );
+    }
+
+    fn extraction(text: &str) -> Result<anyhow::Result<CompletionResponse>, ()> {
+        Ok(Ok(CompletionResponse {
+            text: text.to_string(),
+            model: "wire-model".to_string(),
+            input_tokens: Some(1),
+            output_tokens: Some(2),
+        }))
+    }
+
+    fn cancel_signal() -> Result<anyhow::Result<CompletionResponse>, ()> {
+        Err(())
+    }
+
+    const EXTRACT_STALE: &str = "{\"facts\":[{\"subject\":\"e1\",\"predicate\":\"stale\",\"object\":{\"literal\":\"poison\"},\"true_from\":\"1.1.1\",\"revealed_at\":\"1.1.1\"}]}";
+    const EXTRACT_FRESH: &str = "{\"facts\":[{\"subject\":\"e1\",\"predicate\":\"fresh\",\"object\":{\"literal\":\"ok\"},\"true_from\":\"1.1.1\",\"revealed_at\":\"1.1.1\"}]}";
+
+    /// The review's exact trace: the response is already in the channel
+    /// when the cancel lands; a same-id retry claims a newer generation.
+    /// The old generation's success must be refused outright — it can
+    /// neither poison the newer reservation nor write any record — and
+    /// the newer completion must remain the single authoritative record.
+    #[test]
+    fn stale_success_after_cancel_cannot_poison_a_newer_reservation() {
+        let (service, _dir) = service();
+        // Generation 7 is in flight; its cancel removes the slot and a
+        // retry immediately claims generation 8.
+        reserve(&service, "final-1", 7);
+        service
+            .in_flight
+            .lock()
+            .expect("in-flight lock")
+            .remove("final-1");
+        reserve(&service, "final-1", 8);
+
+        // The stale generation-7 success arrives: refused, nothing recorded.
+        let error = service
+            .complete_execution(
+                "final-1",
+                7,
+                ExecutedContext {
+                    operation: ProviderOperation::Extract,
+                    origin: RequestOrigin::default(),
+                    provider: "local".to_string(),
+                    model: "old-model".to_string(),
+                },
+                extraction(EXTRACT_STALE),
+            )
+            .expect_err("a cancelled completion must be discarded");
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        assert!(
+            service
+                .executed
+                .lock()
+                .expect("executed lock")
+                .get("final-1")
+                .is_none(),
+            "the stale response must not be recorded"
+        );
+        assert_eq!(
+            service
+                .in_flight
+                .lock()
+                .expect("in-flight lock")
+                .get("final-1")
+                .expect("the newer reservation must be untouched")
+                .generation,
+            8
+        );
+
+        // The live generation-8 completion is the only authoritative record.
+        let result = service
+            .complete_execution(
+                "final-1",
+                8,
+                ExecutedContext {
+                    operation: ProviderOperation::Extract,
+                    origin: RequestOrigin::default(),
+                    provider: "local".to_string(),
+                    model: "new-model".to_string(),
+                },
+                extraction(EXTRACT_FRESH),
+            )
+            .expect("the live completion is recorded");
+        assert_eq!(result.model, "new-model");
+        let executed = service.executed.lock().expect("executed lock");
+        let record = executed.get("final-1").expect("recorded once");
+        assert_eq!(record.model, "new-model");
+        assert_eq!(record.candidates.len(), 1);
+        assert_eq!(record.candidates[0].predicate, "fresh");
+        assert!(
+            "stale" != record.candidates[0].predicate,
+            "the stale completion never rewrote the record"
+        );
+        assert!(
+            service
+                .in_flight
+                .lock()
+                .expect("in-flight lock")
+                .get("final-1")
+                .is_none(),
+            "the transfer released the slot together with the record"
+        );
+    }
+
+    /// The overwrite variant of the race: the newer generation completes
+    /// and is recorded first, and the stale generation's success arrives
+    /// afterwards. It must be refused — the recorded identity, candidates
+    /// and accepted set stay the newer completion's.
+    #[test]
+    fn stale_success_arriving_after_the_new_record_cannot_overwrite_it() {
+        let (service, _dir) = service();
+        reserve(&service, "final-4", 11);
+        service
+            .in_flight
+            .lock()
+            .expect("in-flight lock")
+            .remove("final-4");
+        reserve(&service, "final-4", 12);
+
+        // The newer generation completes and owns the authoritative record.
+        service
+            .complete_execution(
+                "final-4",
+                12,
+                ExecutedContext {
+                    operation: ProviderOperation::Extract,
+                    origin: RequestOrigin::default(),
+                    provider: "local".to_string(),
+                    model: "new-model".to_string(),
+                },
+                extraction(EXTRACT_FRESH),
+            )
+            .expect("the live completion is recorded");
+        assert!(
+            service
+                .in_flight
+                .lock()
+                .expect("in-flight lock")
+                .get("final-4")
+                .is_none(),
+            "the live completion released its own slot"
+        );
+
+        // The stale generation-11 success arrives late: refused outright.
+        let error = service
+            .complete_execution(
+                "final-4",
+                11,
+                ExecutedContext {
+                    operation: ProviderOperation::Extract,
+                    origin: RequestOrigin::default(),
+                    provider: "local".to_string(),
+                    model: "old-model".to_string(),
+                },
+                extraction(EXTRACT_STALE),
+            )
+            .expect_err("a stale completion must be discarded");
+        assert!(error.to_string().contains("cancelled"), "{error}");
+        let executed = service.executed.lock().expect("executed lock");
+        let record = executed
+            .get("final-4")
+            .expect("exactly one authoritative record");
+        assert_eq!(record.model, "new-model");
+        assert_eq!(record.candidates.len(), 1);
+        assert_eq!(record.candidates[0].predicate, "fresh");
+    }
+
+    /// A cancellation signal releases only its own reservation: a newer
+    /// claim on the same id survives, and no completed record exists for
+    /// a request that was cancelled — so the id stays reusable.
+    #[test]
+    fn cancellation_releases_only_its_own_reservation() {
+        let (service, _dir) = service();
+        reserve(&service, "final-2", 3);
+        service
+            .in_flight
+            .lock()
+            .expect("in-flight lock")
+            .remove("final-2");
+        reserve(&service, "final-2", 4);
+
+        // The cancelled generation's signal arrives: its cleanup must not
+        // drop the newer reservation.
+        let error = service
+            .complete_execution(
+                "final-2",
+                3,
+                ExecutedContext {
+                    operation: ProviderOperation::Ask,
+                    origin: RequestOrigin::default(),
+                    provider: "local".to_string(),
+                    model: "model".to_string(),
+                },
+                cancel_signal(),
+            )
+            .expect_err("cancelled");
+        assert!(error.to_string().contains("cancel"), "{error}");
+        assert_eq!(
+            service
+                .in_flight
+                .lock()
+                .expect("in-flight lock")
+                .get("final-2")
+                .expect("the newer reservation must survive the stale cleanup")
+                .generation,
+            4
+        );
+        assert!(service
+            .executed
+            .lock()
+            .expect("executed lock")
+            .get("final-2")
+            .is_none());
+
+        // The live generation completes normally and releases its slot.
+        service
+            .complete_execution(
+                "final-2",
+                4,
+                ExecutedContext {
+                    operation: ProviderOperation::Ask,
+                    origin: RequestOrigin::default(),
+                    provider: "local".to_string(),
+                    model: "model".to_string(),
+                },
+                extraction("done"),
+            )
+            .expect("live completion");
+        assert!(
+            service
+                .in_flight
+                .lock()
+                .expect("in-flight lock")
+                .get("final-2")
+                .is_none(),
+            "the live completion released its own slot"
+        );
+    }
+
+    /// An HTTP failure releases only its own reservation too, and a
+    /// failed request is never recorded — its id remains free.
+    #[test]
+    fn failed_completions_release_only_their_own_reservation() {
+        let (service, _dir) = service();
+        reserve(&service, "final-3", 2);
+        service
+            .in_flight
+            .lock()
+            .expect("in-flight lock")
+            .remove("final-3");
+        reserve(&service, "final-3", 5);
+
+        let error = service
+            .complete_execution(
+                "final-3",
+                2,
+                ExecutedContext {
+                    operation: ProviderOperation::Ask,
+                    origin: RequestOrigin::default(),
+                    provider: "local".to_string(),
+                    model: "model".to_string(),
+                },
+                Ok::<anyhow::Result<CompletionResponse>, ()>(Err(anyhow::anyhow!(
+                    "provider request failed with HTTP status 500"
+                ))),
+            )
+            .expect_err("HTTP failure");
+        assert!(error.to_string().contains("500"), "{error}");
+        assert_eq!(
+            service
+                .in_flight
+                .lock()
+                .expect("in-flight lock")
+                .get("final-3")
+                .expect("the newer reservation must survive the stale cleanup")
+                .generation,
+            5
+        );
+        assert!(service
+            .executed
+            .lock()
+            .expect("executed lock")
+            .get("final-3")
+            .is_none());
+
+        service
+            .complete_execution(
+                "final-3",
+                5,
+                ExecutedContext {
+                    operation: ProviderOperation::Ask,
+                    origin: RequestOrigin::default(),
+                    provider: "local".to_string(),
+                    model: "model".to_string(),
+                },
+                extraction("ok"),
+            )
+            .expect("live completion");
+        assert!(service
+            .executed
+            .lock()
+            .expect("executed lock")
+            .get("final-3")
+            .is_some());
     }
 }

@@ -5,11 +5,13 @@
  * keychain and are never displayed again after being stored.
  *
  * Every request is prepared first: the exact context, provider and model
- * are shown, and nothing is sent until the author presses Send. Responses
- * land in a session-only scratch area — never the editor, never asserted
- * canon. Ask responses can be captured to the notebook explicitly;
- * extraction suggestions require individual acceptance before a canon fact
- * is written (as `proposed`, with extracted provenance).
+ * are shown, and nothing is sent until the author presses Send. Each Send
+ * executes under its own fresh request id, so repeated sends produce
+ * distinct scratch cards. Responses land in a session-only scratch area —
+ * never the editor, never asserted canon. Ask responses can be captured to
+ * the notebook explicitly; extraction suggestions require individual
+ * acceptance before a canon fact is written (as `proposed`, with extracted
+ * provenance).
  */
 import { useEffect, useMemo, useState } from 'react';
 import { Button, Input, Select, Textarea } from '@jethac/tools-frontend-stack/ui';
@@ -196,10 +198,12 @@ function ProviderForm() {
 }
 
 function PreviewCard({ preview }: { preview: RequestPreview }) {
-  const inFlight = useProviderStore((s) => s.inFlightRequestId);
+  // The in-flight UI identity is the prepared preview; the cancellation
+  // identity is the fresh id the store minted for this execution.
+  const inFlightPreviewId = useProviderStore((s) => s.inFlightPreviewId);
   const execute = useProviderStore((s) => s.execute);
   const cancelActive = useProviderStore((s) => s.cancelActive);
-  const sending = inFlight === preview.requestId;
+  const sending = inFlightPreviewId === preview.requestId;
 
   return (
     <div className="stack preview" data-request-id={preview.requestId}>
@@ -314,11 +318,11 @@ function ScratchCard({ entry }: { entry: ScratchEntry }) {
               <ExtractionCard entry={entry} />
               <details>
                 <summary className="muted">Raw model response</summary>
-                <pre className="scratch-raw">{responseText}</pre>
+                <pre className="scratch-raw" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{responseText}</pre>
               </details>
             </>
           ) : (
-            <pre className="scratch-raw">{responseText}</pre>
+            <pre className="scratch-raw" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{responseText}</pre>
           )}
           {entry.operation !== 'extract' && !entry.captured && (
             <div className="stack">
