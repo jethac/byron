@@ -5,10 +5,12 @@ import { useProjectStore } from './stores/projectStore';
 import { useEditorStore } from './stores/editorStore';
 import { setApi, resetApi } from './stores/apiHolder';
 import { apiWith } from './lib/ipc';
-import { contractInvoke, emptySnapshot, fakeInvoke, makeScene } from './test/fixtures';
+import { contractInvoke, emptySnapshot, fakeInvoke, liveStudioInvoke, makeScene, resetProjectStore } from './test/fixtures';
 
 beforeEach(() => {
-  useProjectStore.getState().close();
+  // Test-seam reset (no backend involved): the close/backend lifecycle is
+  // covered by projectStore tests; here every test starts from "nothing open".
+  resetProjectStore();
   useEditorStore.getState().reset();
 });
 
@@ -166,6 +168,65 @@ describe('App launcher', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: /discard and close/i }));
     await waitFor(() => expect(useProjectStore.getState().project).toBeNull());
     expect(calls.some((c) => c.cmd === 'save_scene')).toBe(false);
+  });
+
+  it('closing the project clears the backend live state and stays closed', async () => {
+    const live = liveStudioInvoke();
+    setApi(apiWith(live.fn));
+    render(<App />);
+    await screen.findByText(/no project open/i);
+    fireEvent.change(screen.getByLabelText(/series path/i), { target: { value: '/tmp/open.byron' } });
+    fireEvent.click(screen.getByRole('button', { name: /^open$/i }));
+    await waitFor(() => expect(useProjectStore.getState().project).not.toBeNull());
+    expect(live.openSnapshot()).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /close project/i }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /close project/i }));
+    // Back at the launcher, and the backend really closed.
+    await waitFor(() => expect(live.openSnapshot()).toBeNull());
+    await waitFor(() => expect(screen.getByText(/no project open/i)).toBeTruthy());
+    expect(useProjectStore.getState().project).toBeNull();
+    // The boot-restore read can no longer resurrect the closed project.
+    await expect(live.fn('get_snapshot', {})).rejects.toThrow('No project open');
+  });
+
+  it('restores the backend-open project on boot without opening anything new', async () => {
+    const live = liveStudioInvoke();
+    live.openWith(
+      emptySnapshot({
+        project: { path: '/tmp/restored.byron', title: 'Restored', kind: 'original', source_path: null },
+        scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'prose' })],
+      }),
+    );
+    setApi(apiWith(live.fn));
+    render(<App />);
+    await waitFor(() => expect(screen.getAllByText(/Restored/).length).toBeGreaterThan(0));
+    expect(live.calls.filter((c) => c.cmd === 'open_series')).toHaveLength(0);
+  });
+
+  it('shows the close error and keeps the project when the backend refuses to close', async () => {
+    const live = liveStudioInvoke();
+    setApi(apiWith(live.fn));
+    render(<App />);
+    await screen.findByText(/no project open/i);
+    fireEvent.change(screen.getByLabelText(/series path/i), { target: { value: '/tmp/stuck.byron' } });
+    fireEvent.click(screen.getByRole('button', { name: /^open$/i }));
+    await waitFor(() => expect(useProjectStore.getState().project).not.toBeNull());
+    // Poison the backend: close_series now rejects.
+    const poisoned = fakeInvoke((cmd) => {
+      if (cmd === 'close_series') throw 'studio state poisoned';
+      return emptySnapshot();
+    });
+    setApi(apiWith(poisoned.fn));
+    fireEvent.click(screen.getByRole('button', { name: /close project/i }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /close project/i }));
+    await waitFor(() => {
+      const alerts = screen.getAllByRole('alert');
+      expect(alerts.some((a) => a.textContent?.includes('studio state poisoned'))).toBe(true);
+    });
+    // The project is still open and editable — nothing was dropped silently.
+    expect(useProjectStore.getState().project).not.toBeNull();
   });
 });
 

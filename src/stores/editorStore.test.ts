@@ -3,11 +3,11 @@ import { useEditorStore, editorIsDirty } from './editorStore';
 import { useProjectStore } from './projectStore';
 import { setApi } from './apiHolder';
 import { apiWith } from '../lib/ipc';
-import { emptySnapshot, fakeInvoke, makeScene } from '../test/fixtures';
+import { resetProjectStore, emptySnapshot, fakeInvoke, makeScene } from '../test/fixtures';
 
 beforeEach(() => {
   useEditorStore.getState().reset();
-  useProjectStore.getState().close();
+  resetProjectStore();
 });
 
 function openScene(text = 'Existing prose.') {

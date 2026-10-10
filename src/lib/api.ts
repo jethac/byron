@@ -38,6 +38,8 @@ export type ByronCommand = {
   reject_proposal: { id: string };
   upsert_plan: { plan: PlanNode };
   upsert_phase: { phase: VoicePhase };
+  /** Clears the backend live project state; resolves without a snapshot. */
+  close_series: Record<string, never>;
 };
 
 export type ByronCommandName = keyof ByronCommand;
@@ -134,5 +136,18 @@ export class ByronApi {
 
   upsertPhase(phase: VoicePhase): Promise<ProjectSnapshot> {
     return this.call('upsert_phase', { phase });
+  }
+
+  /**
+   * Closes the backend project, clearing the live StudioState. Unlike the
+   * snapshot commands there is nothing to return; the promise settles when
+   * the backend state is cleared. Closing with nothing open is idempotent.
+   */
+  async closeSeries(): Promise<void> {
+    try {
+      await this.invokeFn('close_series', {});
+    } catch (error) {
+      throw toError(error);
+    }
   }
 }

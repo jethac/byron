@@ -4,7 +4,7 @@ import { CanonPanel } from './CanonPanel';
 import { useProjectStore } from '../stores/projectStore';
 import { setApi } from '../stores/apiHolder';
 import { apiWith } from '../lib/ipc';
-import { emptySnapshot, fakeInvoke, makeAlias, makeEntity, makeFact } from '../test/fixtures';
+import { resetProjectStore, emptySnapshot, fakeInvoke, makeAlias, makeEntity, makeFact } from '../test/fixtures';
 
 function factLineText(pattern: RegExp): HTMLElement {
   return screen.getByText(
@@ -33,7 +33,7 @@ function hydrate() {
 }
 
 beforeEach(() => {
-  useProjectStore.getState().close();
+  resetProjectStore();
   hydrate();
 });
 
@@ -301,5 +301,133 @@ describe('CanonPanel', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('canon store locked');
     expect((screen.getByLabelText(/entity name/i) as HTMLInputElement).value).toBe('Idris');
+  });
+});
+
+describe('CanonPanel fact metadata preservation', () => {
+  function hydrateRich() {
+    useProjectStore.getState().hydrate(
+      emptySnapshot({
+        entities: [
+          makeEntity({ id: 'E-mara', canonical: 'Mara Vey', notes: 'protagonist' }),
+          makeEntity({ id: 'E-harbour', kind: 'place', canonical: 'Cael Harbour' }),
+          makeEntity({ id: 'E-idris', canonical: 'Idris' }),
+        ],
+        facts: [
+          makeFact({
+            id: 'F-rich',
+            subject: 'E-mara',
+            predicate: 'born_in',
+            object: { literal: 'Cael Harbour' },
+            true_from: { book: 0, chapter: 0, scene: 0 },
+            true_until: { book: 1, chapter: 9, scene: 0 },
+            revealed_at: { book: 1, chapter: 8, scene: 1 },
+            known_by: ['E-idris', 'E-harbour'],
+            provenance: { extracted: { model: 'llama/llama3.3:70b', chunk: 'C-9' } },
+            confidence: 'disputed',
+            note: 'stated in ch8',
+            when: 'Year 5 of the Regency',
+          }),
+        ],
+      }),
+    );
+  }
+
+  beforeEach(() => {
+    resetProjectStore();
+    hydrateRich();
+  });
+
+  it('keeps every unedited field verbatim when only the note changes', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    render(<CanonPanel />);
+    fireEvent.click(screen.getByText('Mara Vey'));
+    fireEvent.click(screen.getByRole('button', { name: /edit fact born_in/i }));
+    fireEvent.change(screen.getByLabelText(/fact note/i), { target: { value: 'corrected wording' } });
+    fireEvent.click(screen.getByRole('button', { name: /save fact/i }));
+    await waitFor(() => expect(calls.length).toBe(1));
+    expect(calls[0]?.cmd).toBe('upsert_fact');
+    const fact = calls[0]?.args?.fact as Record<string, unknown>;
+    expect(fact.id).toBe('F-rich');
+    expect(fact.subject).toBe('E-mara');
+    expect(fact.predicate).toBe('born_in');
+    expect(fact.object).toEqual({ literal: 'Cael Harbour' });
+    expect(fact.true_from).toEqual({ book: 0, chapter: 0, scene: 0 });
+    expect(fact.true_until).toEqual({ book: 1, chapter: 9, scene: 0 });
+    expect(fact.revealed_at).toEqual({ book: 1, chapter: 8, scene: 1 });
+    expect(fact.known_by).toEqual(['E-idris', 'E-harbour']);
+    expect(fact.provenance).toEqual({ extracted: { model: 'llama/llama3.3:70b', chunk: 'C-9' } });
+    expect(fact.confidence).toBe('disputed');
+    expect(fact.when).toBe('Year 5 of the Regency');
+    expect(fact.note).toBe('corrected wording');
+  });
+
+  it('shows extracted provenance as preserved and keeps it unless explicitly changed', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    render(<CanonPanel />);
+    fireEvent.click(screen.getByText('Mara Vey'));
+    fireEvent.click(screen.getByRole('button', { name: /edit fact born_in/i }));
+    const provenance = screen.getByLabelText(/fact provenance/i) as HTMLSelectElement;
+    expect(provenance.value).toBe('extracted');
+    fireEvent.click(screen.getByRole('button', { name: /save fact/i }));
+    await waitFor(() => expect(calls.length).toBe(1));
+    expect((calls[0]?.args?.fact as Record<string, unknown>).provenance).toEqual({
+      extracted: { model: 'llama/llama3.3:70b', chunk: 'C-9' },
+    });
+  });
+
+  it('reclassifies provenance only on an explicit author change', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    render(<CanonPanel />);
+    fireEvent.click(screen.getByText('Mara Vey'));
+    fireEvent.click(screen.getByRole('button', { name: /edit fact born_in/i }));
+    fireEvent.change(screen.getByLabelText(/fact provenance/i), { target: { value: 'author' } });
+    fireEvent.click(screen.getByRole('button', { name: /save fact/i }));
+    await waitFor(() => expect(calls.length).toBe(1));
+    expect((calls[0]?.args?.fact as Record<string, unknown>).provenance).toBe('author');
+  });
+
+  it('allows editing in-world date, confidence and known-by', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    render(<CanonPanel />);
+    fireEvent.click(screen.getByText('Mara Vey'));
+    fireEvent.click(screen.getByRole('button', { name: /edit fact born_in/i }));
+    fireEvent.change(screen.getByLabelText(/fact when \(in-world\)/i), { target: { value: 'Year 6' } });
+    fireEvent.change(screen.getByLabelText(/fact confidence/i), { target: { value: 'proposed' } });
+    // Idris no longer knows; Mara now does. Kept ids keep their order and
+    // newly added ids are appended.
+    fireEvent.click(screen.getByLabelText(/known by Idris/i));
+    fireEvent.click(screen.getByLabelText(/known by Mara Vey/i));
+    fireEvent.click(screen.getByRole('button', { name: /save fact/i }));
+    await waitFor(() => expect(calls.length).toBe(1));
+    const fact = calls[0]?.args?.fact as Record<string, unknown>;
+    expect(fact.when).toBe('Year 6');
+    expect(fact.confidence).toBe('proposed');
+    expect(fact.known_by).toEqual(['E-harbour', 'E-mara']);
+  });
+
+  it('accepts duplicate canonical names as valid author data', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    render(<CanonPanel />);
+    fireEvent.change(screen.getByLabelText(/entity name/i), { target: { value: 'Rin' } });
+    fireEvent.click(screen.getByRole('button', { name: /add entity/i }));
+    await waitFor(() => expect(calls.length).toBe(1));
+    const first = (calls[0]?.args?.entity as Record<string, unknown>).id;
+    fireEvent.change(screen.getByLabelText(/entity name/i), { target: { value: 'Rin' } });
+    fireEvent.click(screen.getByRole('button', { name: /add entity/i }));
+    await waitFor(() => expect(calls.length).toBe(2));
+    const second = (calls[1]?.args?.entity as Record<string, unknown>).id;
+    // Reused names stay valid: both records are sent with distinct ULIDs and
+    // no client-side uniqueness gate interferes (D4 dedups findings in the
+    // coordinator-owned checker, it never blocks author data).
+    expect(first).not.toBe(second);
+    expect((calls[0]?.args?.entity as Record<string, unknown>).canonical).toBe('Rin');
+    expect((calls[1]?.args?.entity as Record<string, unknown>).canonical).toBe('Rin');
+    expect(useProjectStore.getState().error).toBeNull();
   });
 });

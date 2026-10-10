@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useProjectStore } from './projectStore';
+import { editorIsDirty, useEditorStore } from './editorStore';
 import { setApi } from './apiHolder';
 import { apiWith } from '../lib/ipc';
-import { contractInvoke, emptySnapshot, fakeInvoke } from '../test/fixtures';
+import { contractInvoke, emptySnapshot, fakeInvoke, liveStudioInvoke, makeScene } from '../test/fixtures';
 import type { ProjectKind } from '@contract/snapshot';
 
-beforeEach(() => {
-  useProjectStore.getState().close();
+beforeEach(async () => {
+  await useProjectStore.getState().close();
 });
 
 describe('projectStore', () => {
@@ -102,5 +103,90 @@ describe('projectStore', () => {
     const state = useProjectStore.getState();
     expect(state.error).toBe('backend exploded');
     expect(state.project).not.toBeNull();
+  });
+
+  it('close awaits close_series and clears the project', async () => {
+    const live = liveStudioInvoke();
+    setApi(apiWith(live.fn));
+    await useProjectStore.getState().openSeries('/tmp/s.byron');
+    expect(useProjectStore.getState().project).not.toBeNull();
+    const ok = await useProjectStore.getState().close();
+    expect(ok).toBe(true);
+    expect(live.calls.some((c) => c.cmd === 'close_series')).toBe(true);
+    const state = useProjectStore.getState();
+    expect(state.project).toBeNull();
+    expect(state.snapshot).toBeNull();
+    expect(state.status).toBe('idle');
+    expect(live.openSnapshot()).toBeNull();
+  });
+
+  it('a failed close keeps the project open and surfaces the error', async () => {
+    const live = liveStudioInvoke();
+    setApi(apiWith(live.fn));
+    await useProjectStore.getState().openSeries('/tmp/s.byron');
+    // Simulate a poisoned backend: close_series fails after the open.
+    const failing = fakeInvoke((cmd) => {
+      if (cmd === 'close_series') throw 'studio state poisoned';
+      return emptySnapshot();
+    });
+    setApi(apiWith(failing.fn));
+    const ok = await useProjectStore.getState().close();
+    expect(ok).toBe(false);
+    const state = useProjectStore.getState();
+    expect(state.error).toBe('studio state poisoned');
+    expect(state.project).not.toBeNull();
+    expect(state.snapshot).not.toBeNull();
+  });
+
+  it('after close the live backend rejects get_snapshot instead of reopening', async () => {
+    const live = liveStudioInvoke();
+    setApi(apiWith(live.fn));
+    await useProjectStore.getState().openSeries('/tmp/s.byron');
+    await useProjectStore.getState().close();
+    // The backend state is really gone: a fresh boot-restore read fails.
+    await expect(live.fn('get_snapshot', {})).rejects.toThrow('No project open');
+  });
+
+  it('closing with no project open needs no backend call', async () => {
+    const live = liveStudioInvoke();
+    setApi(apiWith(live.fn));
+    const ok = await useProjectStore.getState().close();
+    expect(ok).toBe(true);
+    expect(live.calls.some((c) => c.cmd === 'close_series')).toBe(false);
+  });
+
+  it('close while a save is in flight stays guarded by the editor', async () => {
+    // Guard preservation: close does not touch the editor store; App resets
+    // it only after the backend confirmed. The guard consults editorIsDirty.
+    const live = liveStudioInvoke();
+    setApi(apiWith(live.fn));
+    await useProjectStore.getState().openSeries('/tmp/s.byron');
+    let releaseSave: (snapshot: ReturnType<typeof emptySnapshot>) => void = () => {};
+    const gate = new Promise<ReturnType<typeof emptySnapshot>>((resolve) => {
+      releaseSave = resolve;
+    });
+    const gated = fakeInvoke((cmd) => {
+      if (cmd === 'save_scene') return gate;
+      return emptySnapshot();
+    });
+    setApi(apiWith(gated.fn));
+    useProjectStore.getState().hydrate(
+      emptySnapshot({
+        scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'prose' })],
+      }),
+    );
+    useEditorStore.getState().openScene({ id: 'S1', title: 'One', text: 'prose' });
+    useEditorStore.getState().edit('prose, unsaved');
+    const saving = useEditorStore.getState().save();
+    expect(editorIsDirty(useEditorStore.getState())).toBe(true);
+    releaseSave(emptySnapshot({
+      scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'prose, unsaved' })],
+    }));
+    await saving;
+    setApi(apiWith(live.fn));
+    await useProjectStore.getState().close();
+    // The editor still holds its state until App explicitly resets after a
+    // successful close; the store itself never discards prose.
+    expect(useEditorStore.getState().draft).toBe('prose, unsaved');
   });
 });

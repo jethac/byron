@@ -4,7 +4,7 @@ import { LedgerPanel } from './LedgerPanel';
 import { useProjectStore } from '../stores/projectStore';
 import { setApi } from '../stores/apiHolder';
 import { apiWith } from '../lib/ipc';
-import { emptySnapshot, fakeInvoke, makeThread } from '../test/fixtures';
+import { resetProjectStore, emptySnapshot, fakeInvoke, makeThread } from '../test/fixtures';
 
 function hydrate() {
   useProjectStore.getState().hydrate(
@@ -19,7 +19,7 @@ function hydrate() {
 }
 
 beforeEach(() => {
-  useProjectStore.getState().close();
+  resetProjectStore();
   hydrate();
 });
 

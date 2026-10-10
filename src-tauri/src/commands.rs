@@ -44,6 +44,20 @@ impl StudioState {
         *guard = Some(project);
         Ok(result)
     }
+
+    /// Clears the live project state, as `close_series` does. Idempotent:
+    /// closing with nothing open succeeds because the goal state "no project
+    /// open" is already reached. Afterwards `get_snapshot` (and every other
+    /// project command) rejects with "No project open" until a project is
+    /// opened again.
+    pub fn close(&self) -> Result<(), String> {
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| "studio state poisoned".to_string())?;
+        *guard = None;
+        Ok(())
+    }
 }
 
 impl Default for StudioState {
@@ -111,6 +125,15 @@ pub fn open_series(path: String, state: State<'_, StudioState>) -> Result<Projec
 #[tauri::command]
 pub fn get_snapshot(state: State<'_, StudioState>) -> Result<ProjectSnapshot, String> {
     state.with_project(|project| project.snapshot())
+}
+
+/// Closes the open project, clearing the live studio state. Idempotent and
+/// returns no snapshot — there is no project left to describe. The next
+/// `get_snapshot` rejects until a project is opened again, so the launcher
+/// cannot silently re-open what the author just closed.
+#[tauri::command]
+pub fn close_series(state: State<'_, StudioState>) -> Result<(), String> {
+    state.close()
 }
 
 #[tauri::command]
@@ -237,4 +260,71 @@ pub fn reject_proposal(
 ) -> Result<ProjectSnapshot, String> {
     let id = string_arg(&id, "id")?;
     state.with_project(|project| project.reject_proposal(&id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StudioState;
+    use byron_studio::{ProjectSnapshot, StudioProject};
+
+    /// Unique scratch project directory for one test run.
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "byron-close-series-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    #[test]
+    fn close_clears_state_and_get_snapshot_rejects_until_reopened() {
+        let state = StudioState::new();
+        let dir = scratch_dir("clears");
+        let project_path = dir.join("close-test.byron");
+        let project =
+            StudioProject::create(&project_path, "Close Test", "original").expect("create");
+        *state.0.lock().expect("fresh state") = Some(project);
+
+        // While open, the snapshot read succeeds (the get_snapshot path).
+        let snapshot: ProjectSnapshot = state
+            .with_project(|p| p.snapshot())
+            .expect("snapshot while open");
+        assert_eq!(snapshot.project.title, "Close Test");
+
+        // close_series clears the live state.
+        state.close().expect("close");
+
+        // get_snapshot now rejects exactly like the IPC command would.
+        let error = state
+            .with_project(|p: &StudioProject| -> anyhow::Result<ProjectSnapshot> { p.snapshot() })
+            .expect_err("no project open after close");
+        assert_eq!(error, "No project open");
+
+        // Closing again is idempotent.
+        state.close().expect("close twice");
+
+        // Opening again makes reads work once more.
+        let reopened = StudioProject::open(&project_path).expect("reopen");
+        *state.0.lock().expect("state") = Some(reopened);
+        state
+            .with_project(|p| p.snapshot())
+            .expect("snapshot after reopen");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn close_with_nothing_open_succeeds_without_touching_state() {
+        let state = StudioState::new();
+        state.close().expect("idempotent close");
+        let error = state
+            .with_project(|p: &StudioProject| -> anyhow::Result<ProjectSnapshot> { p.snapshot() })
+            .expect_err("still no project");
+        assert_eq!(error, "No project open");
+    }
 }

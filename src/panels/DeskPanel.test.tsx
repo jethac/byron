@@ -5,7 +5,7 @@ import { useProjectStore } from '../stores/projectStore';
 import { useEditorStore } from '../stores/editorStore';
 import { setApi } from '../stores/apiHolder';
 import { apiWith } from '../lib/ipc';
-import { emptySnapshot, fakeInvoke, makeScene } from '../test/fixtures';
+import { resetProjectStore, emptySnapshot, fakeInvoke, makeScene } from '../test/fixtures';
 
 function hydrate() {
   const snapshot = emptySnapshot({
@@ -19,7 +19,7 @@ function hydrate() {
 
 beforeEach(() => {
   useEditorStore.getState().reset();
-  useProjectStore.getState().close();
+  resetProjectStore();
   hydrate();
 });
 
@@ -160,9 +160,9 @@ describe('DeskPanel annotation from selection', () => {
     return editor;
   }
 
-  beforeEach(async () => {
+  beforeEach(() => {
     useEditorStore.getState().reset();
-    useProjectStore.getState().close();
+    resetProjectStore();
     useProjectStore.getState().hydrate(
       emptySnapshot({
         scenes: [

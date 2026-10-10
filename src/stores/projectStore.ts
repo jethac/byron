@@ -26,7 +26,14 @@ export interface ProjectState {
   /** Applies any snapshot-returning operation; returns success. */
   apply(operation: () => Promise<ProjectSnapshot>): Promise<boolean>;
   clearError(): void;
-  close(): void;
+  /**
+   * Closes the project: awaits the backend `close_series` so the live
+   * StudioState is really cleared, then clears local state. With nothing
+   * open it clears locally without a backend call. A failed close keeps the
+   * project and the editor untouched and surfaces the error — nothing is
+   * dropped silently.
+   */
+  close(): Promise<boolean>;
 }
 
 export const useProjectStore = create<ProjectState>((set, get) => ({
@@ -84,7 +91,24 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     set({ error: null });
   },
 
-  close() {
-    set({ project: null, snapshot: null, status: 'idle', error: null, mutating: false });
+  async close() {
+    if (!get().project) {
+      // Nothing to close on either side; the goal state is already reached.
+      set({ project: null, snapshot: null, status: 'idle', error: null, mutating: false });
+      return true;
+    }
+    set({ mutating: true, error: null });
+    try {
+      await getApi().closeSeries();
+      set({ project: null, snapshot: null, status: 'idle', error: null, mutating: false });
+      return true;
+    } catch (error) {
+      // The backend still holds the project; keep everything editable.
+      set({
+        error: error instanceof Error ? error.message : String(error),
+        mutating: false,
+      });
+      return false;
+    }
   },
 }));

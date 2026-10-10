@@ -12,10 +12,19 @@ import type {
 } from '@contract/snapshot';
 import { comparePositions, positionLabel, positionWithin } from '@contract/snapshot';
 
-/** Facts whose reveal is at or before `upto` (Author scope shows all). */
+/**
+ * Facts visible at `upto`. At Author scope (`upto === null`) everything
+ * shows; a reader-position preview applies the same gate the export does —
+ * revealed by `upto` and never `Confidence::Proposed`, which non-Author
+ * scopes never see (byron-core `Scope::where_for(Facts)`, TDD §6.2). True
+ * windows are not reinterpreted here: historically revealed facts stay in
+ * the reader's canon.
+ */
 export function factsAt(snapshot: ProjectSnapshot, upto: Position | null): Fact[] {
   if (!upto) return [...snapshot.facts];
-  return snapshot.facts.filter((f) => positionWithin(f.revealed_at, upto));
+  return snapshot.facts.filter(
+    (f) => f.confidence !== 'proposed' && positionWithin(f.revealed_at, upto),
+  );
 }
 
 /** Aliases the reader knows at `upto`, in reveal order. */

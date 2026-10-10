@@ -4,7 +4,7 @@ import { MapPanel } from './MapPanel';
 import { useProjectStore } from '../stores/projectStore';
 import { setApi } from '../stores/apiHolder';
 import { apiWith } from '../lib/ipc';
-import { emptySnapshot, fakeInvoke } from '../test/fixtures';
+import { resetProjectStore, emptySnapshot, fakeInvoke } from '../test/fixtures';
 import type { PlanNode, VoicePhase } from '@contract/snapshot';
 
 const ROOT: PlanNode = {
@@ -33,7 +33,7 @@ function hydrate(plans: PlanNode[] = [], phases: VoicePhase[] = []) {
 }
 
 beforeEach(() => {
-  useProjectStore.getState().close();
+  resetProjectStore();
 });
 
 describe('MapPanel plan editing', () => {
@@ -115,6 +115,41 @@ describe('MapPanel plan editing', () => {
     fireEvent.click(screen.getByRole('button', { name: /add plan node/i }));
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Plan span end must follow its start');
+  });
+
+  it('keeps synopsis, provenance, thread and fact links when editing a node', async () => {
+    const linked: PlanNode = {
+      ...ROOT,
+      id: 'P2',
+      label: 'Arrival',
+      span: [{ book: 1, chapter: 2, scene: 0 }, { book: 1, chapter: 6, scene: 0 }],
+      synopsis: 'Generated: the exile reaches the harbour.',
+      synopsis_provenance: { extracted: { model: 'local-model', chunk: 'C-3' } },
+      threads: ['T1', 'T2'],
+      facts_to_establish: ['F1'],
+      facts_to_plant: ['F2', 'F3'],
+    };
+    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    hydrate([linked]);
+    render(<MapPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /edit Arrival/i }));
+    fireEvent.change(screen.getByLabelText(/plan label/i), { target: { value: 'Arrival at Cael' } });
+    fireEvent.click(screen.getByRole('button', { name: /save plan node/i }));
+    await waitFor(() => expect(calls.length).toBe(1));
+    expect(calls[0]?.cmd).toBe('upsert_plan');
+    const plan = calls[0]?.args?.plan as PlanNode;
+    // The edited field changed; every unedited field is the original record.
+    expect(plan.id).toBe('P2');
+    expect(plan.label).toBe('Arrival at Cael');
+    expect(plan.summary).toBe('An exile returns.');
+    expect(plan.span).toEqual([{ book: 1, chapter: 2, scene: 0 }, { book: 1, chapter: 6, scene: 0 }]);
+    expect(plan.synopsis).toBe('Generated: the exile reaches the harbour.');
+    expect(plan.synopsis_provenance).toEqual({ extracted: { model: 'local-model', chunk: 'C-3' } });
+    expect(plan.threads).toEqual(['T1', 'T2']);
+    expect(plan.facts_to_establish).toEqual(['F1']);
+    expect(plan.facts_to_plant).toEqual(['F2', 'F3']);
+    expect(plan.status).toBe('planned');
   });
 });
 

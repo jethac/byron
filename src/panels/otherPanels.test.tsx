@@ -7,11 +7,11 @@ import { ProvidersPanel } from './ProvidersPanel';
 import { useProjectStore } from '../stores/projectStore';
 import { setApi } from '../stores/apiHolder';
 import { apiWith } from '../lib/ipc';
-import { emptySnapshot, fakeInvoke } from '../test/fixtures';
+import { resetProjectStore, emptySnapshot, fakeInvoke } from '../test/fixtures';
 
 describe('QueuePanel', () => {
   beforeEach(() => {
-    useProjectStore.getState().close();
+    resetProjectStore();
   });
 
   it('lists findings with severity', () => {

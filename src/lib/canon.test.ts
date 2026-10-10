@@ -40,6 +40,60 @@ describe('factsAt (reader-position preview)', () => {
     const mid = factsAt(s, { book: 1, chapter: 5, scene: 0 });
     expect(mid.map((f) => f.id)).toEqual(['F-1', 'F-3']);
   });
+
+  it('excludes proposed facts from reader previews but shows them to the author', () => {
+    // Mirrors byron-core Scope::where_for(Facts): non-Author scopes never
+    // see Confidence::Proposed, revealed or not.
+    const s = canonSnapshot();
+    s.facts.push(
+      makeFact({
+        id: 'F-4',
+        subject: 'E-idris',
+        predicate: 'hides_in',
+        object: { literal: 'the vaults' },
+        true_from: { book: 1, chapter: 2, scene: 0 },
+        revealed_at: { book: 1, chapter: 1, scene: 0 },
+        confidence: 'proposed',
+      }),
+    );
+    const reader = factsAt(s, { book: 1, chapter: 6, scene: 0 });
+    expect(reader.map((f) => f.id)).not.toContain('F-4');
+    expect(reader.map((f) => f.id)).toEqual(['F-1', 'F-3']);
+    // Disputed and asserted stay visible once revealed — only proposed hides.
+    s.facts.push(
+      makeFact({
+        id: 'F-5',
+        subject: 'E-idris',
+        predicate: 'doubts',
+        object: { literal: 'the letter' },
+        true_from: { book: 1, chapter: 2, scene: 0 },
+        revealed_at: { book: 1, chapter: 2, scene: 0 },
+        confidence: 'disputed',
+      }),
+    );
+    expect(factsAt(s, { book: 1, chapter: 6, scene: 0 }).map((f) => f.id)).toContain('F-5');
+    expect(factsAt(s, null).map((f) => f.id)).toContain('F-4');
+  });
+
+  it('factsAbout inherits the proposed exclusion in previews', () => {
+    const s = canonSnapshot();
+    s.facts.push(
+      makeFact({
+        id: 'F-4',
+        subject: 'E-mara',
+        predicate: 'hides_in',
+        object: { literal: 'the vaults' },
+        true_from: { book: 1, chapter: 1, scene: 0 },
+        revealed_at: { book: 1, chapter: 1, scene: 0 },
+        confidence: 'proposed',
+      }),
+    );
+    expect(factsAbout(s, 'E-mara', { book: 1, chapter: 9, scene: 0 }).map((f) => f.id)).toEqual([
+      'F-1',
+      'F-2',
+    ]);
+    expect(factsAbout(s, 'E-mara', null)).toHaveLength(3);
+  });
 });
 
 describe('aliasesAt / aliasInForce', () => {

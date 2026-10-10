@@ -174,6 +174,7 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
   const snapshot = useProjectStore((s) => s.snapshot);
   const mutating = useProjectStore((s) => s.mutating);
   const close = useProjectStore((s) => s.close);
+  const storeError = useProjectStore((s) => s.error);
   const checkSeries = useProjectStore((s) => s.checkSeries);
   const save = useEditorStore((s) => s.save);
   const saveState = useEditorStore((s) => s.saveState);
@@ -188,6 +189,16 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
 
   const preferenceAdapter = useMemo(() => createBrowserPreferenceAdapter(), []);
   const panels = useMemo(() => byronPanels(), []);
+
+  /**
+   * Awaited close: the editor is only reset once the backend confirmed the
+   * close. A failed close keeps the project, the draft and its guards, and
+   * surfaces the error instead of dropping anything.
+   */
+  const closeProject = async () => {
+    const ok = await close();
+    if (ok) useEditorStore.getState().reset();
+  };
 
   // Block OS window closes while unsaved prose exists; the author decides.
   useEffect(() => {
@@ -264,6 +275,11 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
 
   return (
     <div className="workspace-root">
+      {storeError && (
+        <p role="alert" className="error-line">
+          {storeError}
+        </p>
+      )}
       <WorkspaceShell
         title={`Byron · ${project?.title ?? 'Byron'}`}
         theme={theme}
@@ -311,9 +327,8 @@ function ByronWorkspace({ theme }: { theme: ThemeName }) {
         isOpen={closeOpen}
         onClose={() => setCloseOpen(false)}
         onConfirm={() => {
-          useEditorStore.getState().reset();
-          close();
           setCloseOpen(false);
+          void closeProject();
         }}
         title="Close project"
         message={

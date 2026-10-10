@@ -89,6 +89,21 @@ describe('ByronApi', () => {
     const api = new ByronApi(fn);
     await expect(api.openSeries('/tmp/s.byron')).rejects.toThrow(/Malformed snapshot/);
   });
+
+  it('invokes close_series with empty args and resolves without a snapshot', async () => {
+    const { fn, calls } = fakeInvoke(() => null);
+    const api = new ByronApi(fn);
+    await expect(api.closeSeries()).resolves.toBeUndefined();
+    expect(calls).toEqual([{ cmd: 'close_series', args: {} }]);
+  });
+
+  it('close_series rejects with the backend error, normalised', async () => {
+    const { fn } = fakeInvoke(() => {
+      throw 'studio state poisoned';
+    });
+    const api = new ByronApi(fn);
+    await expect(api.closeSeries()).rejects.toThrow('studio state poisoned');
+  });
 });
 
 describe('facade contract for project kinds', () => {

@@ -7,7 +7,7 @@
  * source) without any model involvement.
  */
 import { useEffect, useState } from 'react';
-import { Button, Input, Select, Textarea } from '@jethac/tools-frontend-stack/ui';
+import { Button, Checkbox, Input, Select, Textarea } from '@jethac/tools-frontend-stack/ui';
 import { useProjectStore } from '../stores/projectStore';
 import { getApi } from '../stores/apiHolder';
 import { ulid } from '../lib/ulid';
@@ -23,7 +23,9 @@ import {
 } from '../lib/canon';
 import type {
   Alias,
+  Confidence,
   Entity,
+  EntityId,
   EntityKind,
   Fact,
   FactObject,
@@ -63,9 +65,21 @@ interface FactFormState {
   trueFrom: string;
   trueUntil: string;
   revealedAt: string;
-  provenance: 'author' | 'imported';
+  /**
+   * `extracted` means "keep the loaded extracted provenance verbatim" — an
+   * edit never silently reclassifies where a fact came from; switching to
+   * `author`/`imported` is an explicit author decision.
+   */
+  provenance: 'author' | 'imported' | 'extracted';
   source: string;
   note: string;
+  /** Free-text in-world date; blank saves as null. */
+  when: string;
+  confidence: Confidence;
+  /** In-world knowers, loaded from the record and kept verbatim if untouched. */
+  knownBy: EntityId[];
+  /** The provenance exactly as loaded; re-emitted while `extracted`. */
+  originalProvenance: Provenance | null;
 }
 
 const EMPTY_FACT: FactFormState = {
@@ -80,6 +94,10 @@ const EMPTY_FACT: FactFormState = {
   provenance: 'author',
   source: '',
   note: '',
+  when: '',
+  confidence: 'asserted',
+  knownBy: [],
+  originalProvenance: null,
 };
 
 function aliasToForm(alias: Alias): AliasFormState {
@@ -95,6 +113,8 @@ function aliasToForm(alias: Alias): AliasFormState {
 }
 
 function factToForm(fact: Fact): FactFormState {
+  const provenance: FactFormState['provenance'] =
+    fact.provenance === 'author' ? 'author' : 'extracted' in fact.provenance ? 'extracted' : 'imported';
   return {
     id: fact.id,
     predicate: fact.predicate,
@@ -106,18 +126,41 @@ function factToForm(fact: Fact): FactFormState {
       ? `${fact.true_until.book}.${fact.true_until.chapter}.${fact.true_until.scene}`
       : '',
     revealedAt: `${fact.revealed_at.book}.${fact.revealed_at.chapter}.${fact.revealed_at.scene}`,
-    provenance: fact.provenance === 'author' ? 'author' : 'imported',
+    provenance,
     source:
       typeof fact.provenance === 'object' && 'imported' in fact.provenance
         ? fact.provenance.imported.source
         : '',
     note: fact.note,
+    when: fact.when ?? '',
+    confidence: fact.confidence,
+    knownBy: [...fact.known_by],
+    originalProvenance: fact.provenance,
   };
 }
 
 function buildProvenance(form: FactFormState): Provenance {
+  if (form.provenance === 'extracted') {
+    // Preserve the recorded extraction (model + chunk) verbatim.
+    return form.originalProvenance && form.originalProvenance !== 'author'
+      ? form.originalProvenance
+      : 'author';
+  }
   if (form.provenance === 'author') return 'author';
   return { imported: { source: form.source.trim() || 'unnamed source' } };
+}
+
+/**
+ * Merges the known-by set: kept ids stay in the recorded order (verbatim
+ * when untouched), newly ticked entities append in list order.
+ */
+function buildKnownBy(form: FactFormState, entities: Entity[]): EntityId[] {
+  const selected = new Set(form.knownBy);
+  const kept = form.knownBy.filter((id) => selected.has(id));
+  const added = entities
+    .filter((e) => selected.has(e.id) && !form.knownBy.includes(e.id))
+    .map((e) => e.id);
+  return [...kept, ...added];
 }
 
 function buildObject(form: FactFormState): FactObject | null {
@@ -224,11 +267,13 @@ export function CanonPanel() {
       true_from: trueFrom,
       true_until: factForm.trueUntil.trim() ? parsePositionInput(factForm.trueUntil) : null,
       revealed_at: revealedAt,
-      known_by: [],
+      known_by: buildKnownBy(factForm, snapshot?.entities ?? []),
       provenance: buildProvenance(factForm),
-      confidence: 'asserted',
+      confidence: factForm.confidence,
       note: factForm.note,
-      when: null,
+      // Whitespace-only clears the in-world date; an untouched value is
+      // re-emitted verbatim.
+      when: factForm.when.trim() ? factForm.when : null,
     };
     const ok = await apply(() => getApi().upsertFact(fact));
     if (ok) setFactForm(EMPTY_FACT);
@@ -487,10 +532,29 @@ export function CanonPanel() {
               <div className="row">
                 <Select
                   label="Fact provenance"
-                  options={PROVENANCE_OPTIONS}
+                  options={
+                    factForm.provenance === 'extracted' ||
+                    (factForm.originalProvenance !== null &&
+                      typeof factForm.originalProvenance === 'object' &&
+                      'extracted' in factForm.originalProvenance)
+                      ? [
+                          {
+                            value: 'extracted',
+                            label: `Extracted by ${
+                              factForm.originalProvenance &&
+                              typeof factForm.originalProvenance === 'object' &&
+                              'extracted' in factForm.originalProvenance
+                                ? factForm.originalProvenance.extracted.model
+                                : ''
+                            } (preserved)`,
+                          },
+                          ...PROVENANCE_OPTIONS,
+                        ]
+                      : PROVENANCE_OPTIONS
+                  }
                   value={factForm.provenance}
                   onChange={(value) =>
-                    setFactForm({ ...factForm, provenance: value as 'author' | 'imported' })
+                    setFactForm({ ...factForm, provenance: value as FactFormState['provenance'] })
                   }
                 />
                 {factForm.provenance === 'imported' && (
@@ -502,6 +566,42 @@ export function CanonPanel() {
                   />
                 )}
               </div>
+              <div className="row">
+                <Input
+                  label="Fact when (in-world)"
+                  value={factForm.when}
+                  onChange={(e) => setFactForm({ ...factForm, when: e.target.value })}
+                  placeholder="blank = unknown"
+                />
+                <Select
+                  label="Fact confidence"
+                  options={[
+                    { value: 'asserted', label: 'Asserted' },
+                    { value: 'proposed', label: 'Proposed' },
+                    { value: 'disputed', label: 'Disputed' },
+                  ]}
+                  value={factForm.confidence}
+                  onChange={(value) => setFactForm({ ...factForm, confidence: value as Confidence })}
+                />
+              </div>
+              <fieldset className="scrubber">
+                <legend>Known by (in-world)</legend>
+                {(snapshot?.entities ?? []).map((entity) => (
+                  <Checkbox
+                    key={entity.id}
+                    label={`Known by ${entity.canonical}`}
+                    checked={factForm.knownBy.includes(entity.id)}
+                    onChange={(e) =>
+                      setFactForm({
+                        ...factForm,
+                        knownBy: e.target.checked
+                          ? [...factForm.knownBy, entity.id]
+                          : factForm.knownBy.filter((id) => id !== entity.id),
+                      })
+                    }
+                  />
+                ))}
+              </fieldset>
               <Input
                 label="Fact note (source)"
                 value={factForm.note}

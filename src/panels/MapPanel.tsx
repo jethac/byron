@@ -61,6 +61,12 @@ interface PlanFormState {
   until: string;
   summary: string;
   status: NodeStatus;
+  /**
+   * The record as loaded for editing. Fields the form does not expose
+   * (synopsis, synopsis provenance, thread/fact links) re-emit from here
+   * verbatim so an edit can never erase them.
+   */
+  original: PlanNode | null;
 }
 
 const EMPTY_PLAN: PlanFormState = {
@@ -72,6 +78,7 @@ const EMPTY_PLAN: PlanFormState = {
   until: '',
   summary: '',
   status: 'planned',
+  original: null,
 };
 
 function planToForm(node: PlanNode): PlanFormState {
@@ -85,6 +92,7 @@ function planToForm(node: PlanNode): PlanFormState {
     until: until ? `${until.book}.${until.chapter}.${until.scene}` : '',
     summary: node.summary,
     status: node.status,
+    original: node,
   };
 }
 
@@ -142,11 +150,12 @@ export function MapPanel() {
       label: planForm.label.trim(),
       span: [from, until],
       summary: planForm.summary,
-      synopsis: null,
-      synopsis_provenance: null,
-      threads: [],
-      facts_to_establish: [],
-      facts_to_plant: [],
+      // Fields without form controls keep the loaded record verbatim.
+      synopsis: planForm.original?.synopsis ?? null,
+      synopsis_provenance: planForm.original?.synopsis_provenance ?? null,
+      threads: planForm.original ? [...planForm.original.threads] : [],
+      facts_to_establish: planForm.original ? [...planForm.original.facts_to_establish] : [],
+      facts_to_plant: planForm.original ? [...planForm.original.facts_to_plant] : [],
       status: planForm.status,
     };
     const ok = await apply(() => getApi().upsertPlan(node));

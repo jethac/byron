@@ -4,7 +4,7 @@ import { QueuePanel } from './QueuePanel';
 import { useProjectStore } from '../stores/projectStore';
 import { setApi } from '../stores/apiHolder';
 import { apiWith } from '../lib/ipc';
-import { emptySnapshot, fakeInvoke, makeReanchorProposal, makeScene } from '../test/fixtures';
+import { resetProjectStore, emptySnapshot, fakeInvoke, makeReanchorProposal, makeScene } from '../test/fixtures';
 
 function hydrate(proposals = emptySnapshot().proposals) {
   useProjectStore.getState().hydrate(
@@ -34,7 +34,7 @@ function hydrate(proposals = emptySnapshot().proposals) {
 }
 
 beforeEach(() => {
-  useProjectStore.getState().close();
+  resetProjectStore();
 });
 
 describe('QueuePanel pending proposals', () => {

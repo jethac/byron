@@ -19,6 +19,7 @@ fn main() {
             byron_lib::commands::create_series,
             byron_lib::commands::open_series,
             byron_lib::commands::get_snapshot,
+            byron_lib::commands::close_series,
             byron_lib::commands::create_scene,
             byron_lib::commands::save_scene,
             byron_lib::commands::upsert_entity,
