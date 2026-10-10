@@ -43,6 +43,11 @@ export function CheckpointHistory() {
   // canonical active project identity and reloaded on change.
   const projectPath = useProjectStore((s) => s.project?.path ?? null);
   const loadGeneration = useRef(0);
+  // Operation origin: any project transition — open, fork, restore, close,
+  // or away-and-back — advances this epoch, so an in-flight checkpoint,
+  // diff or restore can never surface into a project it did not belong to,
+  // even when the path matches again (switch-back).
+  const projectEpoch = useRef(0);
 
   const loadLog = useCallback(async () => {
     const generation = ++loadGeneration.current;
@@ -71,6 +76,7 @@ export function CheckpointHistory() {
     // everything the previous project showed and load this project's own
     // history. In-flight loads of the previous project are invalidated.
     loadGeneration.current += 1;
+    projectEpoch.current += 1;
     setEntries([]);
     setReport(null);
     setDiff(null);
@@ -81,6 +87,7 @@ export function CheckpointHistory() {
     void loadLog();
     return () => {
       loadGeneration.current += 1;
+      projectEpoch.current += 1;
     };
   }, [projectPath, loadLog]);
 
@@ -90,24 +97,33 @@ export function CheckpointHistory() {
       setError('Checkpoint message is required.');
       return;
     }
+    // Origin is captured BEFORE ensureSaved; every later stage rechecks it
+    // before touching state or initiating IPC, so a project switch during
+    // the awaited save (including away-and-back) drops the whole operation.
+    const epochAtStart = projectEpoch.current;
+    const originPath = useProjectStore.getState().project?.path ?? null;
+    const originCurrent = (): boolean =>
+      projectEpoch.current === epochAtStart &&
+      (useProjectStore.getState().project?.path ?? null) === originPath;
     setBusy(true);
     setError(null);
-    const projectAtStart = useProjectStore.getState().project?.path ?? null;
     try {
       // The checkpoint records the backend-confirmed state; the guard
       // refuses (with a visible retry message and the draft intact) unless
       // the awaited save left this exact project/scene confirmed.
       const ensured = await ensureSaved();
+      if (!originCurrent()) return; // the project moved mid-save
       if (!ensured.ok) {
         setError(ensured.reason);
         return;
       }
       const result = await getApi().checkpointProject(trimmed);
-      if (useProjectStore.getState().project?.path !== projectAtStart) return; // stale
+      if (!originCurrent()) return; // stale response
       setReport(result);
       setMessage('');
       await loadLog();
     } catch (e) {
+      if (!originCurrent()) return; // never surface a stale failure
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
@@ -117,21 +133,34 @@ export function CheckpointHistory() {
   const showDiff = async () => {
     setBusy(true);
     setError(null);
-    const projectAtStart = useProjectStore.getState().project?.path ?? null;
+    const epochAtStart = projectEpoch.current;
+    const originPath = useProjectStore.getState().project?.path ?? null;
+    const originCurrent = (): boolean =>
+      projectEpoch.current === epochAtStart &&
+      (useProjectStore.getState().project?.path ?? null) === originPath;
     try {
       // The pending diff reflects the saved state (the backend refreshes
       // the derived exports before diffing), so an unsaved draft must be
       // confirmed first — the same guard as every file-producing operation.
       const ensured = await ensureSaved();
+      if (!originCurrent()) return; // the project moved mid-save
       if (!ensured.ok) {
         setError(ensured.reason);
         return;
       }
       const nextDiff = await getApi().checkpointDiff();
-      if (useProjectStore.getState().project?.path !== projectAtStart) return; // stale
+      if (!originCurrent()) return; // stale response
       setDiff(nextDiff);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (!originCurrent()) return; // never surface a stale failure
+      const messageText = e instanceof Error ? e.message : String(e);
+      if (NO_REPOSITORY_PATTERN.test(messageText)) {
+        // No first checkpoint yet: an ordinary empty state, not an error.
+        setDiff(null);
+        setEmptyHistory(true);
+      } else {
+        setError(messageText);
+      }
     } finally {
       setBusy(false);
     }
@@ -150,6 +179,12 @@ export function CheckpointHistory() {
    * open project under its own lock before switching. On success the
    * backend context IS the restored copy, so the workspace adopts the
    * returned snapshot exactly like a fork does. A failure changes nothing.
+   *
+   * The origin (captured BEFORE ensureSaved) must stay current through the
+   * whole operation: a delayed response after the author opened another
+   * project — or left and came back — is discarded without hydrating,
+   * resetting or reverting anything (the backend may already have committed
+   * the restored copy; dropping the response is always safe).
    */
   const runRestore = async () => {
     if (!restoreTarget) return;
@@ -159,20 +194,26 @@ export function CheckpointHistory() {
       setRestoreError('Choose an empty destination folder for the restored copy.');
       return;
     }
+    const epochAtStart = projectEpoch.current;
+    const originPath = useProjectStore.getState().project?.path ?? null;
+    const originCurrent = (): boolean =>
+      projectEpoch.current === epochAtStart &&
+      (useProjectStore.getState().project?.path ?? null) === originPath;
     setBusy(true);
     setRestoreError(null);
     try {
       const ensured = await ensureSaved();
+      if (!originCurrent()) return; // the project moved mid-save
       if (!ensured.ok) {
         setRestoreError(ensured.reason);
         return;
       }
-      const projectPath = useProjectStore.getState().project?.path;
-      if (!projectPath) {
+      if (!originPath) {
         setRestoreError('No project is open.');
         return;
       }
-      const snapshot = await getRecoveryApi().restoreCheckpoint(projectPath, target.id, trimmed);
+      const snapshot = await getRecoveryApi().restoreCheckpoint(originPath, target.id, trimmed);
+      if (!originCurrent()) return; // stale response: adopt nothing
       useProjectStore.getState().hydrate(snapshot);
       useEditorStore.getState().reset();
       setRestoreNotice(
@@ -184,6 +225,7 @@ export function CheckpointHistory() {
       // History/result state for the previous project is cleared and the
       // restored copy's own history loads via the project-identity effect.
     } catch (e) {
+      if (!originCurrent()) return; // never surface a stale failure
       setRestoreError(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
