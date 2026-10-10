@@ -8,12 +8,36 @@ pub struct Store {
     pub(crate) conn: Connection,
 }
 
+struct AtomicGuard<'a> {
+    connection: &'a Connection,
+    name: String,
+    active: bool,
+}
+
+impl Drop for AtomicGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self
+                .connection
+                .execute_batch(&format!("ROLLBACK TO {}; RELEASE {}", self.name, self.name));
+        }
+    }
+}
+
 impl Store {
     /// Commit related changes together; any error rolls the whole operation back.
     pub fn atomic<T>(&self, operation: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
-        let transaction = self.conn.unchecked_transaction()?;
+        let name = format!("byron_{}", ulid::Ulid::new());
+        self.conn.execute_batch(&format!("SAVEPOINT {name}"))?;
+        let mut transaction = AtomicGuard {
+            connection: &self.conn,
+            name,
+            active: true,
+        };
         let result = operation(self)?;
-        transaction.commit()?;
+        self.conn
+            .execute_batch(&format!("RELEASE {}", transaction.name))?;
+        transaction.active = false;
         Ok(result)
     }
 

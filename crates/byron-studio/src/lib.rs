@@ -52,6 +52,15 @@ pub struct ProjectSnapshot {
     pub plans: Vec<PlanNode>,
     pub markers: Vec<Marker>,
     pub phases: Vec<VoicePhase>,
+    pub proposals: Vec<ReviewProposal>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewProposal {
+    pub id: String,
+    pub kind: String,
+    pub payload: serde_json::Value,
+    pub rank: f64,
 }
 
 pub struct StudioProject {
@@ -200,6 +209,17 @@ impl StudioProject {
             plans: self.store.nodes(&scope, None)?,
             markers: self.store.markers(&scope, None)?,
             phases: self.store.phases(&scope, None)?,
+            proposals: self
+                .store
+                .proposals(Some(byron_core::repo::queue::ProposalStatus::Pending), None)?
+                .into_iter()
+                .map(|(id, kind, payload, rank)| ReviewProposal {
+                    id: id.0,
+                    kind,
+                    payload,
+                    rank,
+                })
+                .collect(),
         })
     }
 

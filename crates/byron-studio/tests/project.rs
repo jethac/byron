@@ -211,3 +211,53 @@ fn plans_and_voice_phases_can_be_saved_without_a_model() {
         })
         .is_err());
 }
+
+#[test]
+fn editing_marked_prose_saves_the_text_and_preserves_the_annotation_in_review() {
+    let d = tempdir().unwrap();
+    let p = StudioProject::create(&d.path().join("story.byron"), "Story", "original").unwrap();
+    let s = p.create_scene("One", "1.1.1").unwrap();
+    let scene_id = &s.scenes[0].id;
+    p.save_scene(scene_id, "A promise is made.").unwrap();
+    let chunk = p.store().chunks(&Scope::Author, None).unwrap().remove(0);
+    let marker = Marker {
+        id: MarkerId::new(),
+        span: Span {
+            chunk: chunk.id,
+            byte_start: 2,
+            byte_end: 9,
+        },
+        position: chunk.position,
+        kind: MarkerKind::Foreshadow,
+        thread: None,
+        fact: None,
+        note: "This promise needs a payoff".into(),
+        note_visibility: NoteVisibility::Author,
+    };
+    p.upsert_marker(marker.clone()).unwrap();
+    let snap = p
+        .save_scene(scene_id, "A difficult promise is made.")
+        .unwrap();
+    assert_eq!(snap.scenes[0].text, "A difficult promise is made.");
+    let proposals = p.store().proposals(None, Some("marker_reanchor")).unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(
+        proposals[0].2["marker"]["note"],
+        "This promise needs a payoff"
+    );
+    assert_eq!(proposals[0].2["selected_text"], "promise");
+    assert_eq!(proposals[0].2["marker"]["id"], marker.id.as_str());
+    assert!(snap.markers.is_empty());
+    assert_eq!(snap.proposals.len(), 1);
+    assert_eq!(snap.proposals[0].kind, "marker_reanchor");
+    drop(p);
+    assert_eq!(
+        StudioProject::open(&d.path().join("story.byron"))
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .proposals
+            .len(),
+        1
+    );
+}

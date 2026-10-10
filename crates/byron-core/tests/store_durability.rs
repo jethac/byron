@@ -45,3 +45,15 @@ fn story_positions_reject_overflow_instead_of_wrapping_to_other_chapters() {
         assert!(Position::parse(bad).is_err(), "accepted overflow: {bad}");
     }
 }
+
+#[test]
+fn nested_atomic_operations_do_not_commit_an_outer_failed_save() {
+    let store = Store::open_memory().unwrap();
+    let result: Result<()> = store.atomic(|s| {
+        s.atomic(|inner| inner.capture_note("Nested save"))?;
+        assert_eq!(s.notebook(&Scope::Author)?.len(), 1);
+        Err(Error::Other("Outer save failed".into()))
+    });
+    assert!(matches!(result, Err(Error::Other(ref message)) if message == "Outer save failed"));
+    assert!(store.notebook(&Scope::Author).unwrap().is_empty());
+}

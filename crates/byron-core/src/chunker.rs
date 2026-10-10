@@ -82,8 +82,8 @@ fn split_long_paragraph(para: &str) -> Vec<String> {
 
 /// Re-chunk a scene (TDD §3.3): paragraph index `i` maps to
 /// `position.para = i+1`. Existing chunks whose (index, text) is unchanged
-/// keep their ids; removed chunks are deleted (their markers become orphans
-/// — surfaced via `orphan_markers`).
+/// keep their ids; removed chunks are deleted and their markers are preserved
+/// as pending reattachment proposals, with the old selection and annotation.
 pub fn rechunk_scene(store: &Store, scene: &Scene) -> Result<Vec<ChunkId>> {
     let bodies = split_text(&scene.text);
     let old_ids: Vec<ChunkId> = store.chunk_ids_for_scene(&scene.id)?;
