@@ -77,16 +77,47 @@ impl Store {
     /// Insert a plan node. Invariants (TDD §5.2): a node's span is contained
     /// by its parent's span; ord is unique within the parent.
     pub fn insert_node(&self, n: &PlanNode) -> Result<()> {
+        if n.span.1.is_some_and(|end| end <= n.span.0) {
+            return Err(Error::Invariant(
+                "plan span must have a positive length".into(),
+            ));
+        }
+        let contains = |parent: &PlanNode, child: &PlanNode| {
+            child.span.0 >= parent.span.0
+                && match parent.span.1 {
+                    None => true,
+                    Some(end) => {
+                        child.span.0 < end && child.span.1.is_some_and(|child_end| child_end <= end)
+                    }
+                }
+        };
+        let mut ancestor = n.parent.clone();
+        let mut seen = std::collections::HashSet::from([n.id.clone()]);
+        while let Some(id) = ancestor {
+            if !seen.insert(id.clone()) {
+                return Err(Error::Invariant("plan ancestry contains a cycle".into()));
+            }
+            ancestor = self
+                .node(&id)?
+                .ok_or_else(|| Error::NotFound(format!("plan node {id}")))?
+                .parent;
+        }
         if let Some(parent_id) = &n.parent {
             let parent = self
                 .node(parent_id)?
                 .ok_or_else(|| Error::NotFound(format!("plan node {parent_id}")))?;
-            let child_end = n.span.1.unwrap_or(n.span.0);
-            let parent_end = parent.span.1.unwrap_or(parent.span.0);
-            if n.span.0 < parent.span.0 || child_end > parent_end {
+            if !contains(&parent, n) {
                 return Err(Error::Invariant(format!(
-                    "node {} span {}..{} escapes parent {} span {}..{}",
-                    n.id, n.span.0, child_end, parent.id, parent.span.0, parent_end
+                    "node {} escapes the span of parent {}",
+                    n.id, parent.id
+                )));
+            }
+        }
+        for child in self.nodes(&Scope::Author, Some(&n.id))? {
+            if !contains(n, &child) {
+                return Err(Error::Invariant(format!(
+                    "updated plan {} would exclude child {}",
+                    n.id, child.id
                 )));
             }
         }

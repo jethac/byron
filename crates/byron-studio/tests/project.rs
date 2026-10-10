@@ -130,3 +130,84 @@ fn manifest_versions_and_project_kind_are_validated() {
     std::fs::write(meta, serde_json::to_vec(&v).unwrap()).unwrap();
     assert!(StudioProject::open(&path).is_err());
 }
+
+#[test]
+fn markers_validate_unicode_selection_boundaries_and_keep_evidence() {
+    let d = tempdir().unwrap();
+    let p = StudioProject::create(&d.path().join("story.byron"), "Story", "original").unwrap();
+    let s = p.create_scene("One", "1.1.1").unwrap();
+    p.save_scene(&s.scenes[0].id, "日本語の約束。 Later payoff.")
+        .unwrap();
+    let chunk = p.store().chunks(&Scope::Author, None).unwrap().remove(0);
+    let marker = Marker {
+        id: MarkerId::new(),
+        span: Span {
+            chunk: chunk.id.clone(),
+            byte_start: 0,
+            byte_end: 6,
+        },
+        position: chunk.position,
+        kind: MarkerKind::Foreshadow,
+        thread: None,
+        fact: None,
+        note: "Keep this promise".into(),
+        note_visibility: NoteVisibility::Author,
+    };
+    assert_eq!(p.upsert_marker(marker.clone()).unwrap().markers.len(), 1);
+    let mut bad = marker;
+    bad.id = MarkerId::new();
+    bad.span.byte_start = 1;
+    assert!(p.upsert_marker(bad).is_err());
+    assert_eq!(p.snapshot().unwrap().markers.len(), 1);
+}
+
+#[test]
+fn plans_and_voice_phases_can_be_saved_without_a_model() {
+    let d = tempdir().unwrap();
+    let p = StudioProject::create(&d.path().join("story.byron"), "Story", "original").unwrap();
+    let entity = Entity {
+        id: EntityId::new(),
+        kind: EntityKind::Character,
+        canonical: "Pilot".into(),
+        notes: String::new(),
+    };
+    p.upsert_entity(entity.clone()).unwrap();
+    let plan = PlanNode {
+        id: NodeId::new(),
+        parent: None,
+        order: 0,
+        label: "chapter".into(),
+        span: (Position::new(1, 1, 1), Some(Position::new(1, 2, 1))),
+        summary: "The author outlines a rescue".into(),
+        synopsis: None,
+        synopsis_provenance: None,
+        threads: vec![],
+        facts_to_establish: vec![],
+        facts_to_plant: vec![],
+        status: NodeStatus::Planned,
+    };
+    p.upsert_plan(plan).unwrap();
+    p.upsert_phase(VoicePhase {
+        id: PhaseId::new(),
+        entity: entity.id.clone(),
+        label: "Before rescue".into(),
+        from: Position::new(1, 1, 1),
+        until: None,
+        card: serde_json::Map::new(),
+        examples_from_prose: false,
+    })
+    .unwrap();
+    assert_eq!(p.snapshot().unwrap().plans.len(), 1);
+    assert_eq!(p.snapshot().unwrap().phases[0].label, "Before rescue");
+    assert!(p
+        .upsert_phase(VoicePhase {
+            id: PhaseId::new(),
+            entity: entity.id,
+            label: "Overlapping".into(),
+            from: Position::new(1, 1, 2),
+            until: None,
+            card: serde_json::Map::new(),
+            examples_from_prose: false
+        })
+        .is_err());
+}

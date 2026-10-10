@@ -311,6 +311,86 @@ impl StudioProject {
         self.snapshot()
     }
 
+    pub fn upsert_marker(&self, marker: Marker) -> Result<ProjectSnapshot> {
+        let chunk = self
+            .store
+            .chunk(&marker.span.chunk)?
+            .context("Marker chunk does not exist")?;
+        let span = &marker.span;
+        if span.byte_start >= span.byte_end
+            || span.byte_end > chunk.text.len()
+            || !chunk.text.is_char_boundary(span.byte_start)
+            || !chunk.text.is_char_boundary(span.byte_end)
+        {
+            bail!("Marker must select a nonempty range on Unicode character boundaries");
+        }
+        if marker.position != chunk.position {
+            bail!("Marker position must match its chunk");
+        }
+        if let Some(ref id) = marker.fact {
+            if self.store.fact(id, &Scope::Author)?.is_none() {
+                bail!("Marker fact does not exist");
+            }
+        }
+        if let Some(ref id) = marker.thread {
+            if !self
+                .store
+                .threads(&Scope::Author, true)?
+                .iter()
+                .any(|t| &t.id == id)
+            {
+                bail!("Marker thread does not exist");
+            }
+        }
+        self.store.insert_marker(&marker)?;
+        self.snapshot()
+    }
+
+    pub fn upsert_plan(&self, plan: PlanNode) -> Result<ProjectSnapshot> {
+        validate_position(plan.span.0)?;
+        if let Some(end) = plan.span.1 {
+            validate_position(end)?;
+            if end <= plan.span.0 {
+                bail!("Plan span end must follow its start");
+            }
+        }
+        let mut ancestor = plan.parent.clone();
+        let mut seen = std::collections::HashSet::from([plan.id.clone()]);
+        while let Some(id) = ancestor {
+            if !seen.insert(id.clone()) {
+                bail!("Plan cannot contain an ancestor cycle");
+            }
+            ancestor = self
+                .store
+                .node(&id)?
+                .context("Parent plan does not exist")?
+                .parent;
+        }
+        for id in plan.facts_to_establish.iter().chain(&plan.facts_to_plant) {
+            if self.store.fact(id, &Scope::Author)?.is_none() {
+                bail!("Plan fact {id} does not exist");
+            }
+        }
+        self.store.insert_node(&plan)?;
+        self.snapshot()
+    }
+
+    pub fn upsert_phase(&self, phase: VoicePhase) -> Result<ProjectSnapshot> {
+        validate_position(phase.from)?;
+        if let Some(end) = phase.until {
+            validate_position(end)?;
+            if end <= phase.from {
+                bail!("Voice phase end must follow its start");
+            }
+        }
+        self.require_entity(&phase.entity)?;
+        if phase.label.trim().is_empty() {
+            bail!("Voice phase label is required");
+        }
+        self.store.upsert_phase(&phase)?;
+        self.snapshot()
+    }
+
     pub fn fork_to(&self, path: &Path, title: &str) -> Result<Self> {
         if title.trim().is_empty() {
             bail!("Project title is required");
