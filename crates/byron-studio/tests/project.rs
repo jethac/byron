@@ -261,3 +261,78 @@ fn editing_marked_prose_saves_the_text_and_preserves_the_annotation_in_review() 
         1
     );
 }
+
+#[test]
+fn editor_selection_uses_utf16_and_anchors_the_correct_repeated_phrase() {
+    let d = tempdir().unwrap();
+    let p = StudioProject::create(&d.path().join("story.byron"), "Story", "original").unwrap();
+    let s = p.create_scene("One", "1.1.1").unwrap();
+    p.save_scene(&s.scenes[0].id, "🛩️ A promise.\n\n  A promise again.  ")
+        .unwrap();
+    let selection = MarkerSelection {
+        scene_id: s.scenes[0].id.clone(),
+        start: 20,
+        end: 27,
+        kind: MarkerKind::Foreshadow,
+        note: "The second promise".into(),
+        thread: None,
+        fact: None,
+        proposal_id: None,
+    };
+    let snapshot = p.mark_selection(selection).unwrap();
+    assert_eq!(snapshot.markers[0].span.byte_start, 22);
+    assert_eq!(snapshot.markers[0].span.byte_end, 29);
+    assert_eq!(snapshot.markers[0].note, "The second promise");
+    let invalid = MarkerSelection {
+        scene_id: s.scenes[0].id.clone(),
+        start: 1,
+        end: 2,
+        kind: MarkerKind::Note,
+        note: String::new(),
+        thread: None,
+        fact: None,
+        proposal_id: None,
+    };
+    assert!(p.mark_selection(invalid).is_err());
+    assert_eq!(p.snapshot().unwrap().markers.len(), 1);
+}
+
+#[test]
+fn reattaching_an_edited_marker_preserves_its_id_and_note_and_closes_review() {
+    let d = tempdir().unwrap();
+    let p = StudioProject::create(&d.path().join("story.byron"), "Story", "original").unwrap();
+    let s = p.create_scene("One", "1.1.1").unwrap();
+    let id = s.scenes[0].id.clone();
+    p.save_scene(&id, "A promise is made.").unwrap();
+    let first = p
+        .mark_selection(MarkerSelection {
+            scene_id: id.clone(),
+            start: 2,
+            end: 9,
+            kind: MarkerKind::Foreshadow,
+            note: "Keep this annotation".into(),
+            thread: None,
+            fact: None,
+            proposal_id: None,
+        })
+        .unwrap();
+    let old_id = first.markers[0].id.clone();
+    let changed = p.save_scene(&id, "A difficult promise is made.").unwrap();
+    let proposal_id = changed.proposals[0].id.clone();
+    let reattached = p
+        .mark_selection(MarkerSelection {
+            scene_id: id,
+            start: 12,
+            end: 19,
+            kind: MarkerKind::Note,
+            note: String::new(),
+            thread: None,
+            fact: None,
+            proposal_id: Some(proposal_id),
+        })
+        .unwrap();
+    assert_eq!(reattached.markers[0].id, old_id);
+    assert_eq!(reattached.markers[0].note, "Keep this annotation");
+    assert_eq!(reattached.markers[0].kind, MarkerKind::Foreshadow);
+    assert!(reattached.proposals.is_empty());
+}

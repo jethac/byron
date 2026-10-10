@@ -247,6 +247,13 @@ impl Store {
         Ok(())
     }
 
+    pub fn remove_finding(&self, id: &FindingId) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM findings WHERE id = ?", [id.as_str()])?
+            > 0)
+    }
+
     // ---------- notebook ----------
 
     /// The Author's notebook — write-only by construction for other scopes:

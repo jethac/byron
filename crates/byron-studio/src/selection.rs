@@ -1,0 +1,70 @@
+use anyhow::{bail, Context, Result};
+use byron_core::{Chunk, Position, Span};
+
+fn byte_index(text: &str, target: u32) -> Result<usize> {
+    let mut units = 0;
+    for (byte, ch) in text.char_indices() {
+        if units == target {
+            return Ok(byte);
+        }
+        units += ch.len_utf16() as u32;
+        if units > target {
+            bail!("Selection splits a Unicode character");
+        }
+    }
+    if units == target {
+        Ok(text.len())
+    } else {
+        bail!("Selection is outside the saved scene")
+    }
+}
+
+pub fn locate(text: &str, chunks: &[Chunk], start: u32, end: u32) -> Result<(Span, Position)> {
+    if end <= start {
+        bail!("Select some prose before adding a marker");
+    }
+    let from = byte_index(text, start)?;
+    let until = byte_index(text, end)?;
+    let mut source = 0;
+    for chunk in chunks {
+        let mut chunk_from = None;
+        let mut chunk_until = None;
+        // Map only paragraph-edge whitespace normalization, never guess by
+        // matching a repeated phrase to a different occurrence.
+        for (offset, ch) in chunk.text.char_indices() {
+            loop {
+                let original = text[source..]
+                    .chars()
+                    .next()
+                    .context("Saved chunk differs from scene; save again")?;
+                if original == ch {
+                    break;
+                }
+                if !original.is_whitespace() {
+                    bail!("Saved chunk differs from scene; save again");
+                }
+                source += original.len_utf8();
+            }
+            if source == from {
+                chunk_from = Some(offset);
+            }
+            source += ch.len_utf8();
+            if source == until {
+                chunk_until = Some(offset + ch.len_utf8());
+            }
+        }
+        if let (Some(byte_start), Some(byte_end)) = (chunk_from, chunk_until) {
+            if byte_start < byte_end {
+                return Ok((
+                    Span {
+                        chunk: chunk.id.clone(),
+                        byte_start,
+                        byte_end,
+                    },
+                    chunk.position,
+                ));
+            }
+        }
+    }
+    bail!("Select text within one prose chunk, excluding trimmed paragraph-edge whitespace")
+}

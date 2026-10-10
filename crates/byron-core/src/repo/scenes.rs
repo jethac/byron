@@ -316,13 +316,13 @@ impl Store {
             for marker in store.markers(&Scope::Author, Some(id))? {
                 let selected_text = old_chunk.as_ref().and_then(|c|
                     c.text.get(marker.span.byte_start..marker.span.byte_end)).unwrap_or("");
-                store.insert_proposal("marker_reanchor", &serde_json::json!({
+                let proposal_id = store.insert_proposal("marker_reanchor", &serde_json::json!({
                     "marker": marker, "selected_text": selected_text,
                     "scene_id": old_chunk.as_ref().map(|c| c.scene.as_str()),
                     "reason": "Marked prose changed; choose a new selection to reattach this annotation"
                 }), 1.0)?;
                 store.insert_finding(&crate::model::Finding {
-                    id: crate::ids::FindingId::new(), rule: "marker_needs_review".into(),
+                    id: crate::ids::FindingId::from_string(format!("marker_reanchor:{proposal_id}")), rule: "marker_needs_review".into(),
                     severity: crate::model::Severity::Warning, span: None, position: Some(marker.position),
                     message: "A marker's prose changed. Its annotation is preserved in the review queue; reattach it to a new selection.".into(),
                     evidence: vec![], fix: None, context_sent: None,

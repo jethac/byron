@@ -5,6 +5,7 @@ pub use byron_core::{ids::*, model::*, Position, Scope, Store};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+mod selection;
 
 const VERSION: u32 = 1;
 
@@ -61,6 +62,19 @@ pub struct ReviewProposal {
     pub kind: String,
     pub payload: serde_json::Value,
     pub rank: f64,
+}
+
+/// Editor offsets are UTF-16 code units, as used by DOM selectionStart/End.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MarkerSelection {
+    pub scene_id: String,
+    pub start: u32,
+    pub end: u32,
+    pub kind: MarkerKind,
+    pub note: String,
+    pub thread: Option<String>,
+    pub fact: Option<String>,
+    pub proposal_id: Option<String>,
 }
 
 pub struct StudioProject {
@@ -392,6 +406,69 @@ impl StudioProject {
             }
         }
         self.store.insert_node(&plan)?;
+        self.snapshot()
+    }
+
+    pub fn mark_selection(&self, selection: MarkerSelection) -> Result<ProjectSnapshot> {
+        let scene = self
+            .store
+            .scene(&SceneId::from_string(&selection.scene_id))?
+            .context("Scene does not exist")?;
+        let chunks = self.store.chunks(&Scope::Author, Some(&scene.id))?;
+        let (span, position) =
+            selection::locate(&scene.text, &chunks, selection.start, selection.end)?;
+        let mut marker = if let Some(ref id) = selection.proposal_id {
+            let record = self
+                .store
+                .proposals(
+                    Some(byron_core::repo::queue::ProposalStatus::Pending),
+                    Some("marker_reanchor"),
+                )?
+                .into_iter()
+                .find(|(pid, _, _, _)| pid.as_str() == id)
+                .context("Marker review item is no longer pending")?;
+            serde_json::from_value::<Marker>(record.2["marker"].clone())
+                .context("Invalid marker review item")?
+        } else {
+            Marker {
+                id: MarkerId::new(),
+                span: span.clone(),
+                position,
+                kind: selection.kind,
+                thread: selection.thread.map(ThreadId::from_string),
+                fact: selection.fact.map(FactId::from_string),
+                note: selection.note,
+                note_visibility: NoteVisibility::Author,
+            }
+        };
+        marker.span = span;
+        marker.position = position;
+        self.store.atomic(|store| {
+            self.upsert_marker(marker)
+                .map_err(|e| byron_core::Error::Other(e.to_string()))?;
+            if let Some(ref id) = selection.proposal_id {
+                store.decide_proposal(
+                    &ProposalId::from_string(id),
+                    byron_core::repo::queue::ProposalStatus::Accepted,
+                )?;
+                store.remove_finding(&FindingId::from_string(format!("marker_reanchor:{id}")))?;
+            }
+            Ok(())
+        })?;
+        self.snapshot()
+    }
+
+    pub fn reject_proposal(&self, id: &str) -> Result<ProjectSnapshot> {
+        self.store.atomic(|store| {
+            if !store.decide_proposal(
+                &ProposalId::from_string(id),
+                byron_core::repo::queue::ProposalStatus::Rejected,
+            )? {
+                return Err(byron_core::Error::NotFound("Pending review item".into()));
+            }
+            store.remove_finding(&FindingId::from_string(format!("marker_reanchor:{id}")))?;
+            Ok(())
+        })?;
         self.snapshot()
     }
 
