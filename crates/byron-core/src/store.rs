@@ -9,6 +9,20 @@ pub struct Store {
 }
 
 impl Store {
+    /// Commit related changes together; any error rolls the whole operation back.
+    pub fn atomic<T>(&self, operation: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        let transaction = self.conn.unchecked_transaction()?;
+        let result = operation(self)?;
+        transaction.commit()?;
+        Ok(result)
+    }
+
+    /// Copy a consistent SQLite snapshot, including committed WAL pages.
+    pub fn backup_to(&self, path: impl AsRef<Path>) -> Result<()> {
+        self.conn.backup(rusqlite::DatabaseName::Main, path, None)?;
+        Ok(())
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let conn = Connection::open(path)?;
         let store = Self { conn };

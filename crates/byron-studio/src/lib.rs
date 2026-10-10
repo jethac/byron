@@ -1,0 +1,329 @@
+//! Shared author-facing operations for the desktop and command-line adapters.
+
+use anyhow::{bail, Context, Result};
+pub use byron_core::{ids::*, model::*, Position, Scope, Store};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub path: String,
+    pub title: String,
+    pub kind: String,
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Metadata {
+    version: u32,
+    title: String,
+    kind: String,
+    source_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SceneView {
+    pub id: String,
+    pub title: String,
+    pub position: Position,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotebookEntry {
+    pub id: String,
+    pub body: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectSnapshot {
+    pub project: ProjectInfo,
+    pub scenes: Vec<SceneView>,
+    pub entities: Vec<Entity>,
+    pub aliases: Vec<Alias>,
+    pub facts: Vec<Fact>,
+    pub threads: Vec<Thread>,
+    pub notebook: Vec<NotebookEntry>,
+    pub findings: Vec<Finding>,
+    pub plans: Vec<PlanNode>,
+    pub markers: Vec<Marker>,
+    pub phases: Vec<VoicePhase>,
+}
+
+pub struct StudioProject {
+    path: PathBuf,
+    metadata: Metadata,
+    store: Store,
+}
+
+fn validate_kind(kind: &str) -> Result<()> {
+    if !matches!(kind, "original" | "reference" | "fix_it") {
+        bail!("Choose original, reference, or fix_it as the project kind");
+    }
+    Ok(())
+}
+
+fn validate_position(position: Position) -> Result<()> {
+    if position.book == 0 || position.chapter == 0 || position.scene == 0 || position.para.is_some()
+    {
+        bail!("A scene or canon position must be book.chapter.scene, starting at 1");
+    }
+    Ok(())
+}
+
+fn prepare_destination(path: &Path) -> Result<PathBuf> {
+    if path.is_dir() {
+        if fs::read_dir(path)?.next().is_some() {
+            bail!("Destination is not empty; existing work will not be overwritten");
+        }
+    } else if path.exists() {
+        bail!("Destination is not a directory");
+    } else {
+        fs::create_dir_all(path).context("Create project directory")?;
+    }
+    Ok(path.canonicalize()?)
+}
+
+fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
+    let temporary = path.join(format!(".studio-{}.tmp", ulid::Ulid::new()));
+    let bytes = serde_json::to_vec_pretty(metadata)?;
+    let result = (|| -> Result<()> {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, path.join("studio.json"))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+impl StudioProject {
+    pub fn create(path: &Path, title: &str, kind: &str) -> Result<Self> {
+        validate_kind(kind)?;
+        if title.trim().is_empty() {
+            bail!("Project title is required");
+        }
+        let path = prepare_destination(path)?;
+        let metadata = Metadata {
+            version: VERSION,
+            title: title.trim().into(),
+            kind: kind.into(),
+            source_path: None,
+        };
+        let store = Store::open(path.join("canon.db"))?;
+        write_metadata(&path, &metadata)?;
+        Ok(Self {
+            path,
+            metadata,
+            store,
+        })
+    }
+
+    pub fn open(path: &Path) -> Result<Self> {
+        let path = path
+            .canonicalize()
+            .context("Project directory does not exist")?;
+        let metadata: Metadata = serde_json::from_slice(
+            &fs::read(path.join("studio.json"))
+                .context("Not a Byron studio project: studio.json is missing")?,
+        )?;
+        if metadata.version != VERSION {
+            bail!("Unsupported studio version {}", metadata.version);
+        }
+        validate_kind(&metadata.kind)?;
+        let db = path.join("canon.db");
+        if !db.is_file() {
+            bail!("Project database is missing; no new database was created");
+        }
+        let store = Store::open(db)?;
+        Ok(Self {
+            path,
+            metadata,
+            store,
+        })
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn snapshot(&self) -> Result<ProjectSnapshot> {
+        let scope = Scope::Author;
+        Ok(ProjectSnapshot {
+            project: ProjectInfo {
+                path: self.path.to_string_lossy().into(),
+                title: self.metadata.title.clone(),
+                kind: self.metadata.kind.clone(),
+                source_path: self.metadata.source_path.clone(),
+            },
+            scenes: self
+                .store
+                .scenes(&scope)?
+                .into_iter()
+                .map(|s| SceneView {
+                    id: s.id.0,
+                    title: s.title,
+                    position: s.position,
+                    text: s.text,
+                })
+                .collect(),
+            entities: self.store.entities(&scope, None)?,
+            aliases: self.store.aliases(&scope, None)?,
+            facts: self.store.facts(&scope, None, None)?,
+            threads: self.store.threads(&scope, true)?,
+            notebook: self
+                .store
+                .notebook(&scope)?
+                .into_iter()
+                .map(|(id, body, created_at)| NotebookEntry {
+                    id,
+                    body,
+                    created_at,
+                })
+                .collect(),
+            findings: self.store.findings(&scope)?,
+            plans: self.store.nodes(&scope, None)?,
+            markers: self.store.markers(&scope, None)?,
+            phases: self.store.phases(&scope, None)?,
+        })
+    }
+
+    pub fn create_scene(&self, title: &str, position: &str) -> Result<ProjectSnapshot> {
+        let position = Position::parse(position)?;
+        validate_position(position)?;
+        if title.trim().is_empty() {
+            bail!("Scene title is required");
+        }
+        if self
+            .store
+            .scenes(&Scope::Author)?
+            .iter()
+            .any(|s| s.position == position)
+        {
+            bail!("A scene already exists at {position}");
+        }
+        self.store.upsert_scene(&Scene {
+            id: SceneId::new(),
+            position,
+            title: title.trim().into(),
+            text: String::new(),
+            status: SceneStatus::Drafting,
+        })?;
+        self.snapshot()
+    }
+
+    pub fn save_scene(&self, id: &str, text: &str) -> Result<ProjectSnapshot> {
+        self.store
+            .atomic(|s| s.save_scene_text(&SceneId::from_string(id), text))?;
+        self.snapshot()
+    }
+
+    pub fn upsert_entity(&self, entity: Entity) -> Result<ProjectSnapshot> {
+        if entity.canonical.trim().is_empty() {
+            bail!("Entity name is required");
+        }
+        self.store.upsert_entity(&entity)?;
+        self.snapshot()
+    }
+
+    pub fn upsert_alias(&self, alias: Alias) -> Result<ProjectSnapshot> {
+        validate_position(alias.known_from)?;
+        if alias.name.trim().is_empty() {
+            bail!("Alias name is required");
+        }
+        if alias.known_until.is_some_and(|p| p <= alias.known_from) {
+            bail!("Alias end must follow its start");
+        }
+        self.require_entity(&alias.entity)?;
+        self.store.upsert_alias(&alias)?;
+        self.snapshot()
+    }
+
+    fn require_entity(&self, id: &EntityId) -> Result<()> {
+        if self.store.entity(id, &Scope::Author)?.is_none() {
+            bail!("Entity {id} does not exist");
+        }
+        Ok(())
+    }
+
+    pub fn upsert_fact(&self, fact: Fact) -> Result<ProjectSnapshot> {
+        validate_position(fact.true_from)?;
+        validate_position(fact.revealed_at)?;
+        if fact.predicate.trim().is_empty() {
+            bail!("Fact predicate is required");
+        }
+        if fact.true_until.is_some_and(|p| p <= fact.true_from) {
+            bail!("Fact end must follow its start");
+        }
+        self.require_entity(&fact.subject)?;
+        if let FactObject::Entity(ref id) = fact.object {
+            self.require_entity(id)?;
+        }
+        for id in &fact.known_by {
+            self.require_entity(id)?;
+        }
+        self.store.atomic(|s| s.insert_fact(&fact))?;
+        self.snapshot()
+    }
+
+    pub fn upsert_thread(&self, thread: Thread) -> Result<ProjectSnapshot> {
+        if thread.title.trim().is_empty() {
+            bail!("Thread title is required");
+        }
+        if thread.status == ThreadStatus::Bunny {
+            if thread.opened_at.is_some() || thread.paid_at.is_some() {
+                bail!("Plot bunnies have no story position");
+            }
+        } else {
+            validate_position(
+                thread
+                    .opened_at
+                    .context("An active thread needs an opening position")?,
+            )?;
+        }
+        for id in &thread.entities {
+            self.require_entity(id)?;
+        }
+        self.store.upsert_thread(&thread)?;
+        self.snapshot()
+    }
+
+    pub fn capture_note(&self, body: &str) -> Result<ProjectSnapshot> {
+        if body.trim().is_empty() {
+            bail!("Note cannot be empty");
+        }
+        self.store.capture_note(body)?;
+        self.snapshot()
+    }
+
+    pub fn fork_to(&self, path: &Path, title: &str) -> Result<Self> {
+        if title.trim().is_empty() {
+            bail!("Project title is required");
+        }
+        let path = prepare_destination(path)?;
+        self.store.backup_to(path.join("canon.db"))?;
+        let metadata = Metadata {
+            version: VERSION,
+            title: title.trim().into(),
+            kind: "fix_it".into(),
+            source_path: Some(self.path.to_string_lossy().into()),
+        };
+        write_metadata(&path, &metadata)?;
+        Self::open(&path)
+    }
+}

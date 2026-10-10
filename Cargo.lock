@@ -191,6 +191,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "byron-studio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "byron-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ulid",
+]
+
+[[package]]
 name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

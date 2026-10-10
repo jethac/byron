@@ -74,16 +74,17 @@ impl Position {
             p.parse::<u64>()
                 .map_err(|_| Error::BadPosition(s.to_string()))
         };
+        let small = |p: &str| -> Result<u16> {
+            u16::try_from(num(p)?).map_err(|_| Error::BadPosition(s.to_string()))
+        };
+        let large = |p: &str| -> Result<u32> {
+            u32::try_from(num(p)?).map_err(|_| Error::BadPosition(s.to_string()))
+        };
         match parts.as_slice() {
-            [c] => Ok(Self::end_of_chapter(1, num(c)? as u32)),
-            [c, s2] => Ok(Self::new(1, num(c)? as u32, num(s2)? as u16)),
-            [b, c, s2] => Ok(Self::new(num(b)? as u16, num(c)? as u32, num(s2)? as u16)),
-            [b, c, s2, p] => Ok(Self::para_pos(
-                num(b)? as u16,
-                num(c)? as u32,
-                num(s2)? as u16,
-                num(p)? as u32,
-            )),
+            [c] => Ok(Self::end_of_chapter(1, large(c)?)),
+            [c, s2] => Ok(Self::new(1, large(c)?, small(s2)?)),
+            [b, c, s2] => Ok(Self::new(small(b)?, large(c)?, small(s2)?)),
+            [b, c, s2, p] => Ok(Self::para_pos(small(b)?, large(c)?, small(s2)?, large(p)?)),
             _ => Err(Error::BadPosition(s.to_string())),
         }
     }
