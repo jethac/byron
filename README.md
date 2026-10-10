@@ -41,17 +41,21 @@ Source/fix-it fact comparison and explicit divergence decisions are integrated
 in [#95](https://github.com/jethac/byron/issues/95), with source identity and fact
 version checks, durable reasons, stale-decision display, and project-bound review.
 Packaged Linux fork/edit/compare/decision/reopen verification passed with the
-reference files unchanged. A review-found async race correction remains in
-progress. Optional provider assistance is integrated in
+reference files unchanged. Human entity labels and expandable source citations
+are visible in comparison; the review-found async race correction is integrated.
+Optional provider assistance is integrated in
 [#2](https://github.com/jethac/byron/issues/2): requests require an explicit preview
 and send, responses stay in scratch, and individual accepted facts remain proposed.
 Linux keys use persistent Secret Service storage; settings revisions and exact
-project/scene checks guard execution and acceptance. Packaged assistance
-verification remains pending. Crash recovery and safe checkpoint restore are
-under independent review and integration in
+project/scene checks guard execution and acceptance. Packaged preview/send/scratch
+and author-edited notebook capture passed against a local synthetic HTTP fixture.
+That verification found a repeated-send request identity bug; its correction and
+remaining packaged assistance checks are pending. Thread lifecycle editing in
+[#99](https://github.com/jethac/byron/issues/99) is integrated, including explicit
+bunny promotion and paid/dropped settlement; packaged verification is pending.
+Crash recovery and safe checkpoint restore corrections remain in
 [#94](https://github.com/jethac/byron/issues/94). Translator-return review
-([#98](https://github.com/jethac/byron/issues/98)), thread lifecycle editing
-([#99](https://github.com/jethac/byron/issues/99)), and plan/marker links
+([#98](https://github.com/jethac/byron/issues/98)) and plan/marker links
 ([#100](https://github.com/jethac/byron/issues/100)) remain delivery work.
 The writing layout correction in
 [#96](https://github.com/jethac/byron/issues/96) is integrated after independent
