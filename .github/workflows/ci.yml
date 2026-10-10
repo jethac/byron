@@ -28,12 +28,18 @@ jobs:
 
   frontend:
     runs-on: [self-hosted, Linux, X64]
-    if: false # enabled when the Tauri/React shell lands (M1)
     steps:
       - uses: actions/checkout@v4
+      - name: Authenticate private shared-stack dependency
+        shell: bash
+        env:
+          BYRON_SHARED_STACK_READ_TOKEN: ${{ secrets.BYRON_SHARED_STACK_READ_TOKEN }}
+          BYRON_SHARED_STACK_DEPLOY_KEY: ${{ secrets.BYRON_SHARED_STACK_DEPLOY_KEY }}
+        run: bash scripts/configure-shared-stack-auth.sh
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
+          cache: npm
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
