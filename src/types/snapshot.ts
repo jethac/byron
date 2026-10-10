@@ -217,6 +217,16 @@ export interface NotebookEntry {
   created_at: string;
 }
 
+/** Pending author-review item, per byron-studio's snapshot `proposals`. */
+export interface ReviewProposal {
+  id: string;
+  kind: string;
+  /** Kind-specific JSON payload; `marker_reanchor` carries
+   * `{ marker, selected_text, scene_id, reason }`. */
+  payload: Record<string, unknown>;
+  rank: number;
+}
+
 export interface ProjectInfo {
   path: string;
   title: string;
@@ -238,13 +248,29 @@ export interface ProjectSnapshot {
   plans: PlanNode[];
   markers: Marker[];
   phases: VoicePhase[];
+  proposals: ReviewProposal[];
 }
+
+/** The kinds byron-studio's facade accepts. */
+export type ProjectKind = 'original' | 'reference' | 'fix_it';
 
 /** Params for `create_series(path, title, kind)`. */
 export interface CreateSeriesParams {
   path: string;
   title: string;
-  kind: string;
+  kind: ProjectKind;
+}
+
+/** Params for `mark_selection(selection)`: DOM UTF-16 offsets. */
+export interface MarkerSelectionParams {
+  scene_id: SceneId;
+  start: number;
+  end: number;
+  kind: MarkerKind;
+  note: string;
+  thread?: ThreadId | null;
+  fact?: FactId | null;
+  proposal_id?: string | null;
 }
 
 /** Params for `create_scene(title, position)`. */

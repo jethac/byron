@@ -4,7 +4,7 @@
  * whatever the backend reports.
  */
 import { create } from 'zustand';
-import type { ProjectSnapshot } from '@contract/snapshot';
+import type { ProjectKind, ProjectSnapshot } from '@contract/snapshot';
 import { getApi } from './apiHolder';
 
 export type ProjectStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -18,7 +18,7 @@ export interface ProjectState {
   mutating: boolean;
 
   hydrate(snapshot: ProjectSnapshot): void;
-  createSeries(params: { path: string; title: string; kind: string }): Promise<boolean>;
+  createSeries(params: { path: string; title: string; kind: ProjectKind }): Promise<boolean>;
   openSeries(path: string): Promise<boolean>;
   forkSeries(path: string, title: string): Promise<boolean>;
   checkSeries(): Promise<boolean>;

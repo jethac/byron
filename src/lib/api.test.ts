@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ByronApi, toError } from './api';
-import { emptySnapshot, fakeInvoke } from '../test/fixtures';
+import { ACCEPTED_PROJECT_KINDS, contractInvoke, emptySnapshot, fakeInvoke } from '../test/fixtures';
+import type { ProjectKind } from '@contract/snapshot';
 
 const snapshot = emptySnapshot();
 
@@ -8,9 +9,9 @@ describe('ByronApi', () => {
   it('invokes create_series with path, title and kind', async () => {
     const { fn, calls } = fakeInvoke(() => snapshot);
     const api = new ByronApi(fn);
-    await api.createSeries({ path: '/tmp/s.byron', title: 'T', kind: 'source' });
+    await api.createSeries({ path: '/tmp/s.byron', title: 'T', kind: 'original' });
     expect(calls).toEqual([
-      { cmd: 'create_series', args: { path: '/tmp/s.byron', title: 'T', kind: 'source' } },
+      { cmd: 'create_series', args: { path: '/tmp/s.byron', title: 'T', kind: 'original' } },
     ]);
   });
 
@@ -87,6 +88,157 @@ describe('ByronApi', () => {
     const { fn } = fakeInvoke(() => ({ unexpected: true }));
     const api = new ByronApi(fn);
     await expect(api.openSeries('/tmp/s.byron')).rejects.toThrow(/Malformed snapshot/);
+  });
+});
+
+describe('facade contract for project kinds', () => {
+  it('sends every accepted kind verbatim', async () => {
+    for (const kind of ACCEPTED_PROJECT_KINDS) {
+      const { fn, calls } = contractInvoke(() => snapshot);
+      const api = new ByronApi(fn);
+      await api.createSeries({ path: '/tmp/s.byron', title: 'T', kind });
+      expect(calls[0]?.args).toEqual({ path: '/tmp/s.byron', title: 'T', kind });
+    }
+  });
+
+  it('rejects a kind the facade does not accept', async () => {
+    const { fn } = contractInvoke(() => snapshot);
+    const api = new ByronApi(fn);
+    // Deliberately invalid: the facade accepts only original/reference/fix_it.
+    const rejectedKind = 'source' as unknown as ProjectKind;
+    await expect(
+      api.createSeries({ path: '/tmp/s.byron', title: 'T', kind: rejectedKind }),
+    ).rejects.toThrow(/Choose original, reference, or fix_it/);
+  });
+});
+
+describe('selection annotation commands', () => {
+  it('invokes mark_selection with the UTF-16 selection payload', async () => {
+    const { fn, calls } = fakeInvoke(() => snapshot);
+    const api = new ByronApi(fn);
+    await api.markSelection({
+      scene_id: 'S1',
+      start: 9,
+      end: 14,
+      kind: 'foreshadow',
+      note: 'the letter motif',
+      thread: null,
+      fact: null,
+      proposal_id: null,
+    });
+    expect(calls).toEqual([
+      {
+        cmd: 'mark_selection',
+        args: {
+          selection: {
+            scene_id: 'S1',
+            start: 9,
+            end: 14,
+            kind: 'foreshadow',
+            note: 'the letter motif',
+            thread: null,
+            fact: null,
+            proposal_id: null,
+          },
+        },
+      },
+    ]);
+  });
+
+  it('invokes mark_selection for a reattachment carrying the proposal id', async () => {
+    const { fn, calls } = fakeInvoke(() => snapshot);
+    const api = new ByronApi(fn);
+    await api.markSelection({
+      scene_id: 'S2',
+      start: 0,
+      end: 10,
+      kind: 'foreshadow',
+      note: '',
+      thread: null,
+      fact: null,
+      proposal_id: 'PR1',
+    });
+    const selection = (calls[0]?.args as { selection: { proposal_id: string | null } }).selection;
+    expect(selection.proposal_id).toBe('PR1');
+  });
+
+  it('invokes reject_proposal with the proposal id', async () => {
+    const { fn, calls } = fakeInvoke(() => snapshot);
+    const api = new ByronApi(fn);
+    await api.rejectProposal('PR1');
+    expect(calls).toEqual([{ cmd: 'reject_proposal', args: { id: 'PR1' } }]);
+  });
+});
+
+describe('plan and voice phase commands', () => {
+  it('invokes upsert_plan with the plan payload', async () => {
+    const { fn, calls } = fakeInvoke(() => snapshot);
+    const api = new ByronApi(fn);
+    await api.upsertPlan({
+      id: 'P9',
+      parent: null,
+      order: 1,
+      label: 'Arc One',
+      span: [{ book: 1, chapter: 1, scene: 0 }, { book: 1, chapter: 5, scene: 0 }],
+      summary: 'Setup and departure.',
+      synopsis: null,
+      synopsis_provenance: null,
+      threads: [],
+      facts_to_establish: [],
+      facts_to_plant: [],
+      status: 'planned',
+    });
+    expect(calls).toEqual([
+      {
+        cmd: 'upsert_plan',
+        args: {
+          plan: {
+            id: 'P9',
+            parent: null,
+            order: 1,
+            label: 'Arc One',
+            span: [{ book: 1, chapter: 1, scene: 0 }, { book: 1, chapter: 5, scene: 0 }],
+            summary: 'Setup and departure.',
+            synopsis: null,
+            synopsis_provenance: null,
+            threads: [],
+            facts_to_establish: [],
+            facts_to_plant: [],
+            status: 'planned',
+          },
+        },
+      },
+    ]);
+  });
+
+  it('invokes upsert_phase with the phase payload', async () => {
+    const { fn, calls } = fakeInvoke(() => snapshot);
+    const api = new ByronApi(fn);
+    await api.upsertPhase({
+      id: 'PH1',
+      entity: 'E1',
+      label: 'as Duke',
+      from: { book: 1, chapter: 2, scene: 0 },
+      until: { book: 1, chapter: 9, scene: 0 },
+      card: { style: 'cold, formal' },
+      examples_from_prose: false,
+    });
+    expect(calls).toEqual([
+      {
+        cmd: 'upsert_phase',
+        args: {
+          phase: {
+            id: 'PH1',
+            entity: 'E1',
+            label: 'as Duke',
+            from: { book: 1, chapter: 2, scene: 0 },
+            until: { book: 1, chapter: 9, scene: 0 },
+            card: { style: 'cold, formal' },
+            examples_from_prose: false,
+          },
+        },
+      },
+    ]);
   });
 });
 

@@ -11,6 +11,11 @@ import { getApi } from './apiHolder';
 
 export type SaveState = 'clean' | 'dirty' | 'saving' | 'error';
 
+/** True while the editor holds prose the backend has not confirmed. */
+export function editorIsDirty(state: { saveState: SaveState }): boolean {
+  return state.saveState === 'dirty' || state.saveState === 'error';
+}
+
 export interface EditorState {
   activeSceneId: SceneId | null;
   activeSceneTitle: string;

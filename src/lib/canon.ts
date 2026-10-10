@@ -114,6 +114,26 @@ export function positionFromInput(book: string, chapter: string, scene: string):
   return { book: b, chapter: c, scene: s };
 }
 
+/**
+ * Parses a canon position typed as `b.c.s` (or a bare `c`, meaning the start
+ * of that chapter in book 1, matching Position::parse's tolerant form).
+ * Canon positions never carry `para`; pre-story `0.0.0` is valid.
+ */
+export function parsePositionInput(input: string): Position | null {
+  const text = input.trim();
+  if (!/^\d+(\.\d+){0,2}$/.test(text)) return null;
+  const parts = text.split('.');
+  if (parts.length === 1) {
+    const chapter = Number(parts[0]);
+    return Number.isInteger(chapter) ? { book: 1, chapter, scene: 0 } : null;
+  }
+  const numbers = parts.map(Number);
+  const [b, c, s] = numbers;
+  if (b === undefined || c === undefined || s === undefined) return null;
+  if (!Number.isInteger(b) || !Number.isInteger(c) || !Number.isInteger(s)) return null;
+  return { book: b, chapter: c, scene: s };
+}
+
 export function describePosition(p: Position): string {
   return positionLabel(p);
 }

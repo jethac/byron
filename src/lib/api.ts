@@ -11,15 +11,18 @@ import type {
   Entity,
   Alias,
   Fact,
+  MarkerSelectionParams,
+  PlanNode,
   ProjectSnapshot,
   SaveSceneParams,
   Thread,
+  VoicePhase,
 } from '@contract/snapshot';
 
 export type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
 export type ByronCommand = {
-  create_series: { path: string; title: string; kind: string };
+  create_series: { path: string; title: string; kind: CreateSeriesParams['kind'] };
   open_series: { path: string };
   get_snapshot: Record<string, never>;
   create_scene: { title: string; position: CreateSceneParams['position'] };
@@ -31,6 +34,10 @@ export type ByronCommand = {
   capture_note: { body: string };
   fork_series: { path: string; title: string };
   check_series: Record<string, never>;
+  mark_selection: { selection: MarkerSelectionParams };
+  reject_proposal: { id: string };
+  upsert_plan: { plan: PlanNode };
+  upsert_phase: { phase: VoicePhase };
 };
 
 export type ByronCommandName = keyof ByronCommand;
@@ -111,5 +118,21 @@ export class ByronApi {
 
   checkSeries(): Promise<ProjectSnapshot> {
     return this.call('check_series', {});
+  }
+
+  markSelection(selection: MarkerSelectionParams): Promise<ProjectSnapshot> {
+    return this.call('mark_selection', { selection });
+  }
+
+  rejectProposal(id: string): Promise<ProjectSnapshot> {
+    return this.call('reject_proposal', { id });
+  }
+
+  upsertPlan(plan: PlanNode): Promise<ProjectSnapshot> {
+    return this.call('upsert_plan', { plan });
+  }
+
+  upsertPhase(phase: VoicePhase): Promise<ProjectSnapshot> {
+    return this.call('upsert_phase', { phase });
   }
 }

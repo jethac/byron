@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { useProjectStore } from './projectStore';
 import { setApi } from './apiHolder';
 import { apiWith } from '../lib/ipc';
-import { emptySnapshot, fakeInvoke } from '../test/fixtures';
+import { contractInvoke, emptySnapshot, fakeInvoke } from '../test/fixtures';
+import type { ProjectKind } from '@contract/snapshot';
 
 beforeEach(() => {
   useProjectStore.getState().close();
@@ -13,11 +14,23 @@ describe('projectStore', () => {
     const created = emptySnapshot();
     const { fn, calls } = fakeInvoke(() => created);
     setApi(apiWith(fn));
-    const ok = await useProjectStore.getState().createSeries({ path: '/tmp/s.byron', title: 'T', kind: 'source' });
+    const ok = await useProjectStore.getState().createSeries({ path: '/tmp/s.byron', title: 'T', kind: 'original' });
     expect(ok).toBe(true);
     expect(calls[0]?.cmd).toBe('create_series');
     expect(useProjectStore.getState().status).toBe('ready');
     expect(useProjectStore.getState().project?.title).toBe('Test Series');
+  });
+
+  it('refuses the retired kind the facade no longer accepts', async () => {
+    const { fn } = contractInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    // 'source' was the old launcher default; byron-studio rejects it.
+    const retiredKind = 'source' as unknown as ProjectKind;
+    const ok = await useProjectStore.getState().createSeries({ path: '/tmp/s.byron', title: 'T', kind: retiredKind });
+    expect(ok).toBe(false);
+    expect(useProjectStore.getState().error).toMatch(/Choose original, reference, or fix_it/);
+    expect(useProjectStore.getState().status).toBe('error');
+    expect(useProjectStore.getState().project).toBeNull();
   });
 
   it('keeps the launcher state and error on a failed open', async () => {
