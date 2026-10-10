@@ -159,7 +159,7 @@ pub enum TranslatorNoteDecision {
     Reject,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TranslatorImportReport {
     /// Unique note identities in the validated file.
     pub total: usize,
