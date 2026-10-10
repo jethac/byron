@@ -33,6 +33,14 @@ fn main() {
             byron_lib::commands::upsert_phase,
             byron_lib::commands::mark_selection,
             byron_lib::commands::reject_proposal,
+            byron_lib::commands::export_kit,
+            byron_lib::commands::import_kit,
+            byron_lib::commands::import_manuscript,
+            byron_lib::commands::publish_markdown,
+            byron_lib::commands::diff_kits,
+            byron_lib::commands::checkpoint_project,
+            byron_lib::commands::checkpoint_log,
+            byron_lib::commands::checkpoint_diff,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

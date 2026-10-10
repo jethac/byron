@@ -262,6 +262,8 @@ name = "byron"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "byron-formats",
+ "byron-git",
  "byron-studio",
  "serde",
  "serde_json",
