@@ -84,3 +84,26 @@ fn editing_fact_subject_persists_the_selected_character() {
     project.upsert_fact(fact).unwrap();
     assert_eq!(project.snapshot().unwrap().facts[0].subject, entities[1].id);
 }
+
+#[test]
+fn cli_and_desktop_share_the_same_canon_database() {
+    let dir = tempdir().unwrap();
+    let cli_path = dir.path().join("cli.byron");
+    let cli = byron_formats::create_project(&cli_path, "CLI project", "original").unwrap();
+    cli.store.capture_note("Recorded from CLI").unwrap();
+    drop(cli);
+    let desktop = StudioProject::open(&cli_path).unwrap();
+    assert_eq!(
+        desktop.snapshot().unwrap().notebook[0].body,
+        "Recorded from CLI"
+    );
+    let desktop_path = dir.path().join("desktop.byron");
+    let desktop = StudioProject::create(&desktop_path, "Desktop project", "original").unwrap();
+    desktop.capture_note("Recorded from desktop").unwrap();
+    drop(desktop);
+    let cli = byron_formats::open_project(&desktop_path).unwrap();
+    assert_eq!(
+        cli.store.notebook(&Scope::Author).unwrap()[0].1,
+        "Recorded from desktop"
+    );
+}
