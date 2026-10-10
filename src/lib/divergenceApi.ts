@@ -33,6 +33,9 @@ export interface DivergenceRow {
   kind: DivergenceKind;
   source?: Fact | null;
   working?: Fact | null;
+  /** Canonical names resolved independently from each read-only side. */
+  source_labels?: { subject: string; object_entity: string | null } | null;
+  working_labels?: { subject: string; object_entity: string | null } | null;
   source_version: unknown | null;
   working_version: unknown | null;
   decision?: DivergenceDecisionState | null;

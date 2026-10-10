@@ -878,3 +878,80 @@ fn walk_files(root: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+#[test]
+fn comparison_resolves_human_labels_independently_and_retains_citations() {
+    let dir = tempfile::tempdir().unwrap();
+    let source_path = dir.path().join("reference.byron");
+    let (reference, _) = seed_reference(&source_path);
+    let mut relation = fact(
+        "fact-relation",
+        "ent-mara",
+        "trusts",
+        "unused",
+        pos(1, 1, 0),
+    );
+    relation.object = FactObject::Entity(EntityId::from_string("ent-idris"));
+    relation.note = "Synthetic source citation: page 7.\n  exact note".into();
+    reference.upsert_fact(relation).unwrap();
+    let fixit = forked_fixit(&reference, &dir.path().join("fixit.byron"));
+    fixit
+        .upsert_entity(entity("ent-mara", "Mara (fix-it)"))
+        .unwrap();
+    fixit
+        .upsert_entity(entity("ent-idris", "Idris (fix-it)"))
+        .unwrap();
+    let before = std::fs::read(source_path.join("canon.db")).unwrap();
+    let report = fixit.compare_source_divergences().unwrap();
+    let row = report
+        .rows
+        .iter()
+        .find(|r| r.fact_id == "fact-relation")
+        .unwrap();
+    let wire = serde_json::to_value(row).unwrap();
+    assert_eq!(wire["source_labels"]["subject"], "Mara");
+    assert_eq!(wire["source_labels"]["object_entity"], "Idris");
+    assert_eq!(wire["working_labels"]["subject"], "Mara (fix-it)");
+    assert_eq!(wire["working_labels"]["object_entity"], "Idris (fix-it)");
+    assert_eq!(
+        wire["source"]["note"],
+        "Synthetic source citation: page 7.\n  exact note"
+    );
+    assert_eq!(wire["working"]["note"], wire["source"]["note"]);
+    assert_eq!(wire["source_version"], wire["working_version"]);
+    assert_eq!(row.kind, DivergenceKind::Unchanged);
+    let literal = serde_json::to_value(
+        report
+            .rows
+            .iter()
+            .find(|r| r.fact_id == "fact-status")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(literal["source_labels"]["subject"], "Mara");
+    assert_eq!(
+        literal["source_labels"]["object_entity"],
+        serde_json::Value::Null
+    );
+    let added = serde_json::to_value(
+        report
+            .rows
+            .iter()
+            .find(|r| r.fact_id == "fact-future")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(added["source_labels"], serde_json::Value::Null);
+    assert_eq!(added["working_labels"]["subject"], "Mara (fix-it)");
+    let removed = serde_json::to_value(
+        report
+            .rows
+            .iter()
+            .find(|r| r.fact_id == "fact-base")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(removed["working_labels"], serde_json::Value::Null);
+    assert_eq!(removed["source_labels"]["subject"], "Mara");
+    assert_eq!(std::fs::read(source_path.join("canon.db")).unwrap(), before);
+}

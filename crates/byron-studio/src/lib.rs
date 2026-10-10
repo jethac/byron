@@ -9,8 +9,8 @@ mod divergences;
 mod selection;
 
 pub use divergences::{
-    DivergenceDecisionInput, DivergenceDecisionState, DivergenceKind, DivergenceReport,
-    DivergenceRow, DIVERGENCE_DECISION_KIND,
+    DivergenceDecisionInput, DivergenceDecisionState, DivergenceFactLabels, DivergenceKind,
+    DivergenceReport, DivergenceRow, DIVERGENCE_DECISION_KIND,
 };
 // Re-exported so the desktop's divergence IPC tests can exercise proposal
 // records (e.g. deterministic-id kind collisions) without a direct

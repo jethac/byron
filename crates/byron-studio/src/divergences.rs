@@ -16,7 +16,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::{Fact, FactId, ProposalId, Scope, Store, StudioProject};
+use crate::{Fact, FactId, FactObject, ProposalId, Scope, Store, StudioProject};
 
 /// Review-lane kind tag for recorded divergence decisions.
 pub const DIVERGENCE_DECISION_KIND: &str = "divergence_decision";
@@ -40,9 +40,31 @@ pub struct DivergenceRow {
     pub kind: DivergenceKind,
     pub source: Option<Fact>,
     pub working: Option<Fact>,
+    /// Display names from each compared side, never fact identity tokens.
+    #[serde(default)]
+    pub source_labels: Option<DivergenceFactLabels>,
+    #[serde(default)]
+    pub working_labels: Option<DivergenceFactLabels>,
     pub source_version: Option<Value>,
     pub working_version: Option<Value>,
     pub decision: Option<DivergenceDecisionState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DivergenceFactLabels {
+    pub subject: String,
+    pub object_entity: Option<String>,
+}
+
+fn fact_labels(fact: &Fact, names: &BTreeMap<String, String>) -> DivergenceFactLabels {
+    let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_string());
+    DivergenceFactLabels {
+        subject: name(&fact.subject.0),
+        object_entity: match &fact.object {
+            FactObject::Entity(id) => Some(name(&id.0)),
+            FactObject::Literal(_) => None,
+        },
+    }
 }
 
 /// A recorded decision attached to a comparison row. `stale` is computed
@@ -199,6 +221,17 @@ impl StudioProject {
         let canonical_source_string = canonical_source.to_string_lossy().into_owned();
         let source_facts = source_store.facts(&Scope::Author, None, None)?;
         let working_facts = self.store.facts(&Scope::Author, None, None)?;
+        let source_names: BTreeMap<String, String> = source_store
+            .entities(&Scope::Author, None)?
+            .into_iter()
+            .map(|entity| (entity.id.0, entity.canonical))
+            .collect();
+        let working_names: BTreeMap<String, String> = self
+            .store
+            .entities(&Scope::Author, None)?
+            .into_iter()
+            .map(|entity| (entity.id.0, entity.canonical))
+            .collect();
         let decisions = self.divergence_decisions()?;
 
         let mut source_by_id: BTreeMap<String, Fact> = BTreeMap::new();
@@ -266,6 +299,8 @@ impl StudioProject {
                 kind,
                 source: source.cloned(),
                 working: working.cloned(),
+                source_labels: source.map(|fact| fact_labels(fact, &source_names)),
+                working_labels: working.map(|fact| fact_labels(fact, &working_names)),
                 source_version,
                 working_version,
                 decision,
