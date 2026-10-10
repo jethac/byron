@@ -570,4 +570,325 @@ describe('editorStore journal scope corrections (#94 review 6102415292 / assignm
   });
 });
 
+describe('editorStore recovery boundary corrections (#94 review 6102935993 / assignment 22:39:14)', () => {
+  it('a failed save on a clean editor never issues a clear-capable journal write (I-J)', async () => {
+    // A previous-session crash draft is offered on the active scene; the
+    // editor itself is clean (Ctrl+S is reachable when clean).
+    const entries = installStatefulJournal({
+      [`${PROJECT_PATH}|S1`]: { generation: 2, draft: 'crash draft 東京', base_text: 'saved base' },
+    });
+    openScene();
+    useEditorStore.getState().setRecovery({
+      version: 1,
+      project_path: PROJECT_PATH,
+      scene_id: 'S1',
+      draft: 'crash draft 東京',
+      base_text: 'saved base',
+      updated_at: 1,
+      generation: 2,
+    });
+    const failing = fakeInvoke(() => {
+      throw 'disk write failed';
+    });
+    setApi(apiWith(failing.fn));
+    const ok = await useEditorStore.getState().save();
+    expect(ok).toBe(false);
+    // A clean editor has nothing unsaved to protect: no journal write at
+    // all — a draft==base record at the offered generation would erase the
+    // undecided crash draft.
+    expect(journalCalls('journal_record')).toEqual([]);
+    expect(entries.get(`${PROJECT_PATH}|S1`)?.draft).toBe('crash draft 東京');
+    // The offered token is retained, not consumed or nulled: the next write
+    // spends it directly.
+    useEditorStore.getState().edit('new typing on top');
+    await vi.advanceTimersByTimeAsync(400);
+    const records = journalCalls('journal_record');
+    expect(records).toHaveLength(1);
+    expect(records[0]?.args.expected_generation).toBe(2);
+    expect(entries.get(`${PROJECT_PATH}|S1`)?.draft).toBe('new typing on top');
+  });
+
+  it('a successful clean save retains a differing crash entry and its token (I-J cleanup variant)', async () => {
+    const entries = installStatefulJournal({
+      [`${PROJECT_PATH}|S1`]: { generation: 5, draft: 'crash draft 東京', base_text: 'saved base' },
+    });
+    openScene();
+    useEditorStore.getState().setRecovery({
+      version: 1,
+      project_path: PROJECT_PATH,
+      scene_id: 'S1',
+      draft: 'crash draft 東京',
+      base_text: 'saved base',
+      updated_at: 1,
+      generation: 5,
+    });
+    const apiCalls = fakeInvoke(() => snapshotWithSceneText('saved base'));
+    setApi(apiWith(apiCalls.fn));
+    const ok = await useEditorStore.getState().save();
+    expect(ok).toBe(true);
+    // The cleanup's content compare refuses: the crash draft is not the
+    // confirmed text, so it stays journaled for an explicit decision.
+    expect(journalCalls('journal_discard')).toEqual([]);
+    expect(entries.get(`${PROJECT_PATH}|S1`)?.draft).toBe('crash draft 東京');
+    // The token is retained at the entry's current generation.
+    useEditorStore.getState().edit('newer typing');
+    await vi.advanceTimersByTimeAsync(400);
+    const records = journalCalls('journal_record');
+    expect(records).toHaveLength(1);
+    expect(records[0]?.args.expected_generation).toBe(5);
+  });
+
+  it('a late journal failure after reset and same-scope reopen cannot flip the new session (M-A)', async () => {
+    // Protocol double: the session-one record is held and later REJECTED,
+    // and its re-sync retry is rejected too, so its completion is a journal
+    // FAILURE that lands after the editor was reset and the SAME
+    // project/scene reopened. Session-two records follow the real protocol
+    // against the seeded entry.
+    const entries = installStatefulJournal({
+      [`${PROJECT_PATH}|S1`]: { generation: 5, draft: 'crash draft 東京', base_text: 'saved base' },
+    });
+    let rejectRecord!: (error: Error) => void;
+    let released = false;
+    setRecoveryApi(
+      recoveryWith((cmd: string, rawArgs?: Record<string, unknown>) => {
+        const args = (rawArgs ?? {}) as Record<string, never> & {
+          scene_id?: string;
+          draft?: string;
+          base_text?: string;
+          expected_generation?: number;
+        };
+        journalIpc.push({ cmd, args: rawArgs ?? {} });
+        if (cmd === 'journal_record' && args.scene_id === 'S1' && args.draft === 'session one draft') {
+          if (!released) {
+            return new Promise((_resolve, reject) => {
+              rejectRecord = reject;
+            });
+          }
+          return Promise.reject(new Error('journal storage failing'));
+        }
+        if (cmd === 'journal_record' && args.scene_id === 'S1') {
+          const entry = entries.get(`${PROJECT_PATH}|S1`);
+          const currentGeneration = entry ? entry.generation : 0;
+          if ((args.expected_generation ?? 0) !== currentGeneration) {
+            return Promise.reject(
+              new Error(
+                `Draft journal generation conflict: expected ${args.expected_generation}, current is ${currentGeneration}`,
+              ),
+            );
+          }
+          const next = {
+            generation: currentGeneration + 1,
+            draft: args.draft ?? '',
+            base_text: args.base_text ?? '',
+          };
+          entries.set(`${PROJECT_PATH}|S1`, next);
+          return Promise.resolve({
+            version: 1,
+            project_path: PROJECT_PATH,
+            scene_id: 'S1',
+            draft: next.draft,
+            base_text: next.base_text,
+            updated_at: 1,
+            generation: next.generation,
+          });
+        }
+        if (cmd === 'journal_read') {
+          const entry = entries.get(`${PROJECT_PATH}|S1`);
+          return Promise.resolve(
+            entry
+              ? {
+                  version: 1,
+                  project_path: PROJECT_PATH,
+                  scene_id: 'S1',
+                  draft: entry.draft,
+                  base_text: entry.base_text,
+                  updated_at: 1,
+                  generation: entry.generation,
+                }
+              : null,
+          );
+        }
+        return Promise.resolve(null);
+      }),
+    );
+    openScene();
+    useEditorStore.getState().edit('session one draft');
+    await vi.advanceTimersByTimeAsync(400); // session-one write in flight (held)
+    useEditorStore.getState().reset(); // project closed / switched
+    // The SAME project/scene reopens in a fresh session; the panel plants
+    // the crash entry's offer and its generation again.
+    useEditorStore.getState().openScene({ id: 'S1', title: 'One', text: 'saved base' });
+    useEditorStore.getState().setRecovery({
+      version: 1,
+      project_path: PROJECT_PATH,
+      scene_id: 'S1',
+      draft: 'crash draft 東京',
+      base_text: 'saved base',
+      updated_at: 1,
+      generation: 5,
+    });
+    released = true;
+    rejectRecord(new Error('journal storage failing'));
+    await settleJournal();
+    // The new session's journal status/error must be untouched.
+    const state = useEditorStore.getState();
+    expect(state.journalState).toBe('idle');
+    expect(state.journalError).toBeNull();
+    // The new session's own typing still journals correctly, spending the
+    // token its own offer planted.
+    useEditorStore.getState().edit('session two typing');
+    await vi.advanceTimersByTimeAsync(400);
+    const records = journalCalls('journal_record').filter(
+      (c) => (c.args as { draft?: string }).draft === 'session two typing',
+    );
+    expect(records).toHaveLength(1);
+    expect(records[0]?.args.expected_generation).toBe(5);
+  });
+
+  it('a late successful discard for a previous scene cannot hide the current scene offer (M-B)', async () => {
+    const entries = installStatefulJournal(
+      { [`${PROJECT_PATH}|S1`]: { generation: 2, draft: 'S1 crash draft', base_text: 'saved base' } },
+      { hold: (cmd, args) => cmd === 'journal_discard' && args.scene_id === 'S1' },
+    );
+    openScene();
+    useEditorStore.getState().setRecovery({
+      version: 1,
+      project_path: PROJECT_PATH,
+      scene_id: 'S1',
+      draft: 'S1 crash draft',
+      base_text: 'saved base',
+      updated_at: 1,
+      generation: 2,
+    });
+    const discarding = useEditorStore.getState().discardRecovery();
+    // While the discard is on the wire the author navigates to S2, whose
+    // own crash entry the panel then offers.
+    useEditorStore.getState().openScene({ id: 'S2', title: 'Two', text: 'two text' });
+    useEditorStore.getState().setRecovery({
+      version: 1,
+      project_path: PROJECT_PATH,
+      scene_id: 'S2',
+      draft: 'S2 crash draft',
+      base_text: 'two text',
+      updated_at: 1,
+      generation: 3,
+    });
+    releaseHeld();
+    await discarding;
+    await settleJournal();
+    // The explicit S1 discard still removed S1's entry…
+    expect(entries.has(`${PROJECT_PATH}|S1`)).toBe(false);
+    // …but its completion must not hide S2's live recovery offer.
+    expect(useEditorStore.getState().recovery?.scene_id).toBe('S2');
+    expect(useEditorStore.getState().recovery?.generation).toBe(3);
+  });
+
+  it('a refused late discard for a previous scene cannot replace the current scene offer (M-B)', async () => {
+    const entries = installStatefulJournal(
+      { [`${PROJECT_PATH}|S1`]: { generation: 3, draft: 'S1 newer crash draft', base_text: 'saved base' } },
+      { hold: (cmd, args) => cmd === 'journal_discard' && args.scene_id === 'S1' },
+    );
+    openScene();
+    // A stale offer (generation 2) whose removal the backend refuses.
+    useEditorStore.getState().setRecovery({
+      version: 1,
+      project_path: PROJECT_PATH,
+      scene_id: 'S1',
+      draft: 'S1 older view',
+      base_text: 'saved base',
+      updated_at: 1,
+      generation: 2,
+    });
+    const discarding = useEditorStore.getState().discardRecovery();
+    useEditorStore.getState().openScene({ id: 'S2', title: 'Two', text: 'two text' });
+    useEditorStore.getState().setRecovery({
+      version: 1,
+      project_path: PROJECT_PATH,
+      scene_id: 'S2',
+      draft: 'S2 crash draft',
+      base_text: 'two text',
+      updated_at: 1,
+      generation: 7,
+    });
+    releaseHeld();
+    await discarding;
+    await settleJournal();
+    // The refused removal must not adopt the old scene's entry into the
+    // current scene's offer…
+    expect(useEditorStore.getState().recovery?.scene_id).toBe('S2');
+    expect(useEditorStore.getState().recovery?.generation).toBe(7);
+    // …and S1's newer entry stays on disk, untouched.
+    expect(entries.get(`${PROJECT_PATH}|S1`)?.generation).toBe(3);
+    expect(entries.get(`${PROJECT_PATH}|S1`)?.draft).toBe('S1 newer crash draft');
+  });
+
+  it('restoreRecovery refuses a record that is not the active scene (M-B defensive)', async () => {
+    openScene();
+    // A stale record for another scene left in the store must never be
+    // restorable into the current editor.
+    useEditorStore.getState().setRecovery({
+      version: 1,
+      project_path: PROJECT_PATH,
+      scene_id: 'S2',
+      draft: 'S2 prose 東京',
+      base_text: 'two text',
+      updated_at: 1,
+      generation: 4,
+    });
+    useEditorStore.getState().restoreRecovery();
+    await settleJournal();
+    const state = useEditorStore.getState();
+    expect(state.draft).toBe('saved base');
+    expect(state.saveState).toBe('clean');
+    expect(state.recovery?.scene_id).toBe('S2');
+    expect(journalCalls('journal_record')).toEqual([]);
+  });
+
+  it('a late successful discard after reset and same-scope reopen cannot hide the reopened offer (M-B/M-A)', async () => {
+    const entries = installStatefulJournal(
+      { [`${PROJECT_PATH}|S1`]: { generation: 2, draft: 'S1 crash draft', base_text: 'saved base' } },
+      { hold: (cmd, args) => cmd === 'journal_discard' && args.scene_id === 'S1' },
+    );
+    openScene();
+    useEditorStore.getState().setRecovery({
+      version: 1,
+      project_path: PROJECT_PATH,
+      scene_id: 'S1',
+      draft: 'S1 crash draft',
+      base_text: 'saved base',
+      updated_at: 1,
+      generation: 2,
+    });
+    const discarding = useEditorStore.getState().discardRecovery();
+    // The project is closed and the same project/scene reopened in a fresh
+    // session; meanwhile another writer replaced the entry, and the
+    // reopened panel offers the replacement.
+    useEditorStore.getState().reset();
+    entries.set(`${PROJECT_PATH}|S1`, { generation: 6, draft: 'replaced crash draft 東京', base_text: 'saved base' });
+    useEditorStore.getState().openScene({ id: 'S1', title: 'One', text: 'saved base' });
+    useEditorStore.getState().setRecovery({
+      version: 1,
+      project_path: PROJECT_PATH,
+      scene_id: 'S1',
+      draft: 'replaced crash draft 東京',
+      base_text: 'saved base',
+      updated_at: 2,
+      generation: 6,
+    });
+    releaseHeld();
+    await discarding;
+    await settleJournal();
+    // The closed session's late completion must not hide the reopened
+    // session's offer…
+    expect(useEditorStore.getState().recovery?.generation).toBe(6);
+    // …nor clobber the reopened session's token ownership.
+    useEditorStore.getState().edit('fresh typing');
+    await vi.advanceTimersByTimeAsync(400);
+    const records = journalCalls('journal_record');
+    expect(records).toHaveLength(1);
+    expect(records[0]?.args.expected_generation).toBe(6);
+    expect(entries.get(`${PROJECT_PATH}|S1`)?.draft).toBe('fresh typing');
+  });
+});
+
 export type { DraftRecord };

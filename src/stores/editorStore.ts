@@ -121,6 +121,16 @@ function scopeKey(scope: JournalScope): string {
  */
 const journalGenerations = new Map<string, number | null>();
 
+/**
+ * Frontend completion ownership: each editor session has an epoch, bumped
+ * whenever the session ends (`reset()`). Queued jobs capture the epoch at
+ * enqueue; a late completion of a CLOSED session still performs its
+ * durability write, but never touches the fresh session's tokens or visible
+ * journal/recovery state (M-A/M-B) — the new session re-syncs its own truth
+ * from disk on its first write.
+ */
+let journalEpoch = 0;
+
 function scopedGeneration(scope: JournalScope): number | null {
   return journalGenerations.get(scopeKey(scope)) ?? null;
 }
@@ -176,14 +186,16 @@ function enqueueJournal(job: () => Promise<void>): void {
  * carries the newest draft, base and generation captured for its scene.
  */
 function journalWriteJob(scope: JournalScope, draft: string, baseText: string): () => Promise<void> {
+  const epoch = journalEpoch;
+  const ownsSession = (): boolean => epoch === journalEpoch;
   return async () => {
-    setScopedJournal(scope, { journalState: 'pending', journalError: null });
+    if (ownsSession()) setScopedJournal(scope, { journalState: 'pending', journalError: null });
     try {
       let expected = scopedGeneration(scope);
       if (expected === null) {
         const current = await getRecoveryApi().journalRead(scope.path, scope.sceneId);
         expected = current ? current.generation : 0;
-        setScopedGeneration(scope, expected);
+        if (ownsSession()) setScopedGeneration(scope, expected);
       }
       const written = await getRecoveryApi().journalRecord(
         scope.path,
@@ -192,8 +204,10 @@ function journalWriteJob(scope: JournalScope, draft: string, baseText: string): 
         baseText,
         expected,
       );
-      setScopedGeneration(scope, written.generation);
-      setScopedJournal(scope, { journalState: 'idle', journalError: null });
+      if (ownsSession()) {
+        setScopedGeneration(scope, written.generation);
+        setScopedJournal(scope, { journalState: 'idle', journalError: null });
+      }
     } catch {
       // CAS conflict or IO failure: re-sync once so the newest draft still
       // lands; a conflict means a newer entry exists — never blind-overwrite.
@@ -204,8 +218,10 @@ function journalWriteJob(scope: JournalScope, draft: string, baseText: string): 
         // typed on the same confirmed base; a same-text entry over a moved
         // base is re-recorded so the journal keeps the true base (M2).
         if (current && current.draft === draft && current.base_text === baseText) {
-          setScopedGeneration(scope, current.generation);
-          setScopedJournal(scope, { journalState: 'idle', journalError: null });
+          if (ownsSession()) {
+            setScopedGeneration(scope, current.generation);
+            setScopedJournal(scope, { journalState: 'idle', journalError: null });
+          }
           return;
         }
         const written = await getRecoveryApi().journalRecord(
@@ -215,10 +231,12 @@ function journalWriteJob(scope: JournalScope, draft: string, baseText: string): 
           baseText,
           expected,
         );
-        setScopedGeneration(scope, written.generation);
-        setScopedJournal(scope, { journalState: 'idle', journalError: null });
+        if (ownsSession()) {
+          setScopedGeneration(scope, written.generation);
+          setScopedJournal(scope, { journalState: 'idle', journalError: null });
+        }
       } catch (retryError) {
-        journalFailed(scope, retryError);
+        if (ownsSession()) journalFailed(scope, retryError);
       }
     }
   };
@@ -232,19 +250,21 @@ function journalWriteJob(scope: JournalScope, draft: string, baseText: string): 
  * (M1), the entry's current generation otherwise.
  */
 function journalCleanupJob(scope: JournalScope, savedText: string): () => Promise<void> {
+  const epoch = journalEpoch;
+  const ownsSession = (): boolean => epoch === journalEpoch;
   return async () => {
-    setScopedJournal(scope, { journalState: 'pending', journalError: null });
+    if (ownsSession()) setScopedJournal(scope, { journalState: 'pending', journalError: null });
     try {
       const current = await getRecoveryApi().journalRead(scope.path, scope.sceneId);
       if (current && current.draft === savedText) {
         const removed = await getRecoveryApi().journalDiscard(scope.path, scope.sceneId, current.generation);
-        setScopedGeneration(scope, removed ? 0 : current.generation);
+        if (ownsSession()) setScopedGeneration(scope, removed ? 0 : current.generation);
       } else {
-        setScopedGeneration(scope, current ? current.generation : 0);
+        if (ownsSession()) setScopedGeneration(scope, current ? current.generation : 0);
       }
-      setScopedJournal(scope, { journalState: 'idle', journalError: null });
+      if (ownsSession()) setScopedJournal(scope, { journalState: 'idle', journalError: null });
     } catch (error) {
-      journalFailed(scope, error);
+      if (ownsSession()) journalFailed(scope, error);
     }
   };
 }
@@ -253,8 +273,10 @@ function journalDiscardJob(
   scope: JournalScope,
   expectedGeneration: number | null,
 ): () => Promise<void> {
+  const epoch = journalEpoch;
+  const ownsSession = (): boolean => epoch === journalEpoch;
   return async () => {
-    setScopedJournal(scope, { journalState: 'pending', journalError: null });
+    if (ownsSession()) setScopedJournal(scope, { journalState: 'pending', journalError: null });
     try {
       let expected = expectedGeneration;
       if (expected === null) {
@@ -264,13 +286,15 @@ function journalDiscardJob(
         // can never refuse the author's decision.
         const current = await getRecoveryApi().journalRead(scope.path, scope.sceneId);
         expected = current ? current.generation : 0;
-        setScopedGeneration(scope, expected);
+        if (ownsSession()) setScopedGeneration(scope, expected);
       }
       const removed = await getRecoveryApi().journalDiscard(scope.path, scope.sceneId, expected);
-      if (removed) setScopedGeneration(scope, 0);
-      setScopedJournal(scope, { journalState: 'idle', journalError: null });
+      if (ownsSession()) {
+        if (removed) setScopedGeneration(scope, 0);
+        setScopedJournal(scope, { journalState: 'idle', journalError: null });
+      }
     } catch (error) {
-      journalFailed(scope, error);
+      if (ownsSession()) journalFailed(scope, error);
     }
   };
 }
@@ -417,9 +441,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     // Journal entries are durable app data keyed by project+scene: closing
     // or switching projects never discards them, so a later open can still
     // offer an explicit Restore/Discard. The scoped tokens are dropped with
-    // the session: a late completion can land its write, but it can never
-    // spend a closed session's generation in a fresh one.
+    // the session, and the session epoch advances: a late completion can
+    // land its write, but it can never spend a closed session's generation
+    // — or flip the status/error/recovery — of a fresh one, even when the
+    // SAME project/scene reopens (M-A/M-B).
     cancelScheduledJournal();
+    journalEpoch += 1;
     journalGenerations.clear();
     set({
       activeSceneId: null,
@@ -462,6 +489,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { recovery, activeSceneId } = get();
     const projectPath = journalPath();
     if (!recovery || !activeSceneId || !projectPath) return;
+    // Defensive identity match: a record for another scene must never be
+    // restorable into the current editor, even if a stale reference reaches
+    // a store consumer. The banner is already scene-gated in the panel.
+    if (recovery.scene_id !== activeSceneId) return;
     set({ draft: recovery.draft, saveState: 'dirty', saveError: null, recovery: null });
     // Keep the journal current with the restored draft right away: the
     // queued CAS write captures the restored draft and its base at enqueue
@@ -480,28 +511,42 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const projectPath = journalPath();
     if (!recovery || !activeSceneId || !projectPath) return;
     const scope = { path: projectPath, sceneId: activeSceneId };
+    const epoch = journalEpoch;
     try {
       const removed = await getRecoveryApi().journalDiscard(
         projectPath,
         activeSceneId,
         recovery.generation,
       );
+      // Session-scoped completion: the explicit removal still happened (the
+      // author's decision stands), but a closed session's completion never
+      // hides or replaces a newer session's/scene's recovery offer.
+      if (epoch !== journalEpoch) return;
       if (removed) {
         setScopedGeneration(scope, 0);
-        set({ recovery: null, journalState: 'idle', journalError: null });
+        if (scopeIsActive(scope)) {
+          set({ recovery: null, journalState: 'idle', journalError: null });
+        }
       } else {
         // The entry was replaced meanwhile: refresh the offer from disk.
         const current = await getRecoveryApi().journalRead(projectPath, activeSceneId);
+        if (epoch !== journalEpoch) return;
         setScopedGeneration(scope, current ? current.generation : 0);
-        set({ recovery: current, journalState: 'idle', journalError: null });
+        if (scopeIsActive(scope)) {
+          set({ recovery: current, journalState: 'idle', journalError: null });
+        }
       }
     } catch (error) {
-      // The entry survived; keep offering it and surface the failure.
+      // The entry survived; keep offering it and surface the failure — but
+      // only to a session that is still the one that decided it.
+      if (epoch !== journalEpoch) return;
       setScopedGeneration(scope, null);
-      set({
-        journalState: 'failed',
-        journalError: error instanceof Error ? error.message : String(error),
-      });
+      if (scopeIsActive(scope)) {
+        set({
+          journalState: 'failed',
+          journalError: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   },
 }));
@@ -574,9 +619,14 @@ async function persist(
       saveError: error instanceof Error ? error.message : String(error),
     });
     cancelScheduledJournal();
-    if (activeSceneId && projectPath !== null) {
+    const s = get();
+    // A failed save on a CLEAN editor has nothing unsaved to protect: it
+    // must never issue a clear-capable write (draft == base), which at the
+    // offered entry's generation would erase an undecided crash draft with
+    // no author decision (I-J). Ctrl+S is reachable when clean.
+    if (activeSceneId && projectPath !== null && s.draft !== s.savedText) {
       enqueueJournal(
-        journalWriteJob({ path: projectPath, sceneId: activeSceneId }, get().draft, get().savedText),
+        journalWriteJob({ path: projectPath, sceneId: activeSceneId }, s.draft, s.savedText),
       );
     }
     return false;
