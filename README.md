@@ -104,3 +104,9 @@ crates/byron-embed/      Embedding placeholder
 src/                    React workbench and author panels
 src-tauri/              Linux desktop host and typed IPC adapters
 ```
+
+Scoped kits retain only the prose and canon visible at their bound. Importing a
+Reader, Translator, or Drafter kit into a populated author project is refused to
+protect full prose and unredacted canon. Use an Author archive for project updates;
+scoped interchange remains supported into a separate empty store. New exports
+record their scope in both the manifest and kit metadata.

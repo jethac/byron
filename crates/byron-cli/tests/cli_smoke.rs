@@ -483,3 +483,55 @@ fn publish_html_and_docx_through_cli() {
     );
     assert!(!tmp.path().join("pub-pdf").exists());
 }
+
+#[test]
+fn canon_sync_refuses_scoped_kit_without_truncating_author_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let manuscript = dir.path().join("manuscript");
+    std::fs::create_dir(&manuscript).unwrap();
+    let text = format!(
+        "{}end.\n\nHidden later paragraph — 東京.",
+        "Visible ".repeat(400)
+    );
+    std::fs::write(manuscript.join("opening.md"), &text).unwrap();
+    assert_ok(
+        dir.path(),
+        &["init", "project", "--title", "Synthetic scope guard"],
+    );
+    assert_ok(
+        dir.path(),
+        &["import", "md", "manuscript", "--project", "project"],
+    );
+    assert_ok(
+        dir.path(),
+        &[
+            "kit",
+            "export",
+            "--project",
+            "project",
+            "--scope",
+            "reader",
+            "--upto",
+            "1.1.1.1",
+            "--out",
+            "reader-kit",
+        ],
+    );
+    let (code, _, error) = run(
+        dir.path(),
+        &[
+            "canon",
+            "sync",
+            "--project",
+            "project",
+            "--canon",
+            "reader-kit",
+        ],
+    );
+    assert_eq!(code, 1, "scoped merge must refuse: {error}");
+    assert!(error.contains("Author archive"), "{error}");
+    let store = byron_core::Store::open(dir.path().join("project/canon.db")).unwrap();
+    let scenes = store.scenes(&byron_core::Scope::Author).unwrap();
+    assert_eq!(scenes.len(), 1);
+    assert_eq!(scenes[0].text, text);
+}

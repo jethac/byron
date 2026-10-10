@@ -73,6 +73,14 @@ struct Staged {
 /// rows with the same ids are updated, others untouched).
 pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
     let manifest = read_canon_manifest(path)?;
+    let manifest_scope: Option<Scope> = manifest
+        .extensions
+        .get("export_scope")
+        .map(|value| {
+            serde_json::from_value(value.clone()).context("invalid export_scope in byron.json")
+        })
+        .transpose()?;
+    let mut kit_scope: Option<Scope> = None;
 
     // ---- walk & read everything (no store writes yet) ----
     let mut jsonl: HashMap<&'static str, Vec<serde_json::Value>> = HashMap::new();
@@ -81,7 +89,15 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
     walk_folder(path, &mut |rel, full| {
         let comps: Vec<&str> = rel.split('/').collect();
         match comps.as_slice() {
-            ["byron.json"] | ["kit.json"] => Ok(()),
+            ["byron.json"] => Ok(()),
+            ["kit.json"] => {
+                let value: serde_json::Value =
+                    serde_json::from_slice(&read_bytes(full, rel)?).context("invalid kit.json")?;
+                let scope = value.get("scope").context("kit.json is missing scope")?;
+                kit_scope =
+                    Some(serde_json::from_value(scope.clone()).context("invalid kit.json scope")?);
+                Ok(())
+            }
             // Derived artifacts: regenerated from canon on the next export.
             ["glossary.tbx"] | ["register.yaml"] | ["lorebook.json"] => Ok(()),
             ["notebook", "captures.jsonl"] => {
@@ -160,6 +176,13 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
             _ => bail!("unexpected entry in interchange folder: {rel}"),
         }
     })?;
+
+    if let (Some(manifest_scope), Some(kit_scope)) = (&manifest_scope, &kit_scope) {
+        if manifest_scope != kit_scope {
+            bail!("kit.json scope conflicts with byron.json export_scope; import refused");
+        }
+    }
+    let imported_scope = manifest_scope.or(kit_scope).unwrap_or(Scope::Author);
 
     // ---- typed rows ----
     let entities: Vec<Entity> = jsonl
@@ -459,11 +482,32 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
     // ---- apply atomically: any failure rolls the whole import back ----
     let report = store
         .atomic(|s| {
+            if !imported_scope.is_author() && has_author_data(s)? {
+                return Err(CoreError::Other(
+                    "Cannot merge a scoped kit into an existing author project: it may contain clipped prose and redacted canon. Import an Author archive, use a separate empty project, or return translator notes through review.".into()
+                ));
+            }
             apply_staged(s, &staged)
                 .map_err(|e| CoreError::Other(format!("import apply failed: {e:#}")))
         })
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(report)
+}
+
+// Run inside the same import transaction so refusal cannot race with apply.
+fn has_author_data(store: &Store) -> std::result::Result<bool, CoreError> {
+    let scope = &Scope::Author;
+    Ok(!store.scenes(scope)?.is_empty()
+        || !store.chunks(scope, None)?.is_empty()
+        || !store.entities(scope, None)?.is_empty()
+        || !store.aliases(scope, None)?.is_empty()
+        || !store.facts(scope, None, None)?.is_empty()
+        || !store.threads(scope, true)?.is_empty()
+        || !store.nodes(scope, None)?.is_empty()
+        || !store.phases(scope, None)?.is_empty()
+        || !store.markers(scope, None)?.is_empty()
+        || !store.notebook(scope)?.is_empty()
+        || !store.proposal_records(scope)?.is_empty())
 }
 
 /// Apply every staged row inside the caller's transaction. All errors are

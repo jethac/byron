@@ -491,6 +491,7 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
 
     // ---- byron.json (manifest; genericisation lexicon rides along) ----
     let mut extensions = serde_json::Map::new();
+    extensions.insert("export_scope".to_string(), serde_json::to_value(scope)?);
     if !generic_names.is_empty() {
         extensions.insert(
             "generic_names".to_string(),

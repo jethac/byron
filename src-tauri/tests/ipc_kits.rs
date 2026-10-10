@@ -559,3 +559,39 @@ fn checkpoint_keeps_live_sqlite_wal_visible_to_other_processes() {
         "mutation after checkpoint and child close must remain durable and externally visible"
     );
 }
+
+#[test]
+fn scoped_kit_import_cannot_truncate_live_author_prose() {
+    let dir = tempfile::tempdir().unwrap();
+    let application = app();
+    let view = tauri::WebviewWindowBuilder::new(
+        &application,
+        "main",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .build()
+    .unwrap();
+    let scene = seed(&view, &dir.path().join("project"));
+    let full_text = format!(
+        "{}end.\n\nHidden later paragraph — 東京.",
+        "Visible ".repeat(400)
+    );
+    invoke(&view, "save_scene", json!({"id":scene,"text":full_text})).unwrap();
+    let kit = dir.path().join("reader-kit");
+    invoke(
+        &view,
+        "export_kit",
+        json!({"scope":"reader","upto":"1.1.1.1","out":kit}),
+    )
+    .unwrap();
+    let clipped =
+        std::fs::read_to_string(kit.join("prose/book-01/ch-000001/scene-0001.md")).unwrap();
+    assert!(!clipped.contains("Hidden later"));
+    let before = invoke(&view, "get_snapshot", json!({})).unwrap();
+    let error = invoke(&view, "import_kit", json!({"path":kit})).unwrap_err();
+    assert!(
+        error.as_str().unwrap().contains("Author archive"),
+        "got {error}"
+    );
+    assert_eq!(invoke(&view, "get_snapshot", json!({})).unwrap(), before);
+}
