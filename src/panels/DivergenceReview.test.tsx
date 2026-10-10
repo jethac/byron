@@ -381,4 +381,44 @@ describe('DivergenceReview delayed responses', () => {
     expect(useDivergenceStore.getState().report).toBeNull();
     expect(useDivergenceStore.getState().status).toBe('idle');
   });
+
+  it('re-enables compare after a record supersedes a pending compare and fails', async () => {
+    const { fn: readyFn } = fakeInvoke(() => report([changedRow]));
+    setDivergenceApi(new DivergenceApi(readyFn));
+    hydrateFixit();
+    render(<DivergenceReview />);
+    fireEvent.click(screen.getByRole('button', { name: /compare with reference/i }));
+    await screen.findAllByText(/fact-status/);
+
+    let resolveCompare!: (value: DivergenceReport) => void;
+    const pendingCompare = new Promise<DivergenceReport>((done) => { resolveCompare = done; });
+    const { fn } = fakeInvoke((cmd) => {
+      if (cmd === 'compare_divergences') return pendingCompare;
+      throw 'The compared source or working fact fact-status changed since the comparison was taken';
+    });
+    setDivergenceApi(new DivergenceApi(fn));
+
+    // Auto-refresh style compare in flight while the stale rows are still
+    // shown; the author records on them and the backend refuses as stale.
+    fireEvent.click(screen.getByRole('button', { name: /compare with reference/i }));
+    fireEvent.change(screen.getByLabelText(/decision reason for fact-status/i), {
+      target: { value: 'Intentional rescue arc.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /record as intentional/i }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/changed since/);
+
+    // The superseded compare response arrives late; it must not revive.
+    await act(async () => { resolveCompare(report([{ ...changedRow, fact_id: 'fact-late' }])); });
+
+    const compareButton = screen.getByRole('button', {
+      name: /compare with reference/i,
+    }) as HTMLButtonElement;
+    expect(compareButton.disabled).toBe(false);
+    const recordButton = screen.getByRole('button', {
+      name: /record as intentional/i,
+    }) as HTMLButtonElement;
+    expect(recordButton.disabled).toBe(false);
+    expect(useDivergenceStore.getState().status).not.toBe('loading');
+  });
 });

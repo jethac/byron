@@ -159,3 +159,104 @@ describe('divergence request identity', () => {
     expect(useDivergenceStore.getState().error).toMatch(/project/i);
   });
 });
+
+describe('divergence transient ownership (record/compare races)', () => {
+  it('a failed record during a pending compare settles the loading state and allows a fresh retry', async () => {
+    const { fn: readyFn } = fakeInvoke(() => report('Earlier compare'));
+    setDivergenceApi(new DivergenceApi(readyFn));
+    await useDivergenceStore.getState().compare();
+    expect(useDivergenceStore.getState().status).toBe('ready');
+
+    let resolveCompare!: (value: DivergenceReport) => void;
+    const pendingCompare = new Promise<DivergenceReport>((done) => { resolveCompare = done; });
+    const { fn } = fakeInvoke((cmd) => {
+      if (cmd === 'compare_divergences') return pendingCompare;
+      throw 'The compared source or working fact fact-status changed since the comparison was taken';
+    });
+    setDivergenceApi(new DivergenceApi(fn));
+
+    // Auto-refresh style compare in flight while the old report is shown…
+    const compareOp = useDivergenceStore.getState().compare();
+    expect(useDivergenceStore.getState().status).toBe('loading');
+    // …and the author records on the visible rows; the record fails.
+    const recordOp = useDivergenceStore.getState().record(decision);
+    // The superseded compare response arrives late and must be dropped.
+    resolveCompare(report('Late superseded compare'));
+    expect(await recordOp).toBe(false);
+    expect(await compareOp).toBe(false);
+
+    const state = useDivergenceStore.getState();
+    expect(state.status).not.toBe('loading');
+    expect(state.status).toBe('ready');
+    expect(state.working).toBe(false);
+    expect(state.error).toContain('changed since');
+    expect(state.report?.source_title).toBe('Earlier compare');
+
+    // A fresh compare retry after the failed record succeeds and becomes current.
+    const { fn: retryFn } = fakeInvoke(() => report('Fresh retry'));
+    setDivergenceApi(new DivergenceApi(retryFn));
+    expect(await useDivergenceStore.getState().compare()).toBe(true);
+    expect(useDivergenceStore.getState().report?.source_title).toBe('Fresh retry');
+  });
+
+  it('a delayed record response dropped by a newer compare settles the busy flag and yields to the compare', async () => {
+    let resolveRecord!: (value: DivergenceReport) => void;
+    let resolveCompare!: (value: DivergenceReport) => void;
+    const pendingRecord = new Promise<DivergenceReport>((done) => { resolveRecord = done; });
+    const pendingCompare = new Promise<DivergenceReport>((done) => { resolveCompare = done; });
+    setDivergenceApi(new DivergenceApi(fakeInvoke((cmd) => (
+      cmd === 'record_divergence_decision' ? pendingRecord : pendingCompare
+    )).fn));
+
+    const recordOp = useDivergenceStore.getState().record(decision);
+    expect(useDivergenceStore.getState().working).toBe(true);
+    const compareOp = useDivergenceStore.getState().compare();
+    expect(useDivergenceStore.getState().status).toBe('loading');
+
+    resolveRecord(report('Late record result'));
+    expect(await recordOp).toBe(false);
+    expect(useDivergenceStore.getState().working).toBe(false);
+    expect(useDivergenceStore.getState().status).toBe('loading');
+    resolveCompare(report('Newer compare'));
+    expect(await compareOp).toBe(true);
+    const state = useDivergenceStore.getState();
+    expect(state.status).toBe('ready');
+    expect(state.report?.source_title).toBe('Newer compare');
+    expect(state.working).toBe(false);
+  });
+
+  it('an old record response never clears a newer record in flight', async () => {
+    let resolveFirst!: (value: DivergenceReport) => void;
+    let resolveSecond!: (value: DivergenceReport) => void;
+    const pendingFirst = new Promise<DivergenceReport>((done) => { resolveFirst = done; });
+    const pendingSecond = new Promise<DivergenceReport>((done) => { resolveSecond = done; });
+    let n = 0;
+    const { fn } = fakeInvoke(() => (n++ === 0 ? pendingFirst : pendingSecond));
+    setDivergenceApi(new DivergenceApi(fn));
+
+    const first = useDivergenceStore.getState().record(decision);
+    const second = useDivergenceStore.getState().record(decision);
+    resolveFirst(report('First record result'));
+    expect(await first).toBe(false);
+    expect(useDivergenceStore.getState().working).toBe(true);
+    resolveSecond(report('Second record'));
+    expect(await second).toBe(true);
+    expect(useDivergenceStore.getState().working).toBe(false);
+    expect(useDivergenceStore.getState().report?.source_title).toBe('Second record');
+  });
+
+  it('a dropped record response for a switched project never resurrects the old project', async () => {
+    let resolveRecord!: (value: DivergenceReport) => void;
+    const pendingRecord = new Promise<DivergenceReport>((done) => { resolveRecord = done; });
+    setDivergenceApi(new DivergenceApi(fakeInvoke(() => pendingRecord).fn));
+    const operation = useDivergenceStore.getState().record(decision);
+    useProjectStore.getState().hydrate(emptySnapshot({project:{path:'/tmp/other.byron',title:'Other',kind:'fix_it',source_path:'/tmp/other-reference.byron'}}));
+    resolveRecord(report('Old project record'));
+    expect(await operation).toBe(false);
+    const state = useDivergenceStore.getState();
+    expect(state.report).toBeNull();
+    expect(state.status).toBe('idle');
+    expect(state.working).toBe(false);
+    expect(state.error).toBeNull();
+  });
+});
