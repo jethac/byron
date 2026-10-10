@@ -13,6 +13,8 @@ import { useProjectStore } from '../stores/projectStore';
 import { getApi } from '../stores/apiHolder';
 import { writingPositionFromInput, sortScenesByPosition } from '../lib/canon';
 import { positionLabel, type MarkerKind, type Scene } from '@contract/snapshot';
+import { PlanContext } from './PlanContext';
+import { MarkerLinkFields } from './MarkerLinkFields';
 
 const MARKER_KIND_OPTIONS: { value: MarkerKind; label: string }[] = [
   { value: 'foreshadow', label: 'Foreshadow' },
@@ -56,6 +58,8 @@ export function DeskPanel() {
   const [noteBody, setNoteBody] = useState('');
   const [markerKind, setMarkerKind] = useState<MarkerKind>('note');
   const [markerNote, setMarkerNote] = useState('');
+  const [markerThread, setMarkerThread] = useState('');
+  const [markerFact, setMarkerFact] = useState('');
   const [markerError, setMarkerError] = useState<string | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -143,12 +147,18 @@ export function DeskPanel() {
         end: current.selectionEnd,
         kind: markerKind,
         note: markerNote,
-        thread: null,
-        fact: null,
+        // Explicit author link choices (#100); the backend refuses
+        // dangling ids either way.
+        thread: markerThread || null,
+        fact: markerFact || null,
         proposal_id: null,
       }),
     ).then((ok) => {
-      if (ok) setMarkerNote('');
+      if (ok) {
+        setMarkerNote('');
+        setMarkerThread('');
+        setMarkerFact('');
+      }
     });
   };
 
@@ -239,6 +249,7 @@ export function DeskPanel() {
                 Save failed: {saveError}. Your text is kept — try saving again.
               </p>
             )}
+            {snapshot && <PlanContext snapshot={snapshot} position={active.position} />}
             <div className="stack annotate">
               <h4>Mark a selection</h4>
               <div className="row">
@@ -255,6 +266,17 @@ export function DeskPanel() {
                   placeholder="why this matters"
                 />
               </div>
+              {snapshot && (
+                <MarkerLinkFields
+                  snapshot={snapshot}
+                  thread={markerThread}
+                  fact={markerFact}
+                  onChange={(next) => {
+                    setMarkerThread(next.thread);
+                    setMarkerFact(next.fact);
+                  }}
+                />
+              )}
               {markerError && <p role="alert" className="error-line">{markerError}</p>}
               <Button
                 type="button"
@@ -265,7 +287,8 @@ export function DeskPanel() {
               </Button>
               <p className="muted">
                 Selects exactly what is highlighted in the editor above. Unsaved changes are saved
-                first; a failed save blocks the marker so prose and anchors always agree.
+                first; a failed save blocks the marker so prose and anchors always agree. The
+                thread/fact choices are explicit and validated by the backend.
               </p>
             </div>
           </>

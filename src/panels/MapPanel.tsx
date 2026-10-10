@@ -1,8 +1,9 @@
 /**
  * Map: the plan tree plus manual plan editing (upsert_plan) and voice
- * phases (upsert_phase). Plan facts/threads linking and synopsising remain
- * backend-pending; authoritative span/cycle validation stays in the facade
- * and its errors are surfaced verbatim.
+ * phases (upsert_phase). Thread and fact links are explicit author choices
+ * made here (issue #100); synopsising stays backend-pending. Authoritative
+ * span/cycle/link validation stays in the facade and its errors are
+ * surfaced verbatim.
  */
 import { useState } from 'react';
 import { Button, Checkbox, Input, Select, Textarea } from '@jethac/tools-frontend-stack/ui';
@@ -10,6 +11,8 @@ import { useProjectStore } from '../stores/projectStore';
 import { getApi } from '../stores/apiHolder';
 import { ulid } from '../lib/ulid';
 import { parsePositionInput } from '../lib/canon';
+import { planLinkSummary } from '../lib/planContext';
+import { PlanLinkEditor, type PlanLinkSelection } from './PlanLinkEditor';
 import type { NodeStatus, PlanNode, VoicePhase } from '@contract/snapshot';
 
 const NODE_STATUS_OPTIONS: { value: NodeStatus; label: string }[] = [
@@ -25,10 +28,19 @@ function spanLabel(node: PlanNode): string {
   return until ? `${fromKey} → ${until.book}.${until.chapter}.${until.scene}` : `${fromKey} → open-ended`;
 }
 
-function PlanBranch({ node, nodes, onEdit }: { node: PlanNode; nodes: PlanNode[]; onEdit: (node: PlanNode) => void }) {
-  const children = nodes
+function PlanBranch({
+  node,
+  snapshot,
+  onEdit,
+}: {
+  node: PlanNode;
+  snapshot: NonNullable<ReturnType<typeof useProjectStore.getState>['snapshot']>;
+  onEdit: (node: PlanNode) => void;
+}) {
+  const children = snapshot.plans
     .filter((n) => n.parent === node.id)
     .sort((a, b) => a.order - b.order);
+  const links = planLinkSummary(snapshot, node);
   return (
     <li>
       <div>
@@ -40,11 +52,20 @@ function PlanBranch({ node, nodes, onEdit }: { node: PlanNode; nodes: PlanNode[]
           {node.status} · {spanLabel(node)}
           {node.summary ? ` — ${node.summary}` : ' — no summary yet'}
         </span>
+        {links.threads.length > 0 && (
+          <span className="muted"> · threads: {links.threads.join(', ')}</span>
+        )}
+        {links.factsToEstablish.length > 0 && (
+          <span className="muted"> · establish: {links.factsToEstablish.join(', ')}</span>
+        )}
+        {links.factsToPlant.length > 0 && (
+          <span className="muted"> · plant: {links.factsToPlant.join(', ')}</span>
+        )}
       </div>
       {children.length > 0 && (
         <ul>
           {children.map((child) => (
-            <PlanBranch key={child.id} node={child} nodes={nodes} onEdit={onEdit} />
+            <PlanBranch key={child.id} node={child} snapshot={snapshot} onEdit={onEdit} />
           ))}
         </ul>
       )}
@@ -61,10 +82,12 @@ interface PlanFormState {
   until: string;
   summary: string;
   status: NodeStatus;
+  /** Explicit author link choices (issue #100). */
+  links: PlanLinkSelection;
   /**
    * The record as loaded for editing. Fields the form does not expose
-   * (synopsis, synopsis provenance, thread/fact links) re-emit from here
-   * verbatim so an edit can never erase them.
+   * (synopsis, synopsis provenance) re-emit from here verbatim so an edit
+   * can never erase them.
    */
   original: PlanNode | null;
 }
@@ -78,6 +101,7 @@ const EMPTY_PLAN: PlanFormState = {
   until: '',
   summary: '',
   status: 'planned',
+  links: { threads: [], factsToEstablish: [], factsToPlant: [] },
   original: null,
 };
 
@@ -92,6 +116,11 @@ function planToForm(node: PlanNode): PlanFormState {
     until: until ? `${until.book}.${until.chapter}.${until.scene}` : '',
     summary: node.summary,
     status: node.status,
+    links: {
+      threads: [...node.threads],
+      factsToEstablish: [...node.facts_to_establish],
+      factsToPlant: [...node.facts_to_plant],
+    },
     original: node,
   };
 }
@@ -153,9 +182,10 @@ export function MapPanel() {
       // Fields without form controls keep the loaded record verbatim.
       synopsis: planForm.original?.synopsis ?? null,
       synopsis_provenance: planForm.original?.synopsis_provenance ?? null,
-      threads: planForm.original ? [...planForm.original.threads] : [],
-      facts_to_establish: planForm.original ? [...planForm.original.facts_to_establish] : [],
-      facts_to_plant: planForm.original ? [...planForm.original.facts_to_plant] : [],
+      // Links are explicit author choices made in the editor (issue #100).
+      threads: planForm.links.threads,
+      facts_to_establish: planForm.links.factsToEstablish,
+      facts_to_plant: planForm.links.factsToPlant,
       status: planForm.status,
     };
     const ok = await apply(() => getApi().upsertPlan(node));
@@ -204,7 +234,7 @@ export function MapPanel() {
           <PlanBranch
             key={root.id}
             node={root}
-            nodes={snapshot.plans}
+            snapshot={snapshot}
             onEdit={(node) => setPlanForm(planToForm(node))}
           />
         ))}
@@ -260,6 +290,11 @@ export function MapPanel() {
           onChange={(e) => setPlanForm({ ...planForm, summary: e.target.value })}
           rows={2}
         />
+        <PlanLinkEditor
+          snapshot={snapshot}
+          selected={planForm.links}
+          onChange={(links) => setPlanForm({ ...planForm, links })}
+        />
         {planError && <p role="alert" className="error-line">{planError}</p>}
         <div className="row">
           <Button type="button" onClick={() => void savePlan()} disabled={mutating}>
@@ -272,8 +307,8 @@ export function MapPanel() {
           )}
         </div>
         <p className="muted">
-          Manual planning first: nodes, parents, spans and summaries. Fact/thread linking and
-          synopsising arrive with later services; validation stays in the backend.
+          Manual planning first: nodes, parents, spans, summaries and explicit thread/fact links.
+          Synopsising arrives with later services; validation stays in the backend.
         </p>
       </section>
 

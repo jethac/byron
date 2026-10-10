@@ -4,8 +4,8 @@ import { MapPanel } from './MapPanel';
 import { useProjectStore } from '../stores/projectStore';
 import { setApi } from '../stores/apiHolder';
 import { apiWith } from '../lib/ipc';
-import { resetProjectStore, emptySnapshot, fakeInvoke } from '../test/fixtures';
-import type { PlanNode, VoicePhase } from '@contract/snapshot';
+import { resetProjectStore, emptySnapshot, fakeInvoke, makeThread, makeFact } from '../test/fixtures';
+import type { Fact, PlanNode, Thread, VoicePhase } from '@contract/snapshot';
 
 const ROOT: PlanNode = {
   id: 'P1',
@@ -22,12 +22,18 @@ const ROOT: PlanNode = {
   status: 'planned',
 };
 
-function hydrate(plans: PlanNode[] = [], phases: VoicePhase[] = []) {
+function hydrate(
+  plans: PlanNode[] = [],
+  phases: VoicePhase[] = [],
+  extra: { threads?: Thread[]; facts?: Fact[] } = {},
+) {
   useProjectStore.getState().hydrate(
     emptySnapshot({
       entities: [{ id: 'E1', kind: 'character', canonical: 'Idris', notes: '' }],
       plans,
       phases,
+      threads: extra.threads ?? [],
+      facts: extra.facts ?? [],
     }),
   );
 }
@@ -150,6 +156,74 @@ describe('MapPanel plan editing', () => {
     expect(plan.facts_to_establish).toEqual(['F1']);
     expect(plan.facts_to_plant).toEqual(['F2', 'F3']);
     expect(plan.status).toBe('planned');
+  });
+});
+
+describe('MapPanel plan links', () => {
+  it('attaches explicit thread and fact links through the plan editor', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    hydrate(
+      [],
+      [],
+      {
+        threads: [makeThread({ id: 'T1', title: 'Repair arc', status: 'bunny' })],
+        facts: [
+          makeFact({
+            id: 'F1',
+            subject: 'E1',
+            predicate: 'status',
+            object: { literal: 'grounded' },
+            true_from: { book: 1, chapter: 1, scene: 0 },
+            revealed_at: { book: 1, chapter: 1, scene: 0 },
+          }),
+        ],
+      },
+    );
+    render(<MapPanel />);
+    fireEvent.change(screen.getByLabelText(/plan label/i), { target: { value: 'Arc One' } });
+    fireEvent.change(screen.getByLabelText(/^plan span from/i), { target: { value: '1.1.0' } });
+    fireEvent.click(screen.getByRole('checkbox', { name: /repair arc/i }));
+    const factBoxes = screen.getAllByRole('checkbox', { name: /status: grounded/i });
+    fireEvent.click(factBoxes[0]!);
+    fireEvent.click(factBoxes[1]!);
+    fireEvent.click(screen.getByRole('button', { name: /add plan node/i }));
+    await waitFor(() => expect(calls.length).toBe(1));
+    expect(calls[0]?.cmd).toBe('upsert_plan');
+    const plan = calls[0]?.args?.plan as PlanNode;
+    expect(plan.threads).toEqual(['T1']);
+    expect(plan.facts_to_establish).toEqual(['F1']);
+    expect(plan.facts_to_plant).toEqual(['F1']);
+  });
+
+  it('shows linked threads and facts in the plan tree', () => {
+    hydrate(
+      [
+        {
+          ...ROOT,
+          threads: ['T1'],
+          facts_to_establish: ['F1'],
+        },
+      ],
+      [],
+      {
+        threads: [makeThread({ id: 'T1', title: 'Repair arc', status: 'bunny' })],
+        facts: [
+          makeFact({
+            id: 'F1',
+            subject: 'E1',
+            predicate: 'status',
+            object: { literal: 'grounded' },
+            true_from: { book: 1, chapter: 1, scene: 0 },
+            revealed_at: { book: 1, chapter: 1, scene: 0 },
+          }),
+        ],
+      },
+    );
+    render(<MapPanel />);
+    // Links appear in the tree (and as editor choices).
+    expect(screen.getAllByText(/Repair arc/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/status: grounded/).length).toBeGreaterThan(0);
   });
 });
 

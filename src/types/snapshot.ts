@@ -261,7 +261,12 @@ export interface CreateSeriesParams {
   kind: ProjectKind;
 }
 
-/** Params for `mark_selection(selection)`: DOM UTF-16 offsets. */
+/** Params for `mark_selection(selection)`: DOM UTF-16 offsets.
+ *
+ * On a reattachment (`proposal_id` set) `thread`/`fact` `Some(id)`
+ * explicitly replaces that link, `null` keeps the original, and the
+ * matching `clear_*` flag explicitly removes it. Both a link and its clear
+ * flag are refused by the backend. New markers ignore the clear flags. */
 export interface MarkerSelectionParams {
   scene_id: SceneId;
   start: number;
@@ -271,6 +276,8 @@ export interface MarkerSelectionParams {
   thread?: ThreadId | null;
   fact?: FactId | null;
   proposal_id?: string | null;
+  clear_thread?: boolean;
+  clear_fact?: boolean;
 }
 
 /** Params for `create_scene(title, position)`. */
