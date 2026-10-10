@@ -3,11 +3,11 @@
  * comparison with explicit decision recording. Uses an injected divergence
  * API; every claim is about what the component sends and renders.
  */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { DivergenceReview } from './DivergenceReview';
 import { useProjectStore } from '../stores/projectStore';
-import { resetDivergenceStore } from '../stores/divergenceStore';
+import { resetDivergenceStore, useDivergenceStore } from '../stores/divergenceStore';
 import { resetDivergenceApi, setDivergenceApi } from '../lib/divergenceApi';
 import { DivergenceApi } from '../lib/divergenceApi';
 import type { DivergenceReport, DivergenceRow } from '../lib/divergenceApi';
@@ -353,5 +353,32 @@ describe('DivergenceReview', () => {
       expect(calls.filter((c) => c.cmd === 'record_divergence_decision').length).toBe(2),
     );
     await screen.findByText('Decision: intentional');
+  });
+});
+
+
+describe('DivergenceReview delayed responses', () => {
+  it('invalidates a pending comparison when the panel unmounts', async () => {
+    hydrateFixit();
+    let resolve!: (value: DivergenceReport) => void;
+    setDivergenceApi(new DivergenceApi(fakeInvoke(() => new Promise<DivergenceReport>((done) => {resolve = done;})).fn));
+    const view = render(<DivergenceReview />);
+    fireEvent.click(screen.getByRole('button', {name:/compare with reference/i}));
+    await act(async () => {view.unmount(); resolve(report([]));});
+    expect(useDivergenceStore.getState().report).toBeNull();
+    expect(useDivergenceStore.getState().status).toBe('idle');
+  });
+
+  it('never labels an old pending comparison as the newly opened fix-it', async () => {
+    hydrateFixit();
+    let resolve!: (value: DivergenceReport) => void;
+    setDivergenceApi(new DivergenceApi(fakeInvoke(() => new Promise<DivergenceReport>((done) => {resolve = done;})).fn));
+    render(<DivergenceReview />);
+    fireEvent.click(screen.getByRole('button', {name:/compare with reference/i}));
+    act(() => useProjectStore.getState().hydrate(emptySnapshot({project:{path:'/tmp/new-fixit.byron',title:'New fix-it',kind:'fix_it',source_path:'/tmp/new-source.byron'}})));
+    await act(async () => {resolve(report([], {source_title:'Old source must not appear'}));});
+    expect(screen.queryByText(/Old source must not appear/)).toBeNull();
+    expect(useDivergenceStore.getState().report).toBeNull();
+    expect(useDivergenceStore.getState().status).toBe('idle');
   });
 });

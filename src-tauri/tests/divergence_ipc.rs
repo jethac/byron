@@ -1,9 +1,5 @@
-//! Real IPC exercises for divergence comparison and decision recording
-//! (issue #95). Runs the actual registered Tauri invoke handlers against
-//! on-disk SQLite. The divergence command module is included via `#[path]`
-//! behind a `commands` shim because `lib.rs`/`main.rs` registration is
-//! coordinator-owned; the file compiles unchanged once the coordinator
-//! registers it.
+//! Divergence workflows exercise the same production command registry as
+//! the desktop, with mock Tauri transport and real on-disk SQLite.
 
 use byron_lib::commands::*;
 use serde_json::{json, Value};
@@ -13,16 +9,6 @@ use tauri::{
     webview::InvokeRequest,
     WebviewWindow,
 };
-
-mod commands {
-    pub use byron_lib::commands::*;
-}
-#[path = "../src/divergence_commands.rs"]
-pub mod divergence_commands;
-
-#[allow(unused_imports)]
-use commands::*;
-use divergence_commands::{compare_divergences, record_divergence_decision};
 
 fn invoke(view: &WebviewWindow<MockRuntime>, command: &str, body: Value) -> Result<Value, Value> {
     get_ipc_response(
@@ -55,19 +41,7 @@ fn real_ipc_compares_fixit_against_reference_and_records_decisions() {
     let fork = dir.path().join("fixit.byron");
     let app = mock_builder()
         .manage(StudioState::new())
-        .invoke_handler(tauri::generate_handler![
-            create_series,
-            create_scene,
-            save_scene,
-            upsert_entity,
-            upsert_fact,
-            fork_series,
-            open_series,
-            close_series,
-            get_snapshot,
-            compare_divergences,
-            record_divergence_decision
-        ])
+        .invoke_handler(byron_lib::invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -212,19 +186,7 @@ fn real_ipc_rejects_stale_versions_and_missing_source_without_losing_work() {
     let fork = dir.path().join("fixit.byron");
     let app = mock_builder()
         .manage(StudioState::new())
-        .invoke_handler(tauri::generate_handler![
-            create_series,
-            create_scene,
-            save_scene,
-            upsert_entity,
-            upsert_fact,
-            fork_series,
-            open_series,
-            close_series,
-            get_snapshot,
-            compare_divergences,
-            record_divergence_decision
-        ])
+        .invoke_handler(byron_lib::invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -345,18 +307,7 @@ fn real_ipc_fork_of_fixit_marks_copied_decision_stale_for_new_reference() {
     let fixit2 = dir.path().join("fixit2.byron");
     let app = mock_builder()
         .manage(StudioState::new())
-        .invoke_handler(tauri::generate_handler![
-            create_series,
-            create_scene,
-            save_scene,
-            upsert_entity,
-            upsert_fact,
-            fork_series,
-            open_series,
-            close_series,
-            compare_divergences,
-            record_divergence_decision
-        ])
+        .invoke_handler(byron_lib::invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -536,18 +487,7 @@ fn real_ipc_rejects_kind_collision_on_deterministic_record_id() {
     let fork = dir.path().join("fixit.byron");
     let app = mock_builder()
         .manage(StudioState::new())
-        .invoke_handler(tauri::generate_handler![
-            create_series,
-            create_scene,
-            upsert_entity,
-            upsert_fact,
-            fork_series,
-            open_series,
-            close_series,
-            get_snapshot,
-            compare_divergences,
-            record_divergence_decision
-        ])
+        .invoke_handler(byron_lib::invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())

@@ -124,12 +124,13 @@ export function DivergenceReview() {
 
   // A report belongs to the project it was compared against; drop it when a
   // different project is opened.
+  const workingPath = project?.path;
   useEffect(() => {
-    if (report && project && report.working_path !== project.path) {
-      clear();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project?.path]);
+    const current = useDivergenceStore.getState().report;
+    if (current && current.working_path !== workingPath) clear();
+    // Invalidate pending comparisons/records even when no report has arrived.
+    return () => clear();
+  }, [workingPath, clear]);
 
   // Manual canon changes make a loaded comparison outdated: refresh it
   // against the current facts. Only a previously successful comparison is
@@ -154,17 +155,18 @@ export function DivergenceReview() {
     );
   }
 
-  const rows = report?.rows ?? [];
+  const activeReport = report?.working_path === project.path ? report : null;
+  const rows = activeReport?.rows ?? [];
   const onRecord = (row: DivergenceRow, decisionStatus: 'accepted' | 'rejected', reason: string) => {
-    if (!report) return;
+    if (!activeReport) return;
     void record({
       fact_id: row.fact_id,
       status: decisionStatus,
       reason: reason.trim(),
       source_version: row.source_version,
       working_version: row.working_version,
-      source_path: report.source_path,
-      working_path: report.working_path,
+      source_path: activeReport.source_path,
+      working_path: activeReport.working_path,
     });
   };
 
@@ -187,15 +189,15 @@ export function DivergenceReview() {
           {error}
         </p>
       )}
-      {report && (
+      {activeReport && (
         <>
           <p className="muted">
-            <span>Reference (source)</span> {report.source_title} — {report.source_path}
+            <span>Reference (source)</span> {activeReport.source_title} — {activeReport.source_path}
           </p>
           <p className="muted">
-            <span>Fix-it (working)</span> {project.title} — {report.working_path}
+            <span>Fix-it (working)</span> {project.title} — {activeReport.working_path}
           </p>
-          <p className="muted">Compared {report.compared_at}.</p>
+          <p className="muted">Compared {activeReport.compared_at}.</p>
           {GROUPS.map(({ kind, title }) => {
             const group = rows.filter((r) => r.kind === kind);
             if (group.length === 0) return null;
@@ -213,7 +215,7 @@ export function DivergenceReview() {
                       {kind !== 'unchanged' && (
                         <DecisionBlock
                           row={row}
-                          reportSourcePath={report.source_path}
+                          reportSourcePath={activeReport.source_path}
                           onRecord={onRecord}
                           disabled={working}
                         />

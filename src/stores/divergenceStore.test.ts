@@ -10,7 +10,8 @@ import {
 } from './divergenceStore';
 import { resetDivergenceApi, setDivergenceApi } from '../lib/divergenceApi';
 import { DivergenceApi } from '../lib/divergenceApi';
-import { fakeInvoke } from '../test/fixtures';
+import { emptySnapshot, fakeInvoke } from '../test/fixtures';
+import { useProjectStore } from './projectStore';
 import type { DivergenceReport } from '../lib/divergenceApi';
 
 function report(title: string): DivergenceReport {
@@ -36,6 +37,7 @@ const decision = {
 beforeEach(() => {
   resetDivergenceApi();
   resetDivergenceStore();
+  useProjectStore.getState().hydrate(emptySnapshot({project:{path:'/tmp/fixit.byron',title:'Fix-it',kind:'fix_it',source_path:'/tmp/reference.byron'}}));
 });
 
 describe('divergenceStore', () => {
@@ -110,5 +112,50 @@ describe('divergenceStore', () => {
     const state = useDivergenceStore.getState();
     expect(state.status).toBe('idle');
     expect(state.report).toBeNull();
+  });
+});
+
+
+describe('divergence request identity', () => {
+  it('ignores a pending comparison after switching project', async () => {
+    let resolve!: (value: DivergenceReport) => void;
+    const pending = new Promise<DivergenceReport>((done) => { resolve = done; });
+    setDivergenceApi(new DivergenceApi(fakeInvoke(() => pending).fn));
+    const operation = useDivergenceStore.getState().compare();
+    useProjectStore.getState().hydrate(emptySnapshot({project:{path:'/tmp/other.byron',title:'Other',kind:'fix_it',source_path:'/tmp/other-reference.byron'}}));
+    resolve(report('Old reference'));
+    expect(await operation).toBe(false);
+    expect(useDivergenceStore.getState().report).toBeNull();
+    expect(useDivergenceStore.getState().status).toBe('idle');
+  });
+
+  it('does not revive a cleared report from an old response', async () => {
+    let resolve!: (value: DivergenceReport) => void;
+    setDivergenceApi(new DivergenceApi(fakeInvoke(() => new Promise<DivergenceReport>((done) => {resolve = done;})).fn));
+    const operation = useDivergenceStore.getState().compare();
+    useDivergenceStore.getState().clear();
+    resolve(report('Old reference'));
+    expect(await operation).toBe(false);
+    expect(useDivergenceStore.getState().report).toBeNull();
+  });
+
+  it('keeps the latest comparison when responses arrive out of order', async () => {
+    let resolve!: (value: DivergenceReport) => void;
+    setDivergenceApi(new DivergenceApi(fakeInvoke(() => new Promise<DivergenceReport>((done) => {resolve = done;})).fn));
+    const old = useDivergenceStore.getState().compare();
+    setDivergenceApi(new DivergenceApi(fakeInvoke(() => report('Latest reference')).fn));
+    expect(await useDivergenceStore.getState().compare()).toBe(true);
+    resolve(report('Older reference'));
+    expect(await old).toBe(false);
+    expect(useDivergenceStore.getState().report?.source_title).toBe('Latest reference');
+  });
+
+  it('refuses recording rows belonging to a different project before IPC', async () => {
+    const {fn,calls} = fakeInvoke(() => report('Wrong reference'));
+    setDivergenceApi(new DivergenceApi(fn));
+    useProjectStore.getState().hydrate(emptySnapshot({project:{path:'/tmp/other.byron',title:'Other',kind:'fix_it',source_path:'/tmp/other-reference.byron'}}));
+    expect(await useDivergenceStore.getState().record(decision)).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(useDivergenceStore.getState().error).toMatch(/project/i);
   });
 });
