@@ -47,17 +47,29 @@ Optional provider assistance is integrated in
 [#2](https://github.com/jethac/byron/issues/2): requests require an explicit preview
 and send, responses stay in scratch, and individual accepted facts remain proposed.
 Linux keys use persistent Secret Service storage; settings revisions and exact
-project/scene checks guard execution and acceptance. Packaged preview/send/scratch
-and author-edited notebook capture passed against a local synthetic HTTP fixture.
-That verification found a repeated-send request identity bug; its correction and
-remaining packaged assistance checks are pending. Thread lifecycle editing in
+project/scene checks guard execution and acceptance. Packaged preview/send/scratch,
+independent repeated-send notebook capture, cancellation, critique, and explicit
+extraction acceptance/rejection passed against a local synthetic HTTP fixture.
+The repeated-send request identity correction is integrated after independent
+review; saved prose and reference files stayed unchanged during those checks. Thread lifecycle editing in
 [#99](https://github.com/jethac/byron/issues/99) is integrated, including explicit
 bunny promotion and paid/dropped settlement. Packaged create/edit/promotion/
 settlement/reopen checks passed with saved prose and reference files unchanged.
-Crash recovery and safe checkpoint restore corrections remain in
-[#94](https://github.com/jethac/byron/issues/94). Translator-return review
-([#98](https://github.com/jethac/byron/issues/98)) and plan/marker links
-([#100](https://github.com/jethac/byron/issues/100)) remain delivery work.
+Translator-return review in [#98](https://github.com/jethac/byron/issues/98)
+and plan/marker links in [#100](https://github.com/jethac/byron/issues/100) are
+implemented in combined staging. Native import/review/replay/reopen and private
+Author archive roundtrip checks passed for translator notes; scoped kits exclude
+those notes and decisions. Native plan context, linked selection markers, and
+continuity checks passed. A separate future thread-settlement disclosure in
+past-bound kits remains under correction in #100.
+Crash recovery and safe checkpoint restore in
+[#94](https://github.com/jethac/byron/issues/94) passed native crash/restore/discard,
+changed-base, unavailable-journal, and new-folder history checks. Independent
+review and a remaining batched project-transition correction are active.
+The final requirements audit in [#93](https://github.com/jethac/byron/issues/93)
+found unsafe target-scene loading after Discard and switch, and stale save-failure
+ownership; both are assigned corrections. These findings prevent delivery
+acceptance despite the earlier combined test and build checks passing.
 The writing layout correction in
 [#96](https://github.com/jethac/byron/issues/96) is integrated after independent
 review: Desk uses the main area, and narrow Desk/Canon panes stack their controls.
@@ -69,6 +81,9 @@ documents include further planned functionality.
 This is a development checkout, not a completed release. Follow
 [#21](https://github.com/jethac/byron/issues/21) for desktop corrections and
 [#93](https://github.com/jethac/byron/issues/93) for independent review findings.
+
+See [Writing with Byron](docs/writing-with-byron.md) for the current manual canon,
+fix-it and writing workflow. Delivery verification remains active.
 
 ## Development
 
