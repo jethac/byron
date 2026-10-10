@@ -11,6 +11,7 @@ import { Button, Checkbox, Input, Select, Textarea } from '@jethac/tools-fronten
 import { useProjectStore } from '../stores/projectStore';
 import { getApi } from '../stores/apiHolder';
 import { ulid } from '../lib/ulid';
+import { DivergenceReview } from './DivergenceReview';
 import {
   aliasesAt,
   entityById,
@@ -623,6 +624,10 @@ export function CanonPanel() {
           <p className="muted">Select an entity to see its aliases and facts.</p>
         )}
         {storeError && <p role="alert" className="error-line">{storeError}</p>}
+      </section>
+
+      <section className="canon-divergence" aria-label="Divergences from reference">
+        <DivergenceReview />
       </section>
     </div>
   );

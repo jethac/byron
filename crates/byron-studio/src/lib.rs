@@ -5,7 +5,13 @@ pub use byron_core::{ids::*, model::*, Position, Scope, Store};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+mod divergences;
 mod selection;
+
+pub use divergences::{
+    DivergenceDecisionInput, DivergenceDecisionState, DivergenceKind, DivergenceReport,
+    DivergenceRow, DIVERGENCE_DECISION_KIND,
+};
 
 const VERSION: u32 = 1;
 

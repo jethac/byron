@@ -1,0 +1,201 @@
+/**
+ * Author-only review of intentional fix-it divergences (issue #95). Lives
+ * inside the Canon panel: compares the open fix-it project against its
+ * recorded reference source with clear REFERENCE / FIX-IT labels, and
+ * records explicit decisions (an intentional or not-intentional verdict
+ * with a required written reason) bound to the exact compared versions.
+ * Recording never changes canon, and manual canon editing above stays
+ * fully usable.
+ */
+import { useEffect, useState } from 'react';
+import { Button, Input } from '@jethac/tools-frontend-stack/ui';
+import { useProjectStore } from '../stores/projectStore';
+import { useDivergenceStore } from '../stores/divergenceStore';
+import { provenanceLine } from '../lib/canon';
+import type { DivergenceKind, DivergenceRow } from '../lib/divergenceApi';
+
+const GROUPS: { kind: DivergenceKind; title: string }[] = [
+  { kind: 'changed', title: 'Changed vs reference' },
+  { kind: 'added', title: 'Added in fix-it' },
+  { kind: 'removed', title: 'Removed from reference' },
+  { kind: 'unchanged', title: 'Unchanged' },
+];
+
+function factLine(fact: NonNullable<DivergenceRow['source']>): string {
+  const object =
+    'entity' in fact.object ? `entity ${fact.object.entity}` : fact.object.literal;
+  return `${fact.predicate}: ${object} · ${provenanceLine(fact)} · revealed at ${fact.revealed_at.book}.${fact.revealed_at.chapter}.${fact.revealed_at.scene}`;
+}
+
+function SideLine({
+  label,
+  fact,
+}: {
+  label: string;
+  fact: NonNullable<DivergenceRow['source']> | null | undefined;
+}) {
+  if (!fact) return null;
+  return (
+    <div className="divergence-side">
+      <span className="divergence-side-label">{label}</span>{' '}
+      <span className="divergence-side-fact">{factLine(fact)}</span>
+    </div>
+  );
+}
+
+function DecisionBlock({ row, onRecord, disabled }: {
+  row: DivergenceRow;
+  onRecord: (row: DivergenceRow, status: 'accepted' | 'rejected', reason: string) => void;
+  disabled: boolean;
+}) {
+  const [reason, setReason] = useState('');
+  const decision = row.decision;
+  const stale = decision?.stale === true;
+  return (
+    <div className="divergence-decision">
+      {decision && (
+        <p>
+          {stale ? (
+            <span className="divergence-stale">Decision stale</span>
+          ) : (
+            <span>Decision: {decision.status === 'accepted' ? 'intentional' : 'not intentional'}</span>
+          )}{' '}
+          <span className="divergence-decision-reason">{decision.reason}</span>{' '}
+          <span className="muted">(recorded {decision.recorded_at})</span>
+          {stale && (
+            <span className="muted">
+              {' '}
+              — the compared fact changed after this decision; compare again and re-record.
+            </span>
+          )}
+        </p>
+      )}
+      <Input
+        label={`Decision reason for ${row.fact_id}`}
+        value={reason}
+        onChange={(e) => setReason(e.target.value)}
+        placeholder="why this difference is intentional…"
+      />
+      <div className="row">
+        <Button
+          type="button"
+          disabled={disabled || !reason.trim()}
+          onClick={() => onRecord(row, 'accepted', reason)}
+        >
+          Record as intentional
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          disabled={disabled || !reason.trim()}
+          onClick={() => onRecord(row, 'rejected', reason)}
+        >
+          Record as unintentional
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+export function DivergenceReview() {
+  const snapshot = useProjectStore((s) => s.snapshot);
+  const report = useDivergenceStore((s) => s.report);
+  const status = useDivergenceStore((s) => s.status);
+  const error = useDivergenceStore((s) => s.error);
+  const working = useDivergenceStore((s) => s.working);
+  const compare = useDivergenceStore((s) => s.compare);
+  const record = useDivergenceStore((s) => s.record);
+  const clear = useDivergenceStore((s) => s.clear);
+
+  const project = snapshot?.project ?? null;
+  const isFork = project?.kind === 'fix_it' && !!project?.source_path;
+
+  // A report belongs to the project it was compared against; drop it when a
+  // different project is opened.
+  useEffect(() => {
+    if (report && project && report.working_path !== project.path) {
+      clear();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.path]);
+
+  if (!project) return null;
+
+  if (!isFork) {
+    return (
+      <p className="muted">
+        Only fix-it forks track a reference source; fork a fix-it from a reference project
+        to review divergences.
+      </p>
+    );
+  }
+
+  const rows = report?.rows ?? [];
+  const onRecord = (row: DivergenceRow, decisionStatus: 'accepted' | 'rejected', reason: string) => {
+    if (!report) return;
+    void record({
+      fact_id: row.fact_id,
+      status: decisionStatus,
+      reason: reason.trim(),
+      source_version: row.source_version,
+      working_version: row.working_version,
+      working_path: report.working_path,
+    });
+  };
+
+  return (
+    <div className="divergence-review">
+      <h4>Divergences from reference</h4>
+      <p className="muted">
+        Compare this fix-it against the reference it forked from and record why each
+        difference is intentional. Recording never changes canon.
+      </p>
+      <Button
+        type="button"
+        onClick={() => void compare()}
+        disabled={working || status === 'loading'}
+      >
+        Compare with reference
+      </Button>
+      {error && (
+        <p role="alert" className="error-line">
+          {error}
+        </p>
+      )}
+      {report && (
+        <>
+          <p className="muted">
+            <span>Reference (source)</span> {report.source_title} — {report.source_path}
+          </p>
+          <p className="muted">
+            <span>Fix-it (working)</span> {project.title} — {report.working_path}
+          </p>
+          <p className="muted">Compared {report.compared_at}.</p>
+          {GROUPS.map(({ kind, title }) => {
+            const group = rows.filter((r) => r.kind === kind);
+            if (group.length === 0) return null;
+            return (
+              <div key={kind} className="divergence-group">
+                <h5>
+                  {title} ({group.length})
+                </h5>
+                <ul>
+                  {group.map((row) => (
+                    <li key={row.fact_id} className="divergence-row" data-kind={row.kind}>
+                      <span className="divergence-fact-id">{row.fact_id}</span>
+                      <SideLine label="Reference" fact={row.source} />
+                      <SideLine label="Fix-it" fact={row.working} />
+                      {kind !== 'unchanged' && (
+                        <DecisionBlock row={row} onRecord={onRecord} disabled={working} />
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+        </>
+      )}
+    </div>
+  );
+}

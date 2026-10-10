@@ -1,6 +1,6 @@
 use crate::error::{Error, Result};
 use crate::schema::{MIGRATIONS, SCHEMA_VERSION};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 
 /// One SQLite database per series, WAL mode (TDD §8).
@@ -59,6 +59,49 @@ impl Store {
         let store = Self { conn };
         store.init()?;
         Ok(store)
+    }
+
+    /// Open an existing canon database strictly for reading (issue #95
+    /// source comparison). No init, no journal-mode write, no migrations:
+    /// suitable for inspecting a source project that must never be mutated.
+    /// The database must exist and already carry the supported schema
+    /// version; committed WAL pages of an actively edited source stay
+    /// visible because the connection is a plain read-only one (never
+    /// `immutable`).
+    pub fn open_read_only(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let conn =
+            Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| {
+                Error::Other(format!(
+                    "Source project database {} cannot be opened read-only: {e}",
+                    path.display()
+                ))
+            })?;
+        let store = Self { conn };
+        store.validate_read_only_schema()?;
+        Ok(store)
+    }
+
+    fn validate_read_only_schema(&self) -> Result<()> {
+        let has_meta: bool = self.conn.query_row(
+            "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='meta'",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_meta {
+            return Err(Error::Other(
+                "not a Byron canon database: the meta table is missing".into(),
+            ));
+        }
+        let version = self.schema_version()?;
+        if version != SCHEMA_VERSION {
+            return Err(Error::Other(format!(
+                "canon database schema version {version} cannot be read by this build's \
+                 read-only open (supported: {SCHEMA_VERSION}); open the project once in \
+                 Byron to upgrade it"
+            )));
+        }
+        Ok(())
     }
 
     fn init(&self) -> Result<()> {

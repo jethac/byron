@@ -302,6 +302,29 @@ describe('CanonPanel', () => {
     expect(alert).toHaveTextContent('canon store locked');
     expect((screen.getByLabelText(/entity name/i) as HTMLInputElement).value).toBe('Idris');
   });
+
+  it('keeps manual canon editing usable alongside the divergence review', async () => {
+    const { fn, calls } = fakeInvoke(() => emptySnapshot());
+    setApi(apiWith(fn));
+    useProjectStore.getState().hydrate(
+      emptySnapshot({
+        project: {
+          path: '/tmp/fixit.byron',
+          title: 'Fix-it',
+          kind: 'fix_it',
+          source_path: '/tmp/reference.byron',
+        },
+      }),
+    );
+    render(<CanonPanel />);
+    // The divergence review is present for a fix-it project…
+    expect(screen.getByRole('region', { name: /divergences from reference/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /compare with reference/i })).toBeTruthy();
+    // …and manual canon editing still works in the same panel.
+    fireEvent.change(screen.getByLabelText(/entity name/i), { target: { value: 'Idris' } });
+    fireEvent.click(screen.getByRole('button', { name: /add entity/i }));
+    await waitFor(() => expect(calls[0]?.cmd).toBe('upsert_entity'));
+  });
 });
 
 describe('CanonPanel fact metadata preservation', () => {
