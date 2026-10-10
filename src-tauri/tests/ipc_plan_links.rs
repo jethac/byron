@@ -53,20 +53,7 @@ fn real_ipc_plan_links_validate_reopen_and_marker_links() {
     let path = dir.path().join("story.byron");
     let app = mock_builder()
         .manage(StudioState::new())
-        .invoke_handler(tauri::generate_handler![
-            create_series,
-            open_series,
-            create_scene,
-            save_scene,
-            upsert_entity,
-            upsert_fact,
-            upsert_thread,
-            upsert_plan,
-            mark_selection,
-            check_series,
-            close_series,
-            get_snapshot
-        ])
+        .invoke_handler(byron_lib::invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -195,16 +182,7 @@ fn real_ipc_reattachment_link_keep_replace_clear_and_legacy_default() {
     let path = dir.path().join("story.byron");
     let app = mock_builder()
         .manage(StudioState::new())
-        .invoke_handler(tauri::generate_handler![
-            create_series,
-            create_scene,
-            save_scene,
-            upsert_entity,
-            upsert_fact,
-            upsert_thread,
-            mark_selection,
-            get_snapshot
-        ])
+        .invoke_handler(byron_lib::invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
