@@ -8,6 +8,7 @@ members = [
     "crates/byron-embed",
     "crates/byron-cli",
     "crates/byron-studio",
+    "src-tauri",
 ]
 
 [workspace.package]

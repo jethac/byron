@@ -1,5 +1,6 @@
 [package]
 name = "byron"
+default-run = "byron-desktop"
 version = "0.1.0"
 description = "Byron - author studio for serialized fiction"
 authors = ["Byron Contributors"]
@@ -35,6 +36,10 @@ anyhow = "1"
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
-# This crate is its own workspace on purpose: the byron root workspace must
-# not change for the desktop shell, and src-tauri does not belong to it.
-[workspace]
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+tempfile = "3"
+
+[[bin]]
+name = "byron-desktop"
+path = "src/main.rs"

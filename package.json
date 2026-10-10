@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@jethac/tools-frontend-stack": "github:splatterfacegames/jethaforge#239eb1fb6161640ff4adf39b5d66a2a6f7d20664",
-    "@tauri-apps/api": "2.11.1",
+    "@tauri-apps/api": "2.12.2",
     "@tauri-apps/plugin-dialog": "2.8.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",
@@ -29,7 +29,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
-    "@tauri-apps/cli": "2.11.1",
+    "@tauri-apps/cli": "2.12.1",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "16.3.0",
     "@types/node": "^22.9.0",
