@@ -335,4 +335,106 @@ fn reattaching_an_edited_marker_preserves_its_id_and_note_and_closes_review() {
     assert_eq!(reattached.markers[0].note, "Keep this annotation");
     assert_eq!(reattached.markers[0].kind, MarkerKind::Foreshadow);
     assert!(reattached.proposals.is_empty());
+    assert!(!reattached
+        .findings
+        .iter()
+        .any(|f| f.rule == "marker_needs_review"));
+}
+
+#[test]
+fn continuity_runs_are_durable_and_replace_prior_results_without_duplicates() {
+    let d = tempdir().unwrap();
+    let path = d.path().join("story.byron");
+    let p = StudioProject::create(&path, "Story", "original").unwrap();
+    let e = Entity {
+        id: EntityId::new(),
+        kind: EntityKind::Character,
+        canonical: "Secret Pilot".into(),
+        notes: String::new(),
+    };
+    p.upsert_entity(e.clone()).unwrap();
+    p.upsert_alias(Alias {
+        id: AliasId::new(),
+        entity: e.id,
+        name: "Secret Pilot".into(),
+        known_from: Position::new(1, 5, 1),
+        known_until: None,
+        register: None,
+    })
+    .unwrap();
+    let snap = p.create_scene("One", "1.1.1").unwrap();
+    let id = snap.scenes[0].id.clone();
+    p.save_scene(&id, "Secret Pilot landed.").unwrap();
+    let first = p.check().unwrap();
+    let second = p.check().unwrap();
+    assert!(!first.findings.is_empty());
+    assert_eq!(first.findings.len(), second.findings.len());
+    assert_eq!(first.findings[0].id, second.findings[0].id);
+    drop(p);
+    let p = StudioProject::open(&path).unwrap();
+    assert_eq!(p.snapshot().unwrap().findings.len(), first.findings.len());
+    p.save_scene(&id, "A figure landed.").unwrap();
+    assert!(p.check().unwrap().findings.is_empty());
+}
+
+#[test]
+fn running_continuity_does_not_discard_pending_annotation_review() {
+    let d = tempdir().unwrap();
+    let p = StudioProject::create(&d.path().join("story.byron"), "Story", "original").unwrap();
+    let s = p.create_scene("One", "1.1.1").unwrap();
+    let id = s.scenes[0].id.clone();
+    p.save_scene(&id, "A promise.").unwrap();
+    p.mark_selection(MarkerSelection {
+        scene_id: id.clone(),
+        start: 2,
+        end: 9,
+        kind: MarkerKind::Foreshadow,
+        note: "Keep me".into(),
+        thread: None,
+        fact: None,
+        proposal_id: None,
+    })
+    .unwrap();
+    p.save_scene(&id, "A difficult promise.").unwrap();
+    let checked = p.check().unwrap();
+    assert_eq!(checked.proposals.len(), 1);
+    assert!(checked
+        .findings
+        .iter()
+        .any(|f| f.rule == "marker_needs_review"));
+    let rejected = p.reject_proposal(&checked.proposals[0].id).unwrap();
+    assert!(rejected.proposals.is_empty());
+    assert!(!rejected
+        .findings
+        .iter()
+        .any(|f| f.rule == "marker_needs_review"));
+}
+
+#[test]
+fn canon_supports_chapter_boundaries_and_pre_story_history() {
+    let d = tempdir().unwrap();
+    let p =
+        StudioProject::create(&d.path().join("reference.byron"), "Reference", "reference").unwrap();
+    let e = Entity {
+        id: EntityId::new(),
+        kind: EntityKind::Character,
+        canonical: "Pilot".into(),
+        notes: String::new(),
+    };
+    p.upsert_entity(e.clone()).unwrap();
+    p.upsert_alias(Alias {
+        id: AliasId::new(),
+        entity: e.id.clone(),
+        name: "Callsign".into(),
+        known_from: Position::chapter_start(1, 1),
+        known_until: None,
+        register: None,
+    })
+    .unwrap();
+    let mut f = fact(e.id, "active");
+    f.true_from = Position::new(1, 0, 0);
+    f.revealed_at = Position::chapter_start(1, 1);
+    let snap = p.upsert_fact(f).unwrap();
+    assert_eq!(snap.facts[0].true_from, Position::new(1, 0, 0));
+    assert_eq!(snap.aliases[0].known_from, Position::chapter_start(1, 1));
 }

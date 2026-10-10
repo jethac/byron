@@ -91,9 +91,8 @@ fn validate_kind(kind: &str) -> Result<()> {
 }
 
 fn validate_position(position: Position) -> Result<()> {
-    if position.book == 0 || position.chapter == 0 || position.scene == 0 || position.para.is_some()
-    {
-        bail!("A scene or canon position must be book.chapter.scene, starting at 1");
+    if position.para.is_some() {
+        bail!("Canon positions use book.chapter.scene, without a paragraph index");
     }
     Ok(())
 }
@@ -237,9 +236,37 @@ impl StudioProject {
         })
     }
 
+    /// Replace deterministic checker results while retaining private review warnings.
+    pub fn check(&self) -> Result<ProjectSnapshot> {
+        use byron_core::checker;
+        let findings = checker::check(&self.store, &Scope::Author)?;
+        let rules = [
+            checker::RULE_EARLY_REVEAL,
+            checker::RULE_CONTRADICTION,
+            checker::RULE_MISSED_BEAT,
+            checker::RULE_DROPPED_THREAD,
+            checker::RULE_OVERDUE_PAYOFF,
+        ];
+        self.store.atomic(|store| {
+            for previous in store.findings(&Scope::Author)? {
+                if rules.contains(&previous.rule.as_str()) {
+                    store.remove_finding(&previous.id)?;
+                }
+            }
+            for finding in &findings {
+                store.insert_finding(finding)?;
+            }
+            Ok(())
+        })?;
+        self.snapshot()
+    }
+
     pub fn create_scene(&self, title: &str, position: &str) -> Result<ProjectSnapshot> {
         let position = Position::parse(position)?;
         validate_position(position)?;
+        if position.book == 0 || position.scene == 0 {
+            bail!("Scenes require a positive book and scene number");
+        }
         if title.trim().is_empty() {
             bail!("Scene title is required");
         }
