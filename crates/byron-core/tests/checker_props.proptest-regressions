@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 2997d4eabaf5d98420f4bbd05017835644aa3584f3f9de6ee52b79466622eaf6 # shrinks to aliases = [], facts = [], threads = [], nodes = [], markers = [(None, Some(0))], scene_a = Position { book: 1, chapter: 0, scene: 0, para: None }, scene_b = Position { book: 1, chapter: 0, scene: 0, para: None }, text_a = "Alpha", text_b = "Alpha"
+cc ce302dfcd7a34ccd249e7ac27736a6cb56fcdc77d392a64d613d9570cc65ae63 # shrinks to aliases = [(0, 1, Position { book: 2, chapter: 6, scene: 0, para: None }, None), (1, 1, Position { book: 2, chapter: 6, scene: 0, para: None }, None)], facts = [], threads = [], nodes = [], markers = [], scene_a = Position { book: 1, chapter: 0, scene: 0, para: None }, scene_b = Position { book: 1, chapter: 0, scene: 0, para: None }, text_a = "Bee", text_b = "Alpha"

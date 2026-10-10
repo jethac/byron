@@ -186,6 +186,10 @@ pub fn check_with(store: &Store, scope: &Scope, opts: &CheckOpts) -> Result<Vec<
         );
         ka.cmp(&kb)
     });
+    // Distinct entities/aliases may yield identical evidence for a reused name.
+    // The public checker contract returns each deterministic finding once.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|finding| seen.insert(finding.id.clone()));
     Ok(out)
 }
 
