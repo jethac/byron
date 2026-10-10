@@ -84,20 +84,47 @@ fn build_client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
         .map_err(|err| anyhow::anyhow!("failed to build HTTP client: {err}"))
 }
 
+/// Validate and normalize an OpenAI-compatible base URL: http(s) with a
+/// host, an optional port and an optional path (for example `/v1`).
+/// Userinfo, query strings and fragments are refused — a URL cannot be
+/// trusted to carry credentials safely. Every error message is generic and
+/// never repeats the caller's input.
+fn parse_base_url(input: &str) -> anyhow::Result<String> {
+    let parsed = url::Url::parse(input.trim())
+        .map_err(|_| anyhow::anyhow!("provider base_url must be a valid http(s) URL"))?;
+    anyhow::ensure!(
+        parsed.scheme() == "http" || parsed.scheme() == "https",
+        "provider base_url must start with http:// or https://"
+    );
+    anyhow::ensure!(
+        parsed.host_str().is_some(),
+        "provider base_url must contain a host"
+    );
+    anyhow::ensure!(
+        parsed.username().is_empty() && parsed.password().is_none(),
+        "provider base_url must not contain username or password; pass the API key separately"
+    );
+    anyhow::ensure!(
+        parsed.query().is_none() && parsed.fragment().is_none(),
+        "provider base_url must not contain a query string or fragment"
+    );
+    Ok(parsed.to_string())
+}
+
 impl OpenAiCompatibleProvider {
     /// Create a provider for an OpenAI-compatible endpoint.
     ///
-    /// `base_url` must be an `http://` or `https://` URL (trailing slashes
-    /// are tolerated). `api_key` is optional: local servers such as Ollama
-    /// need none, and no Authorization header is sent in that case. The
-    /// key is stored privately and never surfaces in Debug output, errors
-    /// or logs.
+    /// `base_url` must be a valid `http://` or `https://` URL with a host
+    /// and an optional path such as `/v1`; trailing slashes and surrounding
+    /// whitespace are tolerated. Userinfo, query strings and fragments are
+    /// rejected: credentials belong in the explicit API key, never in the
+    /// URL. Validation errors are generic and never echo the offending
+    /// input. `api_key` is optional — local servers such as Ollama need
+    /// none — and is stored privately, never surfacing in Debug output,
+    /// errors or logs.
     pub fn new(base_url: &str, model: &str, api_key: Option<String>) -> anyhow::Result<Self> {
-        let base_url = base_url.trim().trim_end_matches('/').to_string();
-        anyhow::ensure!(
-            base_url.starts_with("http://") || base_url.starts_with("https://"),
-            "provider base_url must start with http:// or https://"
-        );
+        let normalized = parse_base_url(base_url)?;
+        let base_url = normalized.trim_end_matches('/').to_string();
         anyhow::ensure!(!model.trim().is_empty(), "provider model must be non-empty");
 
         let timeout = DEFAULT_TIMEOUT;

@@ -274,6 +274,99 @@ fn base_url_validation_rejects_non_http_schemes() {
     assert!(OpenAiCompatibleProvider::new("example.com", "m", None).is_err());
 }
 
+#[test]
+fn malformed_base_urls_are_rejected() {
+    for bad in [
+        "http://",
+        "https:///",
+        "http:////",
+        "http://exa mple.com/v1",
+        "http://host:not-a-port/v1",
+    ] {
+        let err = OpenAiCompatibleProvider::new(bad, "m", None)
+            .err()
+            .unwrap_or_else(|| panic!("'{bad}' must be rejected"));
+        let rendered = format!("{err:#}");
+        assert!(
+            !rendered.contains(bad),
+            "error must not echo the offending input: {rendered}"
+        );
+    }
+}
+
+#[test]
+fn base_url_with_embedded_userinfo_is_rejected_without_echo() {
+    for bad in [
+        "http://user:secret-pw@example.com/v1",
+        "http://apikey123@example.com/v1",
+        "https://admin:hunter2@localhost:8080/v1",
+    ] {
+        let err = OpenAiCompatibleProvider::new(bad, "m", None)
+            .err()
+            .unwrap_or_else(|| panic!("'{bad}' must be rejected"));
+        let rendered = format!("{err:#}");
+        assert!(
+            !rendered.contains("secret-pw"),
+            "userinfo must never leak: {rendered}"
+        );
+        assert!(
+            !rendered.contains("apikey123"),
+            "userinfo must never leak: {rendered}"
+        );
+        assert!(
+            !rendered.contains("hunter2"),
+            "password must never leak: {rendered}"
+        );
+        assert!(
+            !rendered.contains(bad),
+            "error must not echo the offending input: {rendered}"
+        );
+    }
+}
+
+#[test]
+fn base_url_with_query_or_fragment_is_rejected() {
+    for bad in [
+        "http://example.com/v1?api_key=abc123",
+        "http://example.com/v1#private-fragment",
+        "https://example.com/v1?token=top&other=1",
+    ] {
+        let err = OpenAiCompatibleProvider::new(bad, "m", None)
+            .err()
+            .unwrap_or_else(|| panic!("'{bad}' must be rejected"));
+        let rendered = format!("{err:#}");
+        assert!(
+            !rendered.contains("abc123") && !rendered.contains("api_key=abc123"),
+            "query must never leak: {rendered}"
+        );
+        assert!(
+            !rendered.contains("private-fragment") && !rendered.contains("top&other"),
+            "query/fragment must never leak: {rendered}"
+        );
+        assert!(
+            !rendered.contains(bad),
+            "error must not echo the offending input: {rendered}"
+        );
+    }
+}
+
+#[test]
+fn unicode_and_ipv6_hosts_are_accepted() {
+    OpenAiCompatibleProvider::new("http://[::1]:11434/v1", "m", None).expect("IPv6 loopback host");
+    OpenAiCompatibleProvider::new("http://127.0.0.1:8080/v1", "m", None)
+        .expect("IPv4 host with port");
+    OpenAiCompatibleProvider::new("http://héllo.example/v1", "m", None)
+        .expect("internationalized host");
+}
+
+#[test]
+fn valid_base_urls_tolerate_paths_whitespace_and_trailing_slashes() {
+    OpenAiCompatibleProvider::new("  http://example.com/v1/  ", "m", None)
+        .expect("surrounding whitespace and trailing slash");
+    OpenAiCompatibleProvider::new("http://example.com", "m", None).expect("bare host");
+    OpenAiCompatibleProvider::new("https://api.example.com/v2/", "m", None).expect("custom path");
+}
+
 #[tokio::test]
 async fn debug_output_never_contains_the_api_key() {
     let server = MockServer::start(|_| (200, chat_response()));
