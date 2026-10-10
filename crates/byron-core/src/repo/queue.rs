@@ -15,6 +15,26 @@ pub enum ProposalStatus {
     Rejected,
     Stale,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProposalRecord {
+    pub id: ProposalId,
+    pub kind: String,
+    pub payload: serde_json::Value,
+    pub status: ProposalStatus,
+    pub rank: f64,
+    pub created_at: String,
+}
+
+fn status_name(status: ProposalStatus) -> &'static str {
+    match status {
+        ProposalStatus::Pending => "pending",
+        ProposalStatus::Accepted => "accepted",
+        ProposalStatus::Edited => "edited",
+        ProposalStatus::Rejected => "rejected",
+        ProposalStatus::Stale => "stale",
+    }
+}
 use crate::position::Position;
 use crate::scope::Scope;
 use crate::store::Store;
@@ -53,6 +73,69 @@ fn map_finding(row: &rusqlite::Row) -> rusqlite::Result<Finding> {
 }
 
 impl Store {
+    /// Stable author-archive records; never exposed to a reader/model scope.
+    pub fn proposal_records(&self, scope: &Scope) -> Result<Vec<ProposalRecord>> {
+        if !scope.is_author() {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT id,kind,payload,status,rank_score,created FROM proposals ORDER BY created,id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let payload: String = row.get(2)?;
+            let status: String = row.get(3)?;
+            Ok(ProposalRecord {
+                id: ProposalId(row.get(0)?),
+                kind: row.get(1)?,
+                payload: serde_json::from_str(&payload).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        2,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })?,
+                status: match status.as_str() {
+                    "accepted" => ProposalStatus::Accepted,
+                    "edited" => ProposalStatus::Edited,
+                    "rejected" => ProposalStatus::Rejected,
+                    "stale" => ProposalStatus::Stale,
+                    _ => ProposalStatus::Pending,
+                },
+                rank: row.get(4)?,
+                created_at: row.get(5)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn upsert_proposal_record(&self, record: &ProposalRecord) -> Result<()> {
+        if record.id.as_str().is_empty()
+            || record.kind.trim().is_empty()
+            || !record.rank.is_finite()
+        {
+            return Err(crate::Error::Invariant("invalid proposal record".into()));
+        }
+        self.conn.execute("INSERT INTO proposals(id,kind,payload,status,rank_score,created)
+            VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,
+            payload=excluded.payload,status=excluded.status,rank_score=excluded.rank_score,created=excluded.created",
+            rusqlite::params![record.id.as_str(),record.kind,serde_json::to_string(&record.payload)?,status_name(record.status),record.rank,record.created_at])?;
+        Ok(())
+    }
+
+    pub fn upsert_notebook_entry(&self, id: &str, body: &str, created_at: &str) -> Result<()> {
+        if id.is_empty() || created_at.trim().is_empty() {
+            return Err(crate::Error::Invariant(
+                "notebook entry needs an id and creation date".into(),
+            ));
+        }
+        self.conn.execute(
+            "INSERT INTO notebook(id,body,created) VALUES(?1,?2,?3)
+            ON CONFLICT(id) DO UPDATE SET body=excluded.body,created=excluded.created",
+            rusqlite::params![id, body, created_at],
+        )?;
+        Ok(())
+    }
     // ---------- proposals ----------
 
     pub fn insert_proposal(
