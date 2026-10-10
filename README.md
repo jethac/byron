@@ -37,11 +37,17 @@ history, and pending-diff controls are integrated; pending diffs reflect current
 saved prose and canon. File operations stop if a save fails, newer typing remains
 unsaved, or the project/scene changes while saving.
 
-Provider assistance, crash recovery, safe checkpoint restore, and explicit fix-it
-divergence decisions are still being implemented in
-[#2](https://github.com/jethac/byron/issues/2),
-[#94](https://github.com/jethac/byron/issues/94), and
-[#95](https://github.com/jethac/byron/issues/95). The writing layout correction in
+Source/fix-it fact comparison and explicit divergence decisions are integrated
+in [#95](https://github.com/jethac/byron/issues/95), with source identity and fact
+version checks, durable reasons, stale-decision display, and project-bound review.
+The final integration review is running. Provider assistance, crash recovery, and
+safe checkpoint restore remain in progress in
+[#2](https://github.com/jethac/byron/issues/2) and
+[#94](https://github.com/jethac/byron/issues/94). Translator-return review
+([#98](https://github.com/jethac/byron/issues/98)), thread lifecycle editing
+([#99](https://github.com/jethac/byron/issues/99)), and plan/marker links
+([#100](https://github.com/jethac/byron/issues/100)) remain delivery work.
+The writing layout correction in
 [#96](https://github.com/jethac/byron/issues/96) is integrated after independent
 review: Desk uses the main area, and narrow Desk/Canon panes stack their controls.
 Development AppImages build, and native writing/save/reopen has been exercised
