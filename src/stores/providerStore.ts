@@ -2,9 +2,11 @@
  * Provider assistance store: settings, key status, and the session-only
  * scratch pad where responses land. Nothing here ever writes to the editor
  * draft; canon writes happen only through an explicit per-suggestion
- * acceptance in the panel, via the project store's normal apply path.
+ * acceptance in the panel, with delayed mutation results bound to their
+ * originating project.
  */
 import { create } from 'zustand';
+import type { ProjectSnapshot } from '@contract/snapshot';
 import { useProjectStore } from './projectStore';
 import {
   acceptanceRequest,
@@ -79,6 +81,35 @@ export interface ProviderState {
 
 function errorOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Backend guards writes; this guard prevents a delayed response from
+ * replacing the frontend's newly opened project (including switch-back). */
+async function applyToOrigin(
+  path: string,
+  operation: () => Promise<ProjectSnapshot>,
+): Promise<boolean> {
+  if (useProjectStore.getState().project?.path !== path) return false;
+  let current = true;
+  const unsubscribe = useProjectStore.subscribe((state, previous) => {
+    if (state.project?.path !== previous.project?.path) current = false;
+  });
+  useProjectStore.setState({ mutating: true, error: null });
+  try {
+    const snapshot = await operation();
+    if (!current || useProjectStore.getState().project?.path !== path) return false;
+    if (snapshot.project.path !== path) {
+      throw new Error('Assistance result belongs to a different project; reopen its source project first.');
+    }
+    useProjectStore.getState().hydrate(snapshot);
+    return true;
+  } catch (error) {
+    if (current) useProjectStore.setState({ error: errorOf(error) });
+    return false;
+  } finally {
+    unsubscribe();
+    if (current) useProjectStore.setState({ mutating: false });
+  }
 }
 
 export const useProviderStore = create<ProviderState>((set, get) => ({
@@ -250,9 +281,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
   async captureResult(id, body) {
     const entry = get().scratch.find((candidate) => candidate.id === id);
     if (!entry) return false;
-    const ok = await useProjectStore
-      .getState()
-      .apply(() =>
+    const ok = await applyToOrigin(entry.origin.project_path, () =>
         getProviderApi().captureResult({
           request_id: entry.id,
           body,
@@ -272,7 +301,7 @@ export const useProviderStore = create<ProviderState>((set, get) => ({
       suggestionIndex: index,
       origin: entry.origin,
     });
-    const ok = await useProjectStore.getState().apply(() => getProviderApi().acceptSuggestion(request));
+    const ok = await applyToOrigin(entry.origin.project_path, () => getProviderApi().acceptSuggestion(request));
     if (ok) {
       set((state) => ({
         scratch: state.scratch.map((candidate) =>

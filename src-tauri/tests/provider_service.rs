@@ -2,18 +2,9 @@
 //! loopback fake HTTP server and an in-memory (or erroring) key store, so no
 //! real model endpoint, secret service or credential is ever touched.
 //!
-//! The module is included by path because its final `lib.rs` registration
-//! belongs to the coordinator lane; these tests compile it standalone with
-//! the same dependencies it will have there.
+//! Exercises the same command modules and registry used by the desktop.
 
-#[path = "../src/commands.rs"]
-// Included so provider_commands can verify request origins against the
-// real StudioState (the same type the coordinator-owned lib registers).
-#[allow(dead_code)]
-mod commands;
-
-#[path = "../src/provider_commands.rs"]
-mod provider_commands;
+use byron_lib::{commands, provider_commands};
 
 use std::sync::Arc;
 
@@ -1022,28 +1013,7 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
             dir.path().to_path_buf(),
             Arc::new(MemoryKeys::default()),
         ))
-        .invoke_handler(tauri::generate_handler![
-            commands::create_series,
-            commands::open_series,
-            commands::fork_series,
-            commands::close_series,
-            commands::create_scene,
-            commands::save_scene,
-            commands::upsert_entity,
-            commands::upsert_fact,
-            provider_commands::provider_settings,
-            provider_commands::provider_save_config,
-            provider_commands::provider_remove_config,
-            provider_commands::provider_save_binding,
-            provider_commands::provider_remove_binding,
-            provider_commands::provider_set_key,
-            provider_commands::provider_key_status,
-            provider_commands::provider_delete_key,
-            provider_commands::provider_execute,
-            provider_commands::provider_cancel,
-            provider_commands::provider_capture_result,
-            provider_commands::provider_accept_suggestion,
-        ])
+        .invoke_handler(byron_lib::invoke_handler())
         .build(mock_context(noop_assets()))
         .unwrap();
     let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -1200,23 +1170,7 @@ mod bound {
                     config_dir.path().to_path_buf(),
                     Arc::new(MemoryKeys::default()),
                 ))
-                .invoke_handler(tauri::generate_handler![
-                    commands::create_series,
-                    commands::open_series,
-                    commands::fork_series,
-                    commands::close_series,
-                    commands::create_scene,
-                    commands::save_scene,
-                    commands::upsert_entity,
-                    commands::upsert_fact,
-                    provider_commands::provider_settings,
-                    provider_commands::provider_save_config,
-                    provider_commands::provider_save_binding,
-                    provider_commands::provider_execute,
-                    provider_commands::provider_cancel,
-                    provider_commands::provider_capture_result,
-                    provider_commands::provider_accept_suggestion,
-                ])
+                .invoke_handler(byron_lib::invoke_handler())
                 .build(mock_context(noop_assets()))
                 .unwrap();
             let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -2238,4 +2192,44 @@ fn capture_body_is_an_explicit_author_note_stored_verbatim() {
         )
         .expect_err("empty note");
     assert!(error.as_str().unwrap().contains("empty"), "{error}");
+}
+
+#[test]
+fn exact_scene_whitespace_survives_execute_and_capture_guards() {
+    let mut h = bound::Harness::start(chat_ok("Synthetic review"));
+    h.configure();
+    let (path, scene_id, _) = h.create_project("exact-whitespace");
+    for (index, scene_text) in ["  東京 🛩️\n\n  preserved  whitespace.\n", "", "  \n"]
+        .into_iter()
+        .enumerate()
+    {
+        h.invoke("save_scene", json!({ "id": scene_id, "text": scene_text }))
+            .unwrap();
+        let request_id = format!("exact-{index}");
+        let result = run_execute(
+            &h,
+            json!({
+                "request_id": request_id,
+                "operation": "extract",
+                "provider": "local",
+                "model": "test-model",
+                "max_output_tokens": 64,
+                "revision": h.revision(),
+                "origin": extract_origin(&path, &scene_id, scene_text),
+                "messages": [{"role":"user", "content":scene_text}]
+            }),
+        )
+        .expect("exact saved scene, including whitespace or empty text, is a complete origin");
+        assert_eq!(result["origin"]["scene_text"], scene_text);
+        let snapshot = h
+            .invoke(
+                "provider_capture_result",
+                json!({"capture": {
+                    "request_id": request_id, "body":"Synthetic author note", "project_path":path
+                }}),
+            )
+            .expect("unchanged exact source remains capturable");
+        assert_eq!(snapshot["scenes"][0]["text"], scene_text);
+    }
+    assert_eq!(h.mock.requests().len(), 3);
 }

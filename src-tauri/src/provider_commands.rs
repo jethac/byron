@@ -875,11 +875,10 @@ fn verify_origin(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let scene_text = origin
-        .scene_text
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    // Text is an exact version token: indentation, trailing newlines,
+    // whitespace-only and empty saved scenes all remain valid identities.
+    // Missing text is distinct from a present empty string.
+    let scene_text = origin.scene_text.as_deref();
     if matches!(
         operation,
         ProviderOperation::Critique | ProviderOperation::Extract

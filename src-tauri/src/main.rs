@@ -6,6 +6,7 @@
 )]
 
 use byron_lib::commands::StudioState;
+use tauri::Manager;
 
 fn main() {
     tauri::Builder::default()
@@ -15,6 +16,11 @@ fn main() {
         // Native folder pickers for create/open/fork.
         .plugin(tauri_plugin_dialog::init())
         .manage(StudioState::new())
+        .setup(|app| {
+            let config_dir = app.path().app_config_dir()?;
+            app.manage(byron_lib::provider_commands::ProviderState::new(config_dir));
+            Ok(())
+        })
         .invoke_handler(byron_lib::invoke_handler())
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

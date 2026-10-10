@@ -5,6 +5,7 @@
 pub mod commands;
 
 pub mod divergence_commands;
+pub mod provider_commands;
 
 /// The production command registry, reused by native IPC workflow tests.
 pub fn invoke_handler<R: tauri::Runtime>(
@@ -39,5 +40,17 @@ pub fn invoke_handler<R: tauri::Runtime>(
         crate::commands::checkpoint_diff,
         crate::divergence_commands::compare_divergences,
         crate::divergence_commands::record_divergence_decision,
+        crate::provider_commands::provider_settings,
+        crate::provider_commands::provider_save_config,
+        crate::provider_commands::provider_remove_config,
+        crate::provider_commands::provider_save_binding,
+        crate::provider_commands::provider_remove_binding,
+        crate::provider_commands::provider_set_key,
+        crate::provider_commands::provider_key_status,
+        crate::provider_commands::provider_delete_key,
+        crate::provider_commands::provider_execute,
+        crate::provider_commands::provider_cancel,
+        crate::provider_commands::provider_capture_result,
+        crate::provider_commands::provider_accept_suggestion,
     ]
 }

@@ -482,3 +482,40 @@ describe('errors', () => {
     expect(useEditorStore.getState().draft).toBe(SCENE.text);
   });
 });
+
+
+describe('delayed project-bound mutations', () => {
+  const extractionResponse = JSON.stringify({ facts: [
+    { subject: 'e1', predicate: 'lands', object: { literal: 'on the runway' }, true_from: '1.1.1', revealed_at: '1.1.1' },
+  ] });
+  it.each(['capture', 'accept'] as const)('drops a delayed %s snapshot after switching project', async (operation) => {
+    let finish!: (value: ReturnType<typeof projectSnapshot>) => void;
+    const pending = new Promise<ReturnType<typeof projectSnapshot>>((resolve) => { finish = resolve; });
+    install({ calls: [], respond: (cmd) => {
+      if (cmd === 'provider_execute') return { text: extractionResponse, model: 'extract-model' };
+      if (cmd === 'provider_capture_result' || cmd === 'provider_accept_suggestion') return pending;
+      return undefined;
+    }});
+    seedStores();
+    render(<ProvidersPanel />);
+    fireEvent.change(screen.getByLabelText('Operation'), { target: { value: 'extract' } });
+    fireEvent.click(screen.getByRole('button', { name: /prepare request/i }));
+    fireEvent.click(screen.getByRole('button', { name: /send to local/i }));
+    await waitFor(() => expect(useProviderStore.getState().scratch.length).toBe(1));
+    expect(useProviderStore.getState().scratch[0]!.parse?.suggestions).toHaveLength(1);
+    const id = useProviderStore.getState().scratch[0]!.id;
+    const action = operation === 'capture'
+      ? useProviderStore.getState().captureResult(id, 'Synthetic note')
+      : useProviderStore.getState().acceptSuggestion(id, 0);
+    const newer = projectSnapshot();
+    newer.project = { ...newer.project, path: '/different-project', title: 'Different project' };
+    useProjectStore.getState().hydrate(newer);
+    finish(projectSnapshot());
+    expect(await action).toBe(false);
+    expect(useProjectStore.getState().project?.path).toBe('/different-project');
+    expect(useProjectStore.getState().snapshot).toBe(newer);
+    const entry = useProviderStore.getState().scratch[0]!;
+    expect(entry.captured).toBe(false);
+    expect(entry.accepted).toEqual([]);
+  });
+});

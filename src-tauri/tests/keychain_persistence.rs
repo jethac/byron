@@ -13,17 +13,7 @@
 //!
 //! No BWS, environment or existing user credential is ever read.
 
-#[path = "../src/commands.rs"]
-// Included for the same reason as in provider_service.rs: the module
-// references the coordinator-owned StudioState type.
-#[allow(dead_code)]
-mod commands;
-
-#[path = "../src/provider_commands.rs"]
-// Only the key-store seam is exercised here; the rest of the module is
-// dead code in this standalone test compile.
-#[allow(dead_code)]
-mod provider_commands;
+use byron_lib::provider_commands;
 
 use provider_commands::{KeyStore, OsKeyStore};
 use serde_json::{json, Value};
