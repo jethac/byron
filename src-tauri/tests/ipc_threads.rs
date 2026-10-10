@@ -85,7 +85,12 @@ fn real_ipc_settles_a_thread_and_reaches_continuity_rules() {
         json!({"id": scene_id, "text": "Nothing about the promise."}),
     )
     .unwrap();
-    invoke(&view, "upsert_thread", json!({"thread": open_thread("T-arc", "The promise", 1)})).unwrap();
+    invoke(
+        &view,
+        "upsert_thread",
+        json!({"thread": open_thread("T-arc", "The promise", 1)}),
+    )
+    .unwrap();
 
     // Continuity runs on UI-created structured data before settlement.
     let checked = invoke(&view, "check_series", json!({})).unwrap();
@@ -115,8 +120,14 @@ fn real_ipc_settles_a_thread_and_reaches_continuity_rules() {
         .iter()
         .map(|f| f["rule"].as_str().unwrap())
         .collect();
-    assert!(!rules.contains(&"dropped_thread"), "settled thread still flagged: {rules:?}");
-    assert!(!rules.contains(&"overdue_payoff"), "paid thread still owes payoff: {rules:?}");
+    assert!(
+        !rules.contains(&"dropped_thread"),
+        "settled thread still flagged: {rules:?}"
+    );
+    assert!(
+        !rules.contains(&"overdue_payoff"),
+        "paid thread still owes payoff: {rules:?}"
+    );
 
     // Settlement survives close and reopen with the same identity.
     invoke(&view, "close_series", json!({})).unwrap();
@@ -149,7 +160,12 @@ fn real_ipc_refuses_malformed_lifecycle_requests_and_keeps_prior_state() {
         json!({"entity": {"id": "pilot", "kind": "character", "canonical": "Pilot", "notes": ""}}),
     )
     .unwrap();
-    invoke(&view, "upsert_thread", json!({"thread": open_thread("T-1", "The letter", 2)})).unwrap();
+    invoke(
+        &view,
+        "upsert_thread",
+        json!({"thread": open_thread("T-1", "The letter", 2)}),
+    )
+    .unwrap();
 
     // Payoff before the opening is refused.
     let mut early = open_thread("T-1", "The letter", 2);
