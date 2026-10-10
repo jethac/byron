@@ -62,10 +62,11 @@ describe('panels with backend-pending operations', () => {
     expect(screen.getByText(/manual planning/i)).toBeTruthy();
   });
 
-  it('Kits explains its unavailable state', () => {
+  it('Kits offers real export controls and marks HTML/DOCX pending', () => {
     useProjectStore.getState().hydrate(emptySnapshot());
     render(<KitsPanel />);
-    expect(screen.getByText(/kit exports/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^export kit$/i })).toBeTruthy();
+    expect(screen.getByText(/html\/docx publishing is pending/i)).toBeTruthy();
   });
 
   it('Providers explains its unavailable state', () => {

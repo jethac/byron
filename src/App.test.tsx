@@ -248,7 +248,9 @@ describe('App workspace', () => {
 
   it('captures notebook notes from the desk without leaving the editor', async () => {
     let captured = false;
-    const { fn, calls } = fakeInvoke(() => {
+    const { fn, calls } = fakeInvoke((cmd) => {
+      // The Kits panel's checkpoint history polls its log on mount.
+      if (cmd === 'checkpoint_log') return [];
       if (captured) {
         return emptySnapshot({
           scenes: [makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'prose' })],
@@ -269,7 +271,7 @@ describe('App workspace', () => {
     fireEvent.change(screen.getByLabelText(/notebook quick note/i), { target: { value: 'bunny thought' } });
     captured = true;
     fireEvent.click(screen.getByRole('button', { name: /to notebook/i }));
-    await waitFor(() => expect(calls[0]?.cmd).toBe('capture_note'));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'capture_note')).toBe(true));
     expect(await screen.findByText('bunny thought')).toBeTruthy();
   });
 

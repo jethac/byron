@@ -18,6 +18,15 @@ import type {
   Thread,
   VoicePhase,
 } from '@contract/snapshot';
+import type {
+  Checkpoint,
+  CheckpointReport,
+  ExportReport,
+  ImportResult,
+  KitDiffEntry,
+  KitScope,
+  PublishReport,
+} from '@contract/kits';
 
 export type InvokeFn = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -40,6 +49,15 @@ export type ByronCommand = {
   upsert_phase: { phase: VoicePhase };
   /** Clears the backend live project state; resolves without a snapshot. */
   close_series: Record<string, never>;
+  /** Kits and checkpoints: report-returning commands (issue #21). */
+  export_kit: { scope: KitScope; upto: string | null; out: string };
+  import_kit: { path: string };
+  import_manuscript: { path: string };
+  publish_markdown: { out: string };
+  diff_kits: { a: string; b: string };
+  checkpoint_project: { message: string };
+  checkpoint_log: { limit: number };
+  checkpoint_diff: Record<string, never>;
 };
 
 export type ByronCommandName = keyof ByronCommand;
@@ -149,5 +167,61 @@ export class ByronApi {
     } catch (error) {
       throw toError(error);
     }
+  }
+
+  /**
+   * Kits and checkpoints return reports rather than snapshots, so they do
+   * not go through the snapshot-validating `call` above. Errors are still
+   * normalised, exactly like every other command.
+   */
+  private async raw<K extends ByronCommandName, R>(
+    cmd: K,
+    args: ByronCommand[K],
+  ): Promise<R> {
+    try {
+      return (await this.invokeFn(cmd, args as Record<string, unknown>)) as R;
+    } catch (error) {
+      throw toError(error);
+    }
+  }
+
+  /** Exports a scoped kit folder. `upto` is a `b.c.s[.p]` bound; author archives carry none. */
+  exportKit(scope: KitScope, upto: string | null, out: string): Promise<ExportReport> {
+    return this.raw('export_kit', { scope, upto, out });
+  }
+
+  /** Imports an interchange kit folder atomically; resolves with the fresh snapshot. */
+  importKit(path: string): Promise<ImportResult> {
+    return this.raw('import_kit', { path });
+  }
+
+  /** Imports a Markdown manuscript folder atomically; resolves with the fresh snapshot. */
+  importManuscript(path: string): Promise<ImportResult> {
+    return this.raw('import_manuscript', { path });
+  }
+
+  /** Publishes the Author-scope manuscript losslessly into a fresh directory. */
+  publishMarkdown(out: string): Promise<PublishReport> {
+    return this.raw('publish_markdown', { out });
+  }
+
+  /** Diffs two kit folders by id; `+`/`-`/`~` symbols as `byron kit diff`. */
+  diffKits(a: string, b: string): Promise<KitDiffEntry[]> {
+    return this.raw('diff_kits', { a, b });
+  }
+
+  /** Records a local checkpoint of the human-readable project state. */
+  checkpointProject(message: string): Promise<CheckpointReport> {
+    return this.raw('checkpoint_project', { message });
+  }
+
+  /** Up to `limit` checkpoints, newest first. */
+  checkpointLog(limit: number): Promise<Checkpoint[]> {
+    return this.raw('checkpoint_log', { limit });
+  }
+
+  /** The pending human-readable changes as a unified patch. */
+  checkpointDiff(): Promise<string> {
+    return this.raw('checkpoint_diff', {});
   }
 }

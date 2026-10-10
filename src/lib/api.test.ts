@@ -255,6 +255,85 @@ describe('plan and voice phase commands', () => {
       },
     ]);
   });
+  it('invokes export_kit with scope, upto and out', async () => {
+    const { fn, calls } = fakeInvoke(() => ({ path: '/out', scope: 'author' }));
+    const api = new ByronApi(fn);
+    await api.exportKit('author', null, '/out');
+    await api.exportKit('reader', '1', '/out-reader');
+    expect(calls).toEqual([
+      { cmd: 'export_kit', args: { scope: 'author', upto: null, out: '/out' } },
+      { cmd: 'export_kit', args: { scope: 'reader', upto: '1', out: '/out-reader' } },
+    ]);
+  });
+
+  it('invokes import_kit and returns the import result with its snapshot', async () => {
+    const result = {
+      report: { entities: 1, aliases: 0, facts: 0, threads: 0, markers: 0, scenes: 0, nodes: 0, phases: 0, notebook: 0, proposals: 0 },
+      snapshot,
+    };
+    const { fn, calls } = fakeInvoke(() => result);
+    const api = new ByronApi(fn);
+    await expect(api.importKit('/kit')).resolves.toEqual(result);
+    expect(calls).toEqual([{ cmd: 'import_kit', args: { path: '/kit' } }]);
+  });
+
+  it('invokes import_manuscript with a path', async () => {
+    const result = { report: { entities: 0, aliases: 0, facts: 0, threads: 0, markers: 0, scenes: 2, nodes: 0, phases: 0, notebook: 0, proposals: 0 }, snapshot };
+    const { fn, calls } = fakeInvoke(() => result);
+    const api = new ByronApi(fn);
+    await expect(api.importManuscript('/md')).resolves.toBe(result);
+    expect(calls).toEqual([{ cmd: 'import_manuscript', args: { path: '/md' } }]);
+  });
+
+  it('invokes publish_markdown with an out path', async () => {
+    const { fn, calls } = fakeInvoke(() => ({ path: '/pub' }));
+    const api = new ByronApi(fn);
+    await expect(api.publishMarkdown('/pub')).resolves.toEqual({ path: '/pub' });
+    expect(calls).toEqual([{ cmd: 'publish_markdown', args: { out: '/pub' } }]);
+  });
+
+  it('invokes diff_kits with both paths and returns entries', async () => {
+    const entries = [{ table: 'prose', id: 'prose/book-01/ch-000001/scene-0001.md', change: '~' }];
+    const { fn, calls } = fakeInvoke(() => entries);
+    const api = new ByronApi(fn);
+    await expect(api.diffKits('/a', '/b')).resolves.toEqual(entries);
+    expect(calls).toEqual([{ cmd: 'diff_kits', args: { a: '/a', b: '/b' } }]);
+  });
+
+  it('invokes checkpoint_project with a message', async () => {
+    const { fn, calls } = fakeInvoke(() => ({ id: 'abc', archive_path: '/a', manuscript_path: '/m' }));
+    const api = new ByronApi(fn);
+    await api.checkpointProject('before the merge');
+    expect(calls).toEqual([{ cmd: 'checkpoint_project', args: { message: 'before the merge' } }]);
+  });
+
+  it('invokes checkpoint_log and checkpoint_diff', async () => {
+    const { fn, calls } = fakeInvoke(() => []);
+    const api = new ByronApi(fn);
+    await api.checkpointLog(10);
+    expect(calls).toEqual([{ cmd: 'checkpoint_log', args: { limit: 10 } }]);
+    await api.checkpointDiff();
+    expect(calls[1]).toEqual({ cmd: 'checkpoint_diff', args: {} });
+  });
+});
+
+describe('kit and checkpoint api errors', () => {
+  it('export_kit rejects with the backend error, normalised', async () => {
+    const api = new ByronApi(() => Promise.reject(new Error('refusing to export into non-empty directory /out')));
+    await expect(api.exportKit('author', null, '/out')).rejects.toThrow(
+      'refusing to export into non-empty directory /out',
+    );
+  });
+
+  it('checkpoint_project rejects with the backend error, normalised', async () => {
+    const api = new ByronApi(() => Promise.reject('checkpoint message must be non-empty'));
+    await expect(api.checkpointProject('')).rejects.toThrow('checkpoint message must be non-empty');
+  });
+
+  it('checkpoint_diff rejects with the backend error, normalised', async () => {
+    const api = new ByronApi(() => Promise.reject(new Error('no repository at /p; run init or checkpoint first')));
+    await expect(api.checkpointDiff()).rejects.toThrow('no repository at /p; run init or checkpoint first');
+  });
 });
 
 describe('toError', () => {

@@ -5,6 +5,7 @@
  */
 import { create } from 'zustand';
 import type { ProjectKind, ProjectSnapshot } from '@contract/snapshot';
+import type { ImportResult } from '@contract/kits';
 import { getApi } from './apiHolder';
 
 export type ProjectStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -25,6 +26,14 @@ export interface ProjectState {
   captureNote(body: string): Promise<boolean>;
   /** Applies any snapshot-returning operation; returns success. */
   apply(operation: () => Promise<ProjectSnapshot>): Promise<boolean>;
+  /**
+   * Imports an interchange kit folder. Runs behind the mutating guard and
+   * hydrates the authoritative snapshot on success; on failure the snapshot
+   * is untouched and the error surfaces for the workspace alert.
+   */
+  importKit(path: string): Promise<ImportResult | null>;
+  /** Imports a Markdown manuscript folder with the same guard as importKit. */
+  importManuscript(path: string): Promise<ImportResult | null>;
   clearError(): void;
   /**
    * Closes the project: awaits the backend `close_series` so the live
@@ -81,6 +90,34 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
 
   async checkSeries() {
     return get().apply(() => getApi().checkSeries());
+  },
+
+  async importKit(path) {
+    set({ mutating: true, error: null });
+    try {
+      const result = await getApi().importKit(path);
+      get().hydrate(result.snapshot);
+      return result;
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : String(error) });
+      return null;
+    } finally {
+      set({ mutating: false });
+    }
+  },
+
+  async importManuscript(path) {
+    set({ mutating: true, error: null });
+    try {
+      const result = await getApi().importManuscript(path);
+      get().hydrate(result.snapshot);
+      return result;
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : String(error) });
+      return null;
+    } finally {
+      set({ mutating: false });
+    }
   },
 
   async captureNote(body) {
