@@ -47,10 +47,12 @@ export function CheckpointHistory() {
     setBusy(true);
     setError(null);
     try {
-      // The checkpoint records the saved state; unsaved prose is saved
-      // first and a failed save aborts the checkpoint.
-      if (!(await ensureSaved())) {
-        setError('Save failed; the checkpoint was not recorded.');
+      // The checkpoint records the backend-confirmed state; the guard
+      // refuses (with a visible retry message and the draft intact) unless
+      // the awaited save left this exact project/scene confirmed.
+      const ensured = await ensureSaved();
+      if (!ensured.ok) {
+        setError(ensured.reason);
         return;
       }
       const result = await getApi().checkpointProject(trimmed);
@@ -68,6 +70,14 @@ export function CheckpointHistory() {
     setBusy(true);
     setError(null);
     try {
+      // The pending diff reflects the saved state (the backend refreshes
+      // the derived exports before diffing), so an unsaved draft must be
+      // confirmed first — the same guard as every file-producing operation.
+      const ensured = await ensureSaved();
+      if (!ensured.ok) {
+        setError(ensured.reason);
+        return;
+      }
       setDiff(await getApi().checkpointDiff());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

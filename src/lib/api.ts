@@ -54,6 +54,8 @@ export type ByronCommand = {
   import_kit: { path: string };
   import_manuscript: { path: string };
   publish_markdown: { out: string };
+  publish_html: { out: string };
+  publish_docx: { out: string };
   diff_kits: { a: string; b: string };
   checkpoint_project: { message: string };
   checkpoint_log: { limit: number };
@@ -203,6 +205,16 @@ export class ByronApi {
   /** Publishes the Author-scope manuscript losslessly into a fresh directory. */
   publishMarkdown(out: string): Promise<PublishReport> {
     return this.raw('publish_markdown', { out });
+  }
+
+  /** Publishes the Author-scope manuscript as one self-contained HTML file. */
+  publishHtml(out: string): Promise<PublishReport> {
+    return this.raw('publish_html', { out });
+  }
+
+  /** Publishes the Author-scope manuscript as a real OOXML DOCX. */
+  publishDocx(out: string): Promise<PublishReport> {
+    return this.raw('publish_docx', { out });
   }
 
   /** Diffs two kit folders by id; `+`/`-`/`~` symbols as `byron kit diff`. */

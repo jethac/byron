@@ -51,6 +51,8 @@ function defaultResponder(): FakeResponder {
       return { path: String(k.out ?? '/out'), scope: String(k.scope ?? 'author') };
     }
     if (cmd === 'publish_markdown') return { path: String(k.out ?? '/pub') };
+    if (cmd === 'publish_html') return { path: String(k.out ?? '/pub') };
+    if (cmd === 'publish_docx') return { path: String(k.out ?? '/pub') };
     if (cmd === 'checkpoint_project') {
       return { id: 'ckpt-1', archive_path: '/p/archive', manuscript_path: '/p/manuscript' };
     }
@@ -115,10 +117,144 @@ describe('KitsPanel export', () => {
     );
   });
 
-  it('notes that HTML/DOCX publishing is pending the formats backend', () => {
+  it('offers a publish format selection instead of a pending note', () => {
     setup();
     render(<KitsPanel />);
-    expect(screen.getByText(/html\/docx publishing is pending/i)).toBeTruthy();
+    expect(screen.getByLabelText(/publish format/i)).toBeTruthy();
+    expect(screen.queryByText(/pending the formats backend/i)).toBeNull();
+  });
+});
+
+describe('KitsPanel publish formats', () => {
+  it('publishes markdown by default through publish_markdown', async () => {
+    const { calls } = setup();
+    render(<KitsPanel />);
+    fireEvent.change(screen.getByLabelText(/publish format/i), { target: { value: 'markdown' } });
+    fireEvent.change(screen.getByLabelText(/^publish destination$/i), { target: { value: '/pub' } });
+    fireEvent.click(screen.getByRole('button', { name: /^publish$/i }));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'publish_markdown')).toBe(true));
+    expect(calls.find((c) => c.cmd === 'publish_markdown')?.args).toEqual({ out: '/pub' });
+    await waitFor(() => expect(screen.getByText(/published markdown to \/pub/i)).toBeTruthy());
+  });
+
+  it('publishes HTML through the native publish_html command', async () => {
+    const { calls } = setup();
+    render(<KitsPanel />);
+    fireEvent.change(screen.getByLabelText(/publish format/i), { target: { value: 'html' } });
+    fireEvent.change(screen.getByLabelText(/^publish destination$/i), { target: { value: '/pub-html' } });
+    fireEvent.click(screen.getByRole('button', { name: /^publish$/i }));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'publish_html')).toBe(true));
+    expect(calls.find((c) => c.cmd === 'publish_html')?.args).toEqual({ out: '/pub-html' });
+    await waitFor(() => expect(screen.getByText(/published html to \/pub-html/i)).toBeTruthy());
+  });
+
+  it('publishes DOCX through the native publish_docx command', async () => {
+    const { calls } = setup();
+    render(<KitsPanel />);
+    fireEvent.change(screen.getByLabelText(/publish format/i), { target: { value: 'docx' } });
+    fireEvent.change(screen.getByLabelText(/^publish destination$/i), { target: { value: '/pub-docx' } });
+    fireEvent.click(screen.getByRole('button', { name: /^publish$/i }));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'publish_docx')).toBe(true));
+    expect(calls.find((c) => c.cmd === 'publish_docx')?.args).toEqual({ out: '/pub-docx' });
+    await waitFor(() => expect(screen.getByText(/published docx to \/pub-docx/i)).toBeTruthy());
+  });
+
+  it('surfaces HTML destination refusals verbatim', async () => {
+    setup((cmd) => {
+      if (cmd === 'publish_html') throw new Error('refusing to publish into non-empty directory /pub-html');
+      return defaultResponder()(cmd, {});
+    });
+    render(<KitsPanel />);
+    fireEvent.change(screen.getByLabelText(/publish format/i), { target: { value: 'html' } });
+    fireEvent.click(screen.getByRole('button', { name: /^publish$/i }));
+    await waitFor(() =>
+      expect(screen.getByText(/refusing to publish into non-empty directory/i)).toBeTruthy(),
+    );
+  });
+});
+
+describe('KitsPanel confirmed-save guard', () => {
+  interface Deferred<T> {
+    promise: Promise<T>;
+    resolve: (value: T) => void;
+  }
+
+  function deferred<T>(): Deferred<T> {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  it('does not run the operation when a newer draft outlives the awaited save', async () => {
+    const first = deferred<Snapshot>();
+    const second = deferred<Snapshot>();
+    const gates = [first, second];
+    const { calls } = setup((cmd, args) => {
+      if (cmd === 'save_scene') return (gates.shift() ?? second).promise;
+      return defaultResponder()(cmd, args ?? {});
+    });
+    useEditorStore.getState().openScene({ id: 'S1', title: 'One', text: 'Saved prose.' });
+    useEditorStore.getState().edit('Draft two.');
+    const inFlight = useEditorStore.getState().save();
+    useEditorStore.getState().edit('Draft three.');
+    render(<KitsPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /^export kit$/i }));
+    first.resolve(withScene('Draft two.'));
+    // The coalesced store chain starts a second save for the newer draft.
+    await waitFor(() => expect(calls.filter((c) => c.cmd === 'save_scene')).toHaveLength(2));
+    // The author keeps typing during that chained save; it resolves stale.
+    useEditorStore.getState().edit('Draft four.');
+    second.resolve(withScene('Draft three.'));
+    await inFlight;
+    await waitFor(() => expect(screen.getByText(/save again, then retry/i)).toBeTruthy());
+    expect(calls.some((c) => c.cmd === 'export_kit')).toBe(false);
+    expect(useEditorStore.getState().draft).toBe('Draft four.');
+    expect(useEditorStore.getState().saveState).toBe('dirty');
+  });
+
+  it('aborts the operation when the project switches during the save', async () => {
+    const gate = deferred<Snapshot>();
+    const { calls } = setup((cmd, args) => {
+      if (cmd === 'save_scene') return gate.promise;
+      return defaultResponder()(cmd, args ?? {});
+    });
+    useEditorStore.getState().openScene({ id: 'S1', title: 'One', text: 'Saved prose.' });
+    useEditorStore.getState().edit('Draft for the old project.');
+    render(<KitsPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /^export kit$/i }));
+    // A different project is opened while the save is on the wire.
+    useProjectStore
+      .getState()
+      .hydrate(
+        emptySnapshot({
+          project: { path: '/tmp/other-series.byron', title: 'Other', kind: 'source', source_path: null },
+        }),
+      );
+    gate.resolve(withScene('Draft for the old project.'));
+    await waitFor(() => expect(screen.getByText(/save again, then retry/i)).toBeTruthy());
+    expect(calls.some((c) => c.cmd === 'export_kit')).toBe(false);
+    expect(useEditorStore.getState().draft).toBe('Draft for the old project.');
+  });
+
+  it('aborts the operation when the scene switches during the save', async () => {
+    const gate = deferred<Snapshot>();
+    const { calls } = setup((cmd, args) => {
+      if (cmd === 'save_scene') return gate.promise;
+      return defaultResponder()(cmd, args ?? {});
+    });
+    useEditorStore.getState().openScene({ id: 'S1', title: 'One', text: 'Saved prose.' });
+    useEditorStore.getState().edit('Draft for scene one.');
+    render(<KitsPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /^export kit$/i }));
+    // The author confirms a navigation to another scene while saving.
+    expect(useEditorStore.getState().tryNavigate('S2')).toBe(false);
+    useEditorStore.getState().confirmNavigation();
+    gate.resolve(withScene('Draft for scene one.'));
+    await waitFor(() => expect(screen.getByText(/save again, then retry/i)).toBeTruthy());
+    expect(calls.some((c) => c.cmd === 'export_kit')).toBe(false);
+    expect(useEditorStore.getState().activeSceneId).toBe('S2');
   });
 });
 
@@ -193,7 +329,7 @@ describe('KitsPanel import and publish', () => {
     const { calls } = setup();
     render(<KitsPanel />);
     fireEvent.change(screen.getByLabelText(/^publish destination$/i), { target: { value: '/pub' } });
-    fireEvent.click(screen.getByRole('button', { name: /^publish markdown$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^publish$/i }));
     await waitFor(() => expect(calls.some((c) => c.cmd === 'publish_markdown')).toBe(true));
     await waitFor(() => expect(screen.getByText(/published markdown to \/pub/i)).toBeTruthy());
   });
@@ -300,5 +436,32 @@ describe('KitsPanel checkpoints', () => {
     fireEvent.click(screen.getByRole('button', { name: /show pending changes/i }));
     await waitFor(() => expect(calls.some((c) => c.cmd === 'checkpoint_diff')).toBe(true));
     await waitFor(() => expect(screen.getByText(/diff --git/i)).toBeTruthy());
+  });
+
+  it('saves unsaved prose before showing pending changes', async () => {
+    const { calls } = setup();
+    useEditorStore.getState().openScene({ id: 'S1', title: 'One', text: 'Saved prose.' });
+    useEditorStore.getState().edit('Unsaved before the diff.');
+    render(<KitsPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /show pending changes/i }));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'checkpoint_diff')).toBe(true));
+    const guarded = calls.filter((c) => c.cmd !== 'checkpoint_log');
+    expect(guarded.map((c) => c.cmd)).toEqual(['save_scene', 'checkpoint_diff']);
+    expect(guarded[0]).toEqual({ cmd: 'save_scene', args: { id: 'S1', text: 'Unsaved before the diff.' } });
+  });
+
+  it('aborts the pending-changes view when the save fails, draft intact', async () => {
+    const { calls } = setup((cmd) => {
+      if (cmd === 'save_scene') throw new Error('database is locked');
+      return defaultResponder()(cmd, {});
+    });
+    useEditorStore.getState().openScene({ id: 'S1', title: 'One', text: 'Saved prose.' });
+    useEditorStore.getState().edit('Unsaved draft.');
+    render(<KitsPanel />);
+    fireEvent.click(screen.getByRole('button', { name: /show pending changes/i }));
+    await waitFor(() => expect(useEditorStore.getState().saveState).toBe('error'));
+    expect(calls.some((c) => c.cmd === 'checkpoint_diff')).toBe(false);
+    expect(useEditorStore.getState().draft).toBe('Unsaved draft.');
+    expect(screen.getByText(/database is locked/i)).toBeTruthy();
   });
 });

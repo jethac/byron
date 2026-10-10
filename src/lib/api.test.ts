@@ -292,6 +292,27 @@ describe('plan and voice phase commands', () => {
     expect(calls).toEqual([{ cmd: 'publish_markdown', args: { out: '/pub' } }]);
   });
 
+  it('invokes publish_html and publish_docx with an out path', async () => {
+    const { fn, calls } = fakeInvoke(() => ({ path: '/pub' }));
+    const api = new ByronApi(fn);
+    await expect(api.publishHtml('/pub-html')).resolves.toEqual({ path: '/pub' });
+    await expect(api.publishDocx('/pub-docx')).resolves.toEqual({ path: '/pub' });
+    expect(calls).toEqual([
+      { cmd: 'publish_html', args: { out: '/pub-html' } },
+      { cmd: 'publish_docx', args: { out: '/pub-docx' } },
+    ]);
+  });
+
+  it('publish_html/publish_docx reject with the backend error, normalised', async () => {
+    const api = new ByronApi(() => Promise.reject('refusing to publish into non-empty directory /pub'));
+    await expect(api.publishHtml('/pub')).rejects.toThrow(
+      'refusing to publish into non-empty directory /pub',
+    );
+    await expect(api.publishDocx('/pub')).rejects.toThrow(
+      'refusing to publish into non-empty directory /pub',
+    );
+  });
+
   it('invokes diff_kits with both paths and returns entries', async () => {
     const entries = [{ table: 'prose', id: 'prose/book-01/ch-000001/scene-0001.md', change: '~' }];
     const { fn, calls } = fakeInvoke(() => entries);

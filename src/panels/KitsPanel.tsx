@@ -1,19 +1,19 @@
 /**
  * Kits: durable interchange workbench. Scoped export (Author archive,
  * Reader, Translator) via byron-formats, atomic kit/manuscript import with
- * snapshot refresh, lossless Markdown publish, by-id kit diff, and local
- * checkpoints (CheckpointHistory). HTML/DOCX publishing stays pending the
- * publishing worker's publish_html/publish_docx; nothing here is faked.
+ * snapshot refresh, Markdown/HTML/DOCX publish, by-id kit diff, and local
+ * checkpoints (CheckpointHistory).
  *
- * Every file-producing operation saves unsaved prose first and aborts on a
- * failed save, so exports and checkpoints never silently capture stale
- * text; imports hydrate the authoritative snapshot and re-sync the clean
- * editor so a later save can never revert imported prose.
+ * Every file-producing operation runs behind the confirmed-save guard
+ * (ensureSaved): the backend-confirmed project/scene context must match the
+ * one the guard was entered with and the draft must equal the saved text,
+ * so exports, publishes and checkpoints never silently capture stale or
+ * newer-than-saved prose; imports hydrate the authoritative snapshot and
+ * re-sync the clean editor so a later save can never revert imported prose.
  */
 import { useMemo, useState } from 'react';
 import { Button, Input, Select } from '@jethac/tools-frontend-stack/ui';
 import { useProjectStore } from '../stores/projectStore';
-import { useEditorStore } from '../stores/editorStore';
 import { getApi } from '../stores/apiHolder';
 import { tauriFolderPicker, type FolderPicker } from '../lib/dialogs';
 import { ensureSaved, resyncEditorAfterImport } from '../lib/editorFlow';
@@ -103,6 +103,7 @@ export function KitsPanel() {
   const [kitFolder, setKitFolder] = useState('');
   const [manuscriptFolder, setManuscriptFolder] = useState('');
   const [publishOut, setPublishOut] = useState('');
+  const [publishFormat, setPublishFormat] = useState<'markdown' | 'html' | 'docx'>('markdown');
   const [diffA, setDiffA] = useState('');
   const [diffB, setDiffB] = useState('');
   const [busy, setBusy] = useState(false);
@@ -116,11 +117,12 @@ export function KitsPanel() {
     setError(null);
     setNotice(null);
     try {
-      if (!(await ensureSaved())) {
-        // A failed save aborts the operation; name the cause and keep the
-        // draft exactly as the author left it.
-        const saveError = useEditorStore.getState().saveError;
-        setError(saveError ?? 'Save failed; the operation was aborted.');
+      const ensured = await ensureSaved();
+      if (!ensured.ok) {
+        // The save failed, or a newer draft / a project or scene switch
+        // outlived the awaited save: abort with the guard's visible retry
+        // message and keep the draft exactly as the author left it.
+        setError(ensured.reason);
         return;
       }
       await run();
@@ -161,8 +163,16 @@ export function KitsPanel() {
 
   const runPublish = () =>
     void withSavedProse(async () => {
-      const report = await getApi().publishMarkdown(publishOut);
-      setNotice(`Published Markdown to ${report.path}.`);
+      const api = getApi();
+      const report =
+        publishFormat === 'markdown'
+          ? await api.publishMarkdown(publishOut)
+          : publishFormat === 'html'
+            ? await api.publishHtml(publishOut)
+            : await api.publishDocx(publishOut);
+      const label =
+        publishFormat === 'markdown' ? 'Markdown' : publishFormat === 'html' ? 'HTML' : 'DOCX';
+      setNotice(`Published ${label} to ${report.path}.`);
     });
 
   const runDiff = () =>
@@ -247,6 +257,16 @@ export function KitsPanel() {
 
       <section className="stack" aria-label="Publish">
         <h4>Publish</h4>
+        <Select
+          label="Publish format"
+          options={[
+            { value: 'markdown', label: 'Markdown (lossless manuscript folder)' },
+            { value: 'html', label: 'HTML (manuscript.html)' },
+            { value: 'docx', label: 'DOCX (manuscript.docx)' },
+          ]}
+          value={publishFormat}
+          onChange={(value) => setPublishFormat(value as 'markdown' | 'html' | 'docx')}
+        />
         <PathField
           label="Publish destination"
           value={publishOut}
@@ -255,12 +275,12 @@ export function KitsPanel() {
           picker={picker}
         />
         <Button type="button" variant="primary" disabled={busy} onClick={runPublish}>
-          Publish markdown
+          Publish
         </Button>
         <p className="muted">
-          Publishes the Author-scope manuscript losslessly into a fresh directory; existing
-          directories are never overwritten. HTML/DOCX publishing is pending the formats
-          backend (publish_html / publish_docx).
+          Publishes the Author-scope manuscript into a fresh directory; existing non-empty
+          directories are never overwritten. Markdown stays byte-exact; HTML/DOCX render
+          paragraphs and line breaks without interpreting markup.
         </p>
       </section>
 
