@@ -29,9 +29,11 @@ byron-git = { path = "../crates/byron-git" }
 byron-providers = { path = "../crates/byron-providers" }
 # Cancellation + blocking offload for provider calls.
 tokio = { workspace = true }
-# OS keychain (Secret Service on Linux, Keychain on macOS, Credential
-# Manager on Windows). Keys never live in project files.
-keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
+# OS keychain. On Linux the default backend is the durable DBus Secret
+# Service (the session-only kernel keyutils are deliberately not
+# enabled); macOS uses the Keychain, Windows the Credential Manager.
+# Keys never live in project files.
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
 # Tauri
 tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-dialog = "2"

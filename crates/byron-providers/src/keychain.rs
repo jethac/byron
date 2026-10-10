@@ -1,10 +1,12 @@
 //! Optional OS-keychain helpers for provider API keys.
 //!
 //! Enabled with the `keyring` feature. Keys live in the platform
-//! credential store — Secret Service (GNOME Keyring/KWallet) on Linux,
-//! Keychain on macOS, Credential Manager on Windows — and never in
-//! project files. Entries are keyed by a caller-chosen name such as
-//! `openai` under the single `byron` service name.
+//! credential store — the DBus Secret Service (gnome-keyring/KWallet) on
+//! Linux (durable across reboots; the session-only kernel keyutils
+//! backend is deliberately not enabled), Keychain on macOS, Credential
+//! Manager on Windows — and never in project files. Entries are keyed by
+//! a caller-chosen name such as `openai` under the single `byron`
+//! service name.
 //!
 //! `keyring` calls block, so each runs on a blocking task; the helpers
 //! are async and safe to call from an async context.
