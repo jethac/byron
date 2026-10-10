@@ -52,7 +52,8 @@ and author-edited notebook capture passed against a local synthetic HTTP fixture
 That verification found a repeated-send request identity bug; its correction and
 remaining packaged assistance checks are pending. Thread lifecycle editing in
 [#99](https://github.com/jethac/byron/issues/99) is integrated, including explicit
-bunny promotion and paid/dropped settlement; packaged verification is pending.
+bunny promotion and paid/dropped settlement. Packaged create/edit/promotion/
+settlement/reopen checks passed with saved prose and reference files unchanged.
 Crash recovery and safe checkpoint restore corrections remain in
 [#94](https://github.com/jethac/byron/issues/94). Translator-return review
 ([#98](https://github.com/jethac/byron/issues/98)) and plan/marker links
