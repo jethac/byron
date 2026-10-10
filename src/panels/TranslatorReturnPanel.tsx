@@ -82,7 +82,12 @@ function NoteRow({
       data-decision={decision ?? "pending"}
     >
       <div>
-        <span className="fact-note">“{record.note}”</span>{" "}
+        <p
+          className="fact-note"
+          style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+        >
+          {record.note}
+        </p>
         <span className="muted">
           — {record.target_kind} <code>{record.target_id}</code>
         </span>{" "}
