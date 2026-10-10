@@ -461,3 +461,37 @@ fn kit_commands_require_an_open_project() {
         json!("No project open")
     );
 }
+
+#[test]
+fn malformed_kit_import_preserves_entire_project_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let application = app();
+    let view = tauri::WebviewWindowBuilder::new(
+        &application,
+        "main",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .build()
+    .unwrap();
+    seed(&view, &dir.path().join("project"));
+    let archive = dir.path().join("malformed-archive");
+    invoke(
+        &view,
+        "export_kit",
+        json!({"scope": "author", "upto": null, "out": archive}),
+    )
+    .unwrap();
+    // Valid earlier rows must never partially replace live state when a later
+    // interchange file is malformed. Compare all snapshot lanes, not just prose.
+    std::fs::write(archive.join("entities.jsonl"),
+        "{\"id\":\"pilot\",\"kind\":\"character\",\"canonical\":\"Changed by corrupt archive\",\"notes\":\"replacement\"}\n").unwrap();
+    std::fs::write(archive.join("facts.jsonl"), "{\"id\":").unwrap();
+    let before = invoke(&view, "get_snapshot", json!({})).unwrap();
+    let error = invoke(&view, "import_kit", json!({"path": archive})).unwrap_err();
+    assert!(error.as_str().unwrap().contains("facts"), "got {error}");
+    let after = invoke(&view, "get_snapshot", json!({})).unwrap();
+    assert_eq!(
+        before, after,
+        "malformed kit must leave every project lane intact"
+    );
+}

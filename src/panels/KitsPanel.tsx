@@ -212,7 +212,7 @@ export function KitsPanel() {
             label="Kit bound (b.c.s[.p])"
             value={exportUpto}
             onChange={(e) => setExportUpto(e.target.value)}
-            placeholder="1 = end of chapter 1 · 1.2.3 = scene · 1.2.3.4 = paragraph"
+            placeholder="2 = whole chapter 2 · 1.2.3 = before scene · 1.2.3.4 = through paragraph"
           />
         )}
         <PathField
