@@ -21,24 +21,46 @@ const GROUPS: { kind: DivergenceKind; title: string }[] = [
   { kind: 'unchanged', title: 'Unchanged' },
 ];
 
-function factLine(fact: NonNullable<DivergenceRow['source']>): string {
+function factSummary(
+  fact: NonNullable<DivergenceRow['source']>,
+  labels?: DivergenceRow['source_labels'],
+): string {
   const object =
-    'entity' in fact.object ? `entity ${fact.object.entity}` : fact.object.literal;
-  return `${fact.predicate}: ${object} · ${provenanceLine(fact)} · revealed at ${fact.revealed_at.book}.${fact.revealed_at.chapter}.${fact.revealed_at.scene}`;
+    'entity' in fact.object ? labels?.object_entity ?? `entity ${fact.object.entity}` : fact.object.literal;
+  return `${labels?.subject ?? fact.subject} — ${fact.predicate}: ${object}`;
+}
+
+function rowTitle(row: DivergenceRow): string {
+  if (row.working) return factSummary(row.working, row.working_labels);
+  if (row.source) return factSummary(row.source, row.source_labels);
+  return `Fact ${row.fact_id}`;
 }
 
 function SideLine({
   label,
   fact,
+  labels,
 }: {
   label: string;
   fact: NonNullable<DivergenceRow['source']> | null | undefined;
+  labels?: DivergenceRow['source_labels'];
 }) {
   if (!fact) return null;
   return (
     <div className="divergence-side">
       <span className="divergence-side-label">{label}</span>{' '}
-      <span className="divergence-side-fact">{factLine(fact)}</span>
+      <span className="divergence-side-fact">
+        {factSummary(fact, labels)} · {provenanceLine(fact)} · revealed at{' '}
+        {fact.revealed_at.book}.{fact.revealed_at.chapter}.{fact.revealed_at.scene}
+      </span>
+      {fact.note && (
+        <details>
+          <summary>{label} citation / note</summary>
+          <div className="divergence-note" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {fact.note}
+          </div>
+        </details>
+      )}
     </div>
   );
 }
@@ -83,7 +105,9 @@ function DecisionBlock({ row, reportSourcePath, onRecord, disabled }: {
         </p>
       )}
       <Input
-        label={`Decision reason for ${row.fact_id}`}
+        label={row.working_labels || row.source_labels
+          ? `Decision reason for ${rowTitle(row)} (${row.fact_id})`
+          : `Decision reason for ${row.fact_id}`}
         value={reason}
         onChange={(e) => setReason(e.target.value)}
         placeholder="why this difference is intentional…"
@@ -209,9 +233,10 @@ export function DivergenceReview() {
                 <ul>
                   {group.map((row) => (
                     <li key={row.fact_id} className="divergence-row" data-kind={row.kind}>
-                      <span className="divergence-fact-id">{row.fact_id}</span>
-                      <SideLine label="Reference" fact={row.source} />
-                      <SideLine label="Fix-it" fact={row.working} />
+                      <strong>{rowTitle(row)}</strong>{' '}
+                      <small className="divergence-fact-id muted">{row.fact_id}</small>
+                      <SideLine label="Reference" fact={row.source} labels={row.source_labels} />
+                      <SideLine label="Fix-it" fact={row.working} labels={row.working_labels} />
                       {kind !== 'unchanged' && (
                         <DecisionBlock
                           row={row}

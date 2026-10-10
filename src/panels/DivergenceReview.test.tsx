@@ -422,3 +422,27 @@ describe('DivergenceReview delayed responses', () => {
     expect(useDivergenceStore.getState().status).not.toBe('loading');
   });
 });
+
+
+it('identifies each compared subject and entity object by its own names and exposes exact citation notes', async () => {
+  const source = { ...sideFact('unused'), predicate: 'trusts', object: { entity: 'other' }, note: 'Synthetic citation — 東京.\n  page 7' };
+  const working = { ...source, note: 'Author reason note\n  preserved spacing' };
+  const labeled = row({ fact_id: 'fact-status', kind: 'changed', source, working,
+    source_labels: { subject: 'Mara (reference)', object_entity: 'Idris (reference)' },
+    working_labels: { subject: 'Mara (fix-it)', object_entity: 'Idris (fix-it)' },
+    source_version: { id: 'fact-status', note: source.note }, working_version: { id: 'fact-status', note: working.note },
+  });
+  setDivergenceApi(new DivergenceApi(async () => report([labeled])));
+  hydrateFixit();
+  const { container } = render(<DivergenceReview />);
+  fireEvent.click(screen.getByRole('button', { name: /compare with reference/i }));
+  await waitFor(() => expect(screen.getByText(/Mara \(reference\) — trusts: Idris \(reference\)/)).toBeTruthy());
+  expect(screen.getAllByText(/Mara \(fix-it\) — trusts: Idris \(fix-it\)/).length).toBeGreaterThan(0);
+  expect(screen.getByLabelText(/Decision reason for Mara \(fix-it\)/)).toBeTruthy();
+  expect(screen.getByText('fact-status')).toBeTruthy();
+  const notes = Array.from(container.querySelectorAll('details'));
+  expect(notes).toHaveLength(2);
+  expect(notes.map((note) => note.querySelector('.divergence-note')?.textContent)).toEqual([source.note, working.note]);
+  expect(screen.getByText('Reference citation / note')).toBeTruthy();
+  expect(screen.getByText('Fix-it citation / note')).toBeTruthy();
+});
