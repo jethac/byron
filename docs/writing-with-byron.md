@@ -7,9 +7,9 @@ everything in the product design ships. For building and launching the
 development app on Linux, see [Development](../README.md#development) in the
 README.
 
-Byron is a local writing desk for a fix-it you write yourself. It keeps your
-prose and your reference canon in one project folder, keeps the two clearly
-separate, and never writes prose or canon for you. Writing works fully without
+Byron is a local writing desk for a fix-it you write yourself. Each project
+folder keeps its prose and canon together; the reference and your fix-it live
+in separate folders. Writing works fully without
 a model, an account, or a network.
 
 Everything lives in seven panels: **Desk** (writing), **Map** (plans), **Canon**
@@ -31,7 +31,7 @@ On the launch screen:
    reference.
 4. Click **Create**. Next time, click **Open** on the same folder.
 
-Reopening the app reopens the project you had open last.
+After restarting the app, use **Open** to reopen your saved project folder.
 
 ## 2. Record the source canon (Canon panel)
 
@@ -75,8 +75,9 @@ When you are ready to write your own version:
    **Fork**.
 
 The fork keeps every canon ID and the recorded provenance, and the original
-reference project stays untouched on disk — compare and restore always refer
-back to it. If the scene has unsaved changes, Byron asks first
+reference project stays untouched on disk. Divergence review compares with
+that reference; checkpoint restore uses the open project's own history.
+If the scene has unsaved changes, Byron asks first
 (**Discard and continue** / **Keep editing**).
 
 ## 4. Write (Desk panel)
