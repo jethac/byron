@@ -360,6 +360,224 @@ describe('editorStore persist origin guards (F2)', () => {
   });
 });
 
+describe('persist origin project-path ownership (review 6103396073)', () => {
+  /**
+   * projectStore swaps its path (fork/apply) or clears it (close)
+   * synchronously BEFORE the outer awaited App call resets the editor, so a
+   * save completion can land in that window with the origin scene still on
+   * the desk and the epoch unchanged. Both completions must re-verify the
+   * captured project path: a completion whose project is no longer open
+   * under the same path claims nothing — no flags, no snapshot/editor
+   * adoption, no journal work (an undecided crash entry stays undecided).
+   */
+  function snapshotForProject(path: string) {
+    return emptySnapshot({
+      project: { path, title: 'Next', kind: 'fix_it', source_path: PROJECT_PATH },
+      scenes: [
+        makeScene({ id: 'SA', position: { book: 1, chapter: 1, scene: 1 }, title: 'A', text: 'A saved' }),
+        makeScene({ id: 'SB', position: { book: 1, chapter: 1, scene: 2 }, title: 'B', text: 'B saved' }),
+      ],
+    });
+  }
+
+  it('a late save failure after the project path changed flags nothing and journals nothing', async () => {
+    let rejectSave: (error: Error) => void = () => {};
+    setApi(
+      apiWith((cmd, args) => {
+        if (cmd === 'save_scene' && (args as { id?: string })?.id === 'SA') {
+          return new Promise<never>((_resolve, reject) => {
+            rejectSave = reject;
+          });
+        }
+        return Promise.resolve(snapshotFor({}));
+      }),
+    );
+    const editor = useEditorStore.getState();
+    editor.openScene({ id: 'SA', title: 'A', text: 'A saved' });
+    editor.edit('A unsaved typing');
+    const saving = editor.save();
+    await vi.advanceTimersByTimeAsync(0);
+    // Real projectStore transition: the next project hydrates synchronously
+    // while the save is on the wire; the outer awaited App reset has not run.
+    useProjectStore.getState().hydrate(snapshotForProject('/tmp/next.byron'));
+
+    rejectSave(new Error('disk write failed'));
+    expect(await saving).toBe(false);
+
+    // Window before App's reset: the stale failure owns nothing — no error
+    // or dirty flag on the editor now showing, prose kept, no journal write
+    // anywhere (the origin scope belongs to a project that is no longer
+    // open; the new project's draft is never filed under it).
+    const s = useEditorStore.getState();
+    expect(s.activeSceneId).toBe('SA');
+    expect(s.saveState).toBe('saving');
+    expect(s.saveError).toBeNull();
+    expect(s.draft).toBe('A unsaved typing');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(journalCalls('journal_record')).toEqual([]);
+    expect(journalCalls('journal_discard')).toEqual([]);
+    // App then resets the editor for the new project; the fresh session is
+    // clean and empty.
+    useEditorStore.getState().reset();
+    const after = useEditorStore.getState();
+    expect(after.saveState).toBe('clean');
+    expect(after.draft).toBe('');
+    await vi.advanceTimersByTimeAsync(400);
+    expect(journalCalls('journal_record')).toEqual([]);
+  });
+
+  it('a late save failure after the project closed flags nothing and journals nothing', async () => {
+    let rejectSave: (error: Error) => void = () => {};
+    setApi(
+      apiWith((cmd) => {
+        if (cmd === 'save_scene') {
+          return new Promise<never>((_resolve, reject) => {
+            rejectSave = reject;
+          });
+        }
+        if (cmd === 'close_series') return Promise.resolve(null);
+        return Promise.resolve(snapshotFor({}));
+      }),
+    );
+    const editor = useEditorStore.getState();
+    editor.openScene({ id: 'SA', title: 'A', text: 'A saved' });
+    editor.edit('A unsaved typing');
+    const saving = editor.save();
+    await vi.advanceTimersByTimeAsync(0);
+    // Real close transition: close_series confirmed and projectStore
+    // cleared the project synchronously; App's reset comes after the
+    // awaited close() returns.
+    expect(await useProjectStore.getState().close()).toBe(true);
+    expect(useProjectStore.getState().project).toBeNull();
+
+    rejectSave(new Error('disk write failed'));
+    expect(await saving).toBe(false);
+
+    const s = useEditorStore.getState();
+    expect(s.activeSceneId).toBe('SA');
+    expect(s.saveState).toBe('saving');
+    expect(s.saveError).toBeNull();
+    expect(s.draft).toBe('A unsaved typing');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(journalCalls('journal_record')).toEqual([]);
+    useEditorStore.getState().reset();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(journalCalls('journal_record')).toEqual([]);
+  });
+
+  it('a late SUCCESSFUL save after the project path changed hydrates nothing and adopts nothing', async () => {
+    // An undecided crash draft exists for the origin scope: a stale success
+    // must leave it exactly as it is (no cleanup, no re-record, no cancel).
+    const entries = installStatefulJournal({
+      [`${PROJECT_PATH}|SA`]: { generation: 2, draft: 'crash draft 東京', base_text: 'A saved' },
+    });
+    let resolveSave: (snapshot: unknown) => void = () => {};
+    setApi(
+      apiWith((cmd, args) => {
+        if (cmd === 'save_scene' && (args as { id?: string })?.id === 'SA') {
+          return new Promise((resolve) => {
+            resolveSave = resolve;
+          });
+        }
+        return Promise.resolve(snapshotFor({}));
+      }),
+    );
+    const editor = useEditorStore.getState();
+    editor.openScene({ id: 'SA', title: 'A', text: 'A saved' });
+    editor.edit('A unsaved typing');
+    const saving = editor.save();
+    await vi.advanceTimersByTimeAsync(0);
+    useProjectStore.getState().hydrate(snapshotForProject('/tmp/next.byron'));
+
+    resolveSave(snapshotFor({ SA: 'A unsaved typing' }));
+    expect(await saving).toBe(true);
+
+    // No snapshot adoption into the next project, no editor adoption, no
+    // journal upkeep: the origin crash entry stays undecided.
+    expect(useProjectStore.getState().project?.path).toBe('/tmp/next.byron');
+    expect(useProjectStore.getState().snapshot?.project.title).toBe('Next');
+    const s = useEditorStore.getState();
+    expect(s.savedText).toBe('A saved');
+    expect(s.draft).toBe('A unsaved typing');
+    expect(s.saveState).toBe('saving');
+    expect(s.saveError).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(journalCalls('journal_read')).toEqual([]);
+    expect(journalCalls('journal_record')).toEqual([]);
+    expect(journalCalls('journal_discard')).toEqual([]);
+    expect(entries.get(`${PROJECT_PATH}|SA`)).toEqual({
+      generation: 2,
+      draft: 'crash draft 東京',
+      base_text: 'A saved',
+    });
+    useEditorStore.getState().reset();
+  });
+
+  it('a late SUCCESSFUL save after the project closed claims nothing before the reset', async () => {
+    const entries = installStatefulJournal({
+      [`${PROJECT_PATH}|SA`]: { generation: 3, draft: 'crash draft 東京', base_text: 'A saved' },
+    });
+    let resolveSave: (snapshot: unknown) => void = () => {};
+    setApi(
+      apiWith((cmd, args) => {
+        if (cmd === 'save_scene' && (args as { id?: string })?.id === 'SA') {
+          return new Promise((resolve) => {
+            resolveSave = resolve;
+          });
+        }
+        if (cmd === 'close_series') return Promise.resolve(null);
+        return Promise.resolve(snapshotFor({}));
+      }),
+    );
+    const editor = useEditorStore.getState();
+    editor.openScene({ id: 'SA', title: 'A', text: 'A saved' });
+    editor.edit('A unsaved typing');
+    const saving = editor.save();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await useProjectStore.getState().close()).toBe(true);
+
+    resolveSave(snapshotFor({ SA: 'A unsaved typing' }));
+    expect(await saving).toBe(true);
+
+    // The cleared projectStore must not be rehydrated with the closed
+    // project's snapshot; the editor must not mark the text saved; the
+    // undecided crash entry must survive untouched.
+    expect(useProjectStore.getState().project).toBeNull();
+    expect(useProjectStore.getState().snapshot).toBeNull();
+    const s = useEditorStore.getState();
+    expect(s.savedText).toBe('A saved');
+    expect(s.draft).toBe('A unsaved typing');
+    expect(s.saveState).toBe('saving');
+    expect(s.saveError).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(journalCalls('journal_read')).toEqual([]);
+    expect(journalCalls('journal_record')).toEqual([]);
+    expect(journalCalls('journal_discard')).toEqual([]);
+    expect(entries.get(`${PROJECT_PATH}|SA`)?.generation).toBe(3);
+    // App's reset then gives the next launch a clean session.
+    useEditorStore.getState().reset();
+    const after = useEditorStore.getState();
+    expect(after.saveState).toBe('clean');
+  });
+
+  it('a save with no open project refuses without flagging', async () => {
+    resetProjectStore();
+    useEditorStore.getState().openScene({ id: 'SA', title: 'A', text: 'A saved' });
+    useEditorStore.getState().edit('orphan typing');
+    const { fn, calls } = fakeInvoke(() => snapshotFor({}));
+    setApi(apiWith(fn));
+    // No origin project: there is nothing to save into and no identity a
+    // completion could verify. The save is refused before flagging anything
+    // and never marks the text saved (no unsafe null-path adoption).
+    expect(await useEditorStore.getState().save()).toBe(false);
+    expect(calls.some((c) => c.cmd === 'save_scene')).toBe(false);
+    const s = useEditorStore.getState();
+    expect(s.saveState).toBe('dirty');
+    expect(s.saveError).toBeNull();
+    expect(s.draft).toBe('orphan typing');
+  });
+});
+
 describe('editorStore debounced typing never issues clear-capable writes (I-K)', () => {
   it('typing and reverting to the saved base within one debounce journals nothing and keeps the crash entry', async () => {
     // A differing crash draft exists for the active scene and its offer

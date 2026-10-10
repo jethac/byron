@@ -58,7 +58,8 @@ export function DeskPanel() {
   const edit = useEditorStore((s) => s.edit);
   const save = useEditorStore((s) => s.save);
   const confirmNavigation = useEditorStore((s) => s.confirmNavigation);
-  const cancelNavigation = useEditorStore((s) => s.cancelNavigation);  const setRecovery = useEditorStore((s) => s.setRecovery);
+  const cancelNavigation = useEditorStore((s) => s.cancelNavigation);
+  const setRecovery = useEditorStore((s) => s.setRecovery);
   const setJournalError = useEditorStore((s) => s.setJournalError);
   const restoreRecovery = useEditorStore((s) => s.restoreRecovery);
   const discardRecovery = useEditorStore((s) => s.discardRecovery);

@@ -8,6 +8,9 @@ import { resetProjectStore, emptySnapshot, fakeInvoke, makeScene } from '../test
 beforeEach(() => {
   useEditorStore.getState().reset();
   resetProjectStore();
+  // Contract-accurate state (review 6103396073): a scene editor exists only
+  // inside an open project, and saves verify their origin project identity.
+  useProjectStore.getState().hydrate(projectSnapshot('Existing prose.'));
 });
 
 function openScene(text = 'Existing prose.') {
