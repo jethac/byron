@@ -1,6 +1,7 @@
 //! byron CLI — the M0 deliverable (TDD Appendix A): project init, Markdown
-//! import, canon add/sync, facts-at, scoped kit export/diff, leaktest, and
-//! the deterministic continuity check over `byron_core::checker`.
+//! import, canon add/sync, facts-at, scoped kit export/diff, leaktest,
+//! the deterministic continuity check over `byron_core::checker`, and
+//! manuscript publication (`publish md|html|docx`).
 //!
 //! Exit codes: 0 ok (or no findings), 1 runtime error or findings found,
 //! 2 usage (clap). `kit diff` follows diff(1): 0 identical, 1 differences.
@@ -80,6 +81,17 @@ enum Cmd {
         /// Project directory
         #[arg(long, default_value = ".")]
         project: PathBuf,
+    },
+    /// Publish the Author manuscript: md | html | docx
+    Publish {
+        /// Publication format: md (front-matter scene files) | html | docx
+        format: String,
+        /// Project directory
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        /// Output directory (must not exist or be empty)
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -307,6 +319,22 @@ fn run(cmd: Cmd) -> Result<Exit> {
                 println!("leaktest FAIL — kits left under {}", work.display());
                 Ok(Exit::Code(1))
             }
+        }
+        Cmd::Publish {
+            format,
+            project,
+            out,
+        } => {
+            let p = byron_formats::open_project(&project)?;
+            let result = match format.as_str() {
+                "md" => byron_formats::publish_markdown(&p.store, &out),
+                "html" => byron_formats::publish_html(&p.store, &out),
+                "docx" => byron_formats::publish_docx(&p.store, &out),
+                other => bail!("unknown publish format {other:?} (md|html|docx)"),
+            };
+            result.with_context(|| format!("publishing {format} to {}", out.display()))?;
+            println!("published {format} to {}", out.display());
+            Ok(Exit::Ok)
         }
     }
 }

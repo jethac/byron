@@ -33,7 +33,7 @@ fn help_lists_subcommands() {
     let (code, out, _) = run(Path::new("."), &["--help"]);
     assert_eq!(code, 0);
     for cmd in [
-        "init", "import", "canon", "facts-at", "kit", "check", "leaktest",
+        "init", "import", "canon", "facts-at", "kit", "check", "leaktest", "publish",
     ] {
         assert!(out.contains(cmd), "help must mention {cmd}:\n{out}");
     }
@@ -409,4 +409,77 @@ fn import_md_missing_dir_fails_cleanly() {
     );
     assert_eq!(code, 1);
     assert!(!err.is_empty(), "{err}");
+}
+
+// ------------------------------ publishing lane (#14): byron publish ----
+
+#[test]
+fn publish_html_and_docx_through_cli() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ms = tmp.path().join("ms");
+    std::fs::create_dir_all(&ms).unwrap();
+    std::fs::write(
+        ms.join("01.md"),
+        "Zoë 🌊 saw <the> sign & waited.\n\n東京 café, second pára.",
+    )
+    .unwrap();
+
+    assert_ok(tmp.path(), &["init", "proj", "--title", "Publish"]);
+    assert_ok(
+        tmp.path(),
+        &["import", "md", ms.to_str().unwrap(), "--project", "proj"],
+    );
+
+    assert_ok(
+        tmp.path(),
+        &["publish", "html", "--project", "proj", "--out", "pub-html"],
+    );
+    let html = std::fs::read_to_string(tmp.path().join("pub-html/manuscript.html")).unwrap();
+    assert!(
+        html.contains("Zoë 🌊 saw &lt;the&gt; sign &amp; waited."),
+        "{html}"
+    );
+    assert!(!html.contains("<the>"), "raw markup must be escaped");
+
+    assert_ok(
+        tmp.path(),
+        &["publish", "docx", "--project", "proj", "--out", "pub-docx"],
+    );
+    let docx = std::fs::read(tmp.path().join("pub-docx/manuscript.docx")).unwrap();
+    assert!(
+        docx.starts_with(&[0x50, 0x4b, 0x03, 0x04]),
+        "real ZIP archive"
+    );
+    assert!(
+        docx.windows(17).any(|w| w == b"word/document.xml"),
+        "OOXML document part present"
+    );
+
+    assert_ok(
+        tmp.path(),
+        &["publish", "md", "--project", "proj", "--out", "pub-md"],
+    );
+    assert!(tmp
+        .path()
+        .join("pub-md/prose/book-01/ch-000001/scene-0001.md")
+        .exists());
+
+    // Refusals: non-empty destination and unknown format.
+    let (code, _, err) = run(
+        tmp.path(),
+        &["publish", "html", "--project", "proj", "--out", "pub-html"],
+    );
+    assert_eq!(code, 1, "non-empty destination refused");
+    assert!(err.contains("non-empty"), "{err}");
+
+    let (code, _, err) = run(
+        tmp.path(),
+        &["publish", "pdf", "--project", "proj", "--out", "pub-pdf"],
+    );
+    assert_eq!(code, 1, "unknown format refused");
+    assert!(
+        err.contains("md") && err.contains("html") && err.contains("docx"),
+        "{err}"
+    );
+    assert!(!tmp.path().join("pub-pdf").exists());
 }
