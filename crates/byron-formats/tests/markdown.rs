@@ -337,7 +337,7 @@ fn markdown_import_rejects_symlinked_files_and_directories() {
 
     let ms = tmp.path().join("ms");
     write_file(&ms.join("good.md"), "# Good\nProse.");
-    std::os::unix::fs::symlink(&outside.join("real.md"), &ms.join("link.md")).unwrap();
+    std::os::unix::fs::symlink(outside.join("real.md"), ms.join("link.md")).unwrap();
     assert!(
         import_markdown(&store, &ms).is_err(),
         "symlinked manuscript files must be rejected"
@@ -347,7 +347,7 @@ fn markdown_import_rejects_symlinked_files_and_directories() {
     // A symlinked directory must not be walked either.
     let ms2 = tmp.path().join("ms2");
     write_file(&ms2.join("good.md"), "# Good\nProse.");
-    std::os::unix::fs::symlink(&outside, &ms2.join("linkdir")).unwrap();
+    std::os::unix::fs::symlink(&outside, ms2.join("linkdir")).unwrap();
     assert!(import_markdown(&store, &ms2).is_err());
 }
 

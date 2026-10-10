@@ -25,8 +25,9 @@ phases, selection annotations, and an annotation review queue. Rust integration
 tests exercise persistence, source separation, and real Tauri IPC. Frontend tests
 cover save failures, typing during saves, and navigation guards.
 
-The CLI and formats crate implement initial project/import/export operations;
-import safety and scoped export corrections are still being checked in
+The CLI and formats crate implement project/import/export operations, lossless
+Markdown publishing, Author archives, and scoped kits. Import rollback, append
+positions, partial-scene bounds, and name privacy have regression coverage in
 [#14](https://github.com/jethac/byron/issues/14). The Git and provider crates have
 tested checkpoint/log/diff and optional HTTP adapter APIs. Desktop Kits and
 Providers panels remain placeholders: desktop import/export, publishing,
