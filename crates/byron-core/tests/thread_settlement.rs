@@ -43,9 +43,7 @@ fn settlement_after_bound_reads_open_at_every_non_author_scope() {
 
     let bound = Position::para_pos(1, 1, 1, 1);
     let before = [
-        Scope::Reader {
-            upto: bound,
-        },
+        Scope::Reader { upto: bound },
         Scope::Translator {
             upto: bound,
             redact: Redaction::default(),
@@ -96,9 +94,7 @@ fn paid_without_a_date_stays_unproven_at_non_author_scopes() {
 
     let bound = Position::para_pos(1, 1, 1, 1);
     let before = [
-        Scope::Reader {
-            upto: bound,
-        },
+        Scope::Reader { upto: bound },
         Scope::Translator {
             upto: bound,
             redact: Redaction::default(),
