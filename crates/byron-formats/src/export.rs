@@ -14,7 +14,8 @@ use std::fs;
 use std::path::Path;
 
 use byron_core::chunker;
-use byron_core::model::{Chunk, Entity, Scene};
+use byron_core::ids::EntityId;
+use byron_core::model::{Chunk, Entity, FactObject, Scene};
 use byron_core::scope::kind_str;
 use byron_core::{Scope, Store};
 
@@ -211,12 +212,12 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
 
     // ---- gather through the scope (the store applies every predicate) ----
     let entities = store.entities(scope, None)?;
-    let aliases = store.aliases(scope, None)?;
+    let mut aliases = store.aliases(scope, None)?;
     let mut facts = store.facts(scope, None, None)?;
-    let threads = store.threads(scope, true)?;
+    let mut threads = store.threads(scope, true)?;
     let mut markers = store.markers(scope, None)?;
     let nodes = store.nodes(scope, None)?;
-    let phases = store.phases(scope, None)?;
+    let mut phases = store.phases(scope, None)?;
     let mut scenes = store.scenes(scope)?;
     scenes.sort_by_key(|s| (s.position, s.id.0.clone()));
     // Prose file names are position-derived: refuse duplicates before
@@ -277,6 +278,47 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
     if !scope.is_author() {
         for f in &mut facts {
             f.note.clear();
+        }
+    }
+
+    // Referential closure for entity redaction (#100 corrective audit): a
+    // row must not reference an entity the kit does not ship, or importing
+    // the kit into an empty store fails validation. Drop fact/thread/alias/
+    // phase rows that reference omitted (or otherwise hidden) entities, and
+    // re-close marker links against what actually ships. Author archives
+    // ship every entity, so nothing is filtered there.
+    let exported_entities: HashSet<String> =
+        entities.iter().map(|e| e.id.as_str().to_string()).collect();
+    if !scope.is_author() {
+        let shipped = |id: &EntityId| exported_entities.contains(id.as_str());
+        aliases.retain(|a| shipped(&a.entity));
+        facts.retain(|f| {
+            shipped(&f.subject)
+                && f.known_by.iter().all(&shipped)
+                && match &f.object {
+                    FactObject::Entity(o) => shipped(o),
+                    FactObject::Literal(_) => true,
+                }
+        });
+        threads.retain(|t| t.entities.iter().all(&shipped));
+        phases.retain(|p| shipped(&p.entity));
+        let shipped_facts: HashSet<String> =
+            facts.iter().map(|f| f.id.as_str().to_string()).collect();
+        let shipped_threads: HashSet<String> =
+            threads.iter().map(|t| t.id.as_str().to_string()).collect();
+        for m in &mut markers {
+            if m.fact
+                .as_ref()
+                .is_some_and(|f| !shipped_facts.contains(f.as_str()))
+            {
+                m.fact = None;
+            }
+            if m.thread
+                .as_ref()
+                .is_some_and(|t| !shipped_threads.contains(t.as_str()))
+            {
+                m.thread = None;
+            }
         }
     }
 

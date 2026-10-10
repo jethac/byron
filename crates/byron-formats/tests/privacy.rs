@@ -3,9 +3,10 @@
 
 mod common;
 
+use byron_core::model::{CharacterCardData, FactObject};
 use byron_core::scope::Redaction;
-use byron_core::{EntityKind, Scope};
-use byron_formats::export_series;
+use byron_core::{EntityKind, Scope, Store, ThreadId};
+use byron_formats::{export_series, import_series};
 use common::*;
 
 #[test]
@@ -316,4 +317,125 @@ fn walk_voice_cards(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     walk(&root.join("style/voice"), &mut out);
     out
+}
+
+/// Referential closure for entity redaction (#100 corrective audit): a
+/// Translator kit that omits an entity kind must not ship any row
+/// referencing the omitted entity, so importing it into an empty store
+/// succeeds instead of failing validation.
+#[test]
+fn translator_omitted_entities_leave_no_dangling_references() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path().join("story.db")).unwrap();
+    let place = Entity {
+        id: EntityId::from_string("place_hidden"),
+        kind: EntityKind::Place,
+        canonical: "Saltmere".into(),
+        notes: String::new(),
+    };
+    store.upsert_entity(&place).unwrap();
+    let pilot = Entity {
+        id: EntityId::from_string("pilot_visible"),
+        kind: EntityKind::Character,
+        canonical: "Idris".into(),
+        notes: String::new(),
+    };
+    store.upsert_entity(&pilot).unwrap();
+    // A fact, thread, alias and voice phase all referencing the omitted
+    // entity, plus one fully visible fact to prove nothing over-filters.
+    for (subject, predicate) in [(place.id.clone(), "located"), (pilot.id.clone(), "status")] {
+        store
+            .insert_fact(&Fact {
+                id: FactId::from_string(format!("fact_{}", predicate)),
+                subject: subject.clone(),
+                predicate: predicate.into(),
+                object: FactObject::Literal("fine".into()),
+                true_from: pos(1, 1, 1),
+                true_until: None,
+                revealed_at: pos(1, 1, 1),
+                known_by: vec![],
+                provenance: Provenance::Author,
+                confidence: Confidence::Asserted,
+                note: String::new(),
+                when: None,
+            })
+            .unwrap();
+    }
+    store
+        .upsert_thread(&Thread {
+            id: ThreadId::from_string("thread_about_place"),
+            title: "Saltmere arc".into(),
+            status: ThreadStatus::Open,
+            opened_at: Some(pos(1, 1, 1)),
+            paid_at: None,
+            max_gap: None,
+            load_bearing: false,
+            entities: vec![place.id.clone()],
+            notes: String::new(),
+        })
+        .unwrap();
+    store
+        .upsert_alias(&Alias {
+            id: AliasId::from_string("alias_place"),
+            entity: place.id.clone(),
+            name: "The Gilded Eel".into(),
+            known_from: pos(1, 1, 1),
+            known_until: None,
+            register: Some("neutral".into()),
+        })
+        .unwrap();
+    store
+        .upsert_phase(&VoicePhase {
+            id: PhaseId::from_string("phase_place"),
+            entity: place.id.clone(),
+            label: "tavern keeper".into(),
+            from: pos(1, 1, 1),
+            until: None,
+            card: CharacterCardData::new(),
+            examples_from_prose: false,
+        })
+        .unwrap();
+
+    let scope = Scope::Translator {
+        upto: pos(1, 9, 9),
+        redact: Redaction {
+            omit_entity_kinds: vec![EntityKind::Place],
+            ..Default::default()
+        },
+    };
+    let kit = tmp.path().join("kit-translator-closure");
+    export_series(&store, &scope, &kit).unwrap();
+    for file in [
+        "entities.jsonl",
+        "aliases.jsonl",
+        "facts.jsonl",
+        "threads.jsonl",
+        "markers.jsonl",
+    ] {
+        let body = std::fs::read_to_string(kit.join(file)).unwrap();
+        assert!(
+            !body.contains("place_hidden"),
+            "omitted entity id leaked into {file}: {body}"
+        );
+    }
+    // The visible fact survives; the dangling ones are dropped.
+    let facts = std::fs::read_to_string(kit.join("facts.jsonl")).unwrap();
+    assert!(
+        facts.contains("fact_status"),
+        "visible fact dropped: {facts}"
+    );
+    assert!(!facts.contains("fact_located"), "{facts}");
+
+    // Closure proof: the kit imports into an empty store.
+    let fresh = Store::open(tmp.path().join("fresh.db")).unwrap();
+    import_series(&fresh, &kit).unwrap();
+
+    // Author archives are untouched by the filter.
+    let archive = tmp.path().join("archive-author");
+    export_series(&store, &Scope::Author, &archive).unwrap();
+    let author_facts = std::fs::read_to_string(archive.join("facts.jsonl")).unwrap();
+    assert!(
+        author_facts.contains("fact_located"),
+        "Author archive must keep every fact: {author_facts}"
+    );
 }
