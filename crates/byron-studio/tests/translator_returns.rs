@@ -414,6 +414,20 @@ fn canonical_fingerprint_encoding_is_pinned_for_producers() {
         canonical_fact_fingerprint(&fields),
         r#"{"confidence":"asserted","known_by":["e-alice","e-bob"],"object":{"entity":"e-tavern"},"predicate":"status","provenance":{"imported":{"source":"source-canon"}},"revealed_at":"1.2.0","subject":"e-pilot","true_from":"1.1.1","true_until":"2.1.0","when":null}"#
     );
+    // Nested provenance keys are canonical too: chunk precedes model,
+    // regardless of the enum's Rust field declaration order.
+    let extracted = Provenance::Extracted {
+        model: "synthetic-model".into(),
+        chunk: Some(byron_studio::ChunkId::from_string("c-fixture")),
+    };
+    let fields = PublicFactFields {
+        provenance: &extracted,
+        ..fields
+    };
+    assert_eq!(
+        canonical_fact_fingerprint(&fields),
+        r#"{"confidence":"asserted","known_by":["e-alice","e-bob"],"object":{"entity":"e-tavern"},"predicate":"status","provenance":{"extracted":{"chunk":"c-fixture","model":"synthetic-model"}},"revealed_at":"1.2.0","subject":"e-pilot","true_from":"1.1.1","true_until":"2.1.0","when":null}"#
+    );
 }
 
 #[test]

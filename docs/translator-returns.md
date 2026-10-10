@@ -58,22 +58,22 @@ encoding) and build one JSON object with **exactly** these keys:
 | `known_by` | the row's `known_by` array of entity-id strings, **sorted lexicographically** (order-normalized; duplicates kept as-is) |
 | `object` | the row's `object` value, verbatim: `{"literal":"…"}` or `{"entity":"<entity id>"}` |
 | `predicate` | the row's `predicate` string |
-| `provenance` | the row's `provenance` value, verbatim core serde: `"author"`, `{"imported":{"source":"…"}}` or `{"extracted":{"model":"…","chunk":…}}` |
+| `provenance` | the row's `provenance` value in core serde form: `"author"`, `{"imported":{"source":"…"}}` or `{"extracted":{"chunk":null,"model":"…"}}` (`chunk` may instead be a chunk-id string) |
 | `revealed_at` | the row's position **string** `b.c.s[.p]` (e.g. `"1.1.2"`) |
 | `subject` | the row's `subject` entity-id string |
 | `true_from` | the row's position string `b.c.s[.p]` |
 | `true_until` | the row's position string, or `null` when open-ended |
 | `when` | the row's `when` string (in-world time label), or `null` |
 
-Serialize the object **compact, with the keys sorted
-lexicographically** — the canonical form is the single-line string
+Serialize the object **compact, with every object's keys sorted
+lexicographically, including nested provenance objects** — the canonical form is the single-line string
 
 ```
 {"confidence":…,"known_by":…,"object":…,"predicate":…,"provenance":…,"revealed_at":…,"subject":…,"true_from":…,"true_until":…,"when":…}
 ```
 
 (No whitespace; `serde_json`'s default map order and the order
-JavaScript's `JSON.stringify` yields after sorting keys both produce it.)
+JavaScript's `JSON.stringify` yields after recursively sorting object keys both produce it.)
 Positions are the kit's `b.c.s[.p]` strings — the same encoding
 `Position::to_string()` produces author-side, so the producer-side and
 author-side fingerprints are byte-identical. A producer needs nothing
