@@ -218,7 +218,9 @@ not move those application settings, keys, or unsaved drafts.
     machines. Import it back with **Import kit**.
   - **Reader kit** / **Translator kit** — scoped exports for other people.
     Set a **Kit bound** to clip the kit at a position (`2` = whole chapter 2,
-    `1.2.3` = before that scene, `1.2.3.4` = through that paragraph). These
+    `1.2.3` = before that scene, `1.2.3.4` = through stored chunk 4). The
+    fourth number follows stored chunks: the chunker groups short paragraphs,
+    so one chunk can contain several paragraphs. These
     kits never contain your notebooks, future canon, or proposed facts.
   A Reader/Translator kit cannot be imported over an open author project
   (Byron refuses it to protect your full prose); scoped kits are for separate
