@@ -15,3 +15,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# Test-only: craft hostile trees (symlinks/submodules). Same resolved package
+# as the regular dependency above, so the shared lock file is unchanged.
+git2 = { version = "0.19", default-features = false, features = ["vendored-libgit2"] }

@@ -8,6 +8,9 @@ import { resetProjectStore, emptySnapshot, fakeInvoke, makeScene } from '../test
 beforeEach(() => {
   useEditorStore.getState().reset();
   resetProjectStore();
+  // Contract-accurate state (review 6103396073): a scene editor exists only
+  // inside an open project, and saves verify their origin project identity.
+  useProjectStore.getState().hydrate(projectSnapshot('Existing prose.'));
 });
 
 function openScene(text = 'Existing prose.') {
@@ -93,15 +96,41 @@ describe('editorStore navigation protection', () => {
     expect(useEditorStore.getState().pendingNavigation).toBeNull();
   });
 
-  it('confirmNavigation switches to the target scene', () => {
+  it('confirmNavigation switches to the target scene and loads its saved text as the base', () => {
+    // The target's saved prose comes from the authoritative snapshot: the
+    // editor must never sit on a manufactured empty scene.
+    useProjectStore.getState().hydrate(
+      emptySnapshot({
+        project: { path: '/tmp/p1.byron', title: 'P1', kind: 'original', source_path: null },
+        scenes: [
+          makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 1 }, title: 'One', text: 'old' }),
+          makeScene({ id: 'S2', position: { book: 1, chapter: 1, scene: 2 }, title: 'Two', text: 'Two saved 東京' }),
+        ],
+      }),
+    );
     openScene('old');
     useEditorStore.getState().edit('unsaved');
     useEditorStore.getState().tryNavigate('S2');
-    useEditorStore.getState().confirmNavigation();
+    expect(useEditorStore.getState().confirmNavigation()).toBe(true);
     const s = useEditorStore.getState();
     expect(s.pendingNavigation).toBeNull();
     expect(s.activeSceneId).toBe('S2');
-    expect(s.draft).toBe('');
+    expect(s.savedText).toBe('Two saved 東京');
+    expect(s.draft).toBe('Two saved 東京');
+    expect(s.saveState).toBe('clean');
+  });
+
+  it('confirmNavigation without the target in the snapshot refuses and keeps the origin draft', () => {
+    openScene('kept');
+    useEditorStore.getState().edit('unsaved');
+    useEditorStore.getState().tryNavigate('S2');
+    // No project snapshot holds S2 (deleted or replaced meanwhile).
+    expect(useEditorStore.getState().confirmNavigation()).toBe(false);
+    const s = useEditorStore.getState();
+    expect(s.pendingNavigation).toBeNull();
+    expect(s.activeSceneId).toBe('S1');
+    expect(s.draft).toBe('unsaved');
+    expect(s.saveState).toBe('dirty');
   });
 
   it('cancelNavigation keeps the current scene and draft', () => {

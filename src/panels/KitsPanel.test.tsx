@@ -244,6 +244,15 @@ describe('KitsPanel confirmed-save guard', () => {
       if (cmd === 'save_scene') return gate.promise;
       return defaultResponder()(cmd, args ?? {});
     });
+    // The desk lists both scenes, so the authoritative snapshot (what the
+    // real backend returns for every read/save) holds both.
+    const bothScenes: Snapshot = emptySnapshot({
+      scenes: [
+        SCENE,
+        makeScene({ id: 'S2', position: { book: 1, chapter: 1, scene: 2 }, title: 'Two', text: 'Second prose.' }),
+      ],
+    });
+    useProjectStore.getState().hydrate(bothScenes);
     useEditorStore.getState().openScene({ id: 'S1', title: 'One', text: 'Saved prose.' });
     useEditorStore.getState().edit('Draft for scene one.');
     render(<KitsPanel />);

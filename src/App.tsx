@@ -362,7 +362,7 @@ export function App() {
   const status = useProjectStore((s) => s.status);
   const hydrate = useProjectStore((s) => s.hydrate);
 
-  // Restore the last-open project on boot. Failure simply means the
+  // Rehydrate an already-open backend project during this session. Failure simply means the
   // launcher stays up; no state is invented.
   useEffect(() => {
     if (project || status !== 'idle') return;

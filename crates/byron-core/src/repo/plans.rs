@@ -179,17 +179,26 @@ impl Store {
 
     /// Plan nodes visible under scope. `summary` is a notebook field — never
     /// selected for non-Author scopes; `synopsis` is the shared field.
+    /// The link arrays (`threads`, `facts_to_establish`, `facts_to_plant`)
+    /// are Author planning intent (#100): at any non-Author scope they are
+    /// read as empty, so hidden threads/future facts cannot be learned from
+    /// plan rows, scoped kits, or checker findings derived from them.
     /// `parent=None` returns every visible node (the whole plan frontier).
     pub fn nodes(&self, scope: &Scope, parent: Option<&NodeId>) -> Result<Vec<PlanNode>> {
         let f = scope.where_for(ScopedTable::PlanNodes);
-        let summary_col = if scope.is_author() {
-            "summary"
+        let (summary_col, threads_col, fte_col, ftp_col) = if scope.is_author() {
+            ("summary", "threads", "facts_to_establish", "facts_to_plant")
         } else {
-            "'' AS summary"
+            (
+                "'' AS summary",
+                "'[]' AS threads",
+                "'[]' AS facts_to_establish",
+                "'[]' AS facts_to_plant",
+            )
         };
         let mut sql = format!(
             "SELECT id, parent, label, span_from, span_from_sort, span_until, span_until_sort,
-                {summary_col}, synopsis, synopsis_provenance, status, threads, facts_to_establish, facts_to_plant, ord
+                {summary_col}, synopsis, synopsis_provenance, status, {threads_col}, {fte_col}, {ftp_col}, ord
              FROM plan_nodes WHERE {}",
             f.clause
         );

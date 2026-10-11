@@ -16,6 +16,7 @@ fn main() {
         // Native folder pickers for create/open/fork.
         .plugin(tauri_plugin_dialog::init())
         .manage(StudioState::new())
+        .manage(byron_lib::recovery_commands::DraftJournalState::open_default())
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
             app.manage(byron_lib::provider_commands::ProviderState::new(config_dir));

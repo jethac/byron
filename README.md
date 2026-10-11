@@ -55,31 +55,44 @@ review; saved prose and reference files stayed unchanged during those checks. Th
 [#99](https://github.com/jethac/byron/issues/99) is integrated, including explicit
 bunny promotion and paid/dropped settlement. Packaged create/edit/promotion/
 settlement/reopen checks passed with saved prose and reference files unchanged.
-Crash recovery and safe checkpoint restore corrections remain in
-[#94](https://github.com/jethac/byron/issues/94). Translator-return review
-([#98](https://github.com/jethac/byron/issues/98)) and plan/marker links
-([#100](https://github.com/jethac/byron/issues/100)) remain delivery work.
+Translator-return review in [#98](https://github.com/jethac/byron/issues/98)
+and plan/marker links in [#100](https://github.com/jethac/byron/issues/100) are
+integrated. Native import/review/replay/reopen and private Author archive
+roundtrip checks passed; scoped kits exclude translator notes and decisions.
+Plan context, linked selection markers, and continuity checks passed. Scoped
+kits project thread settlement at their bound and exclude future payoff dates.
+
+Crash recovery and checkpoint restore in
+[#94](https://github.com/jethac/byron/issues/94) passed native crash/restore/discard,
+changed-base, unavailable-journal, and restore-to-new-folder checks. The save and
+navigation corrections found in [#93](https://github.com/jethac/byron/issues/93)
+are integrated and independently reviewed, including late save completions and
+preserving undecided crash drafts after typing and reverting.
 The writing layout correction in
-[#96](https://github.com/jethac/byron/issues/96) is integrated after independent
-review: Desk uses the main area, and narrow Desk/Canon panes stack their controls.
-Development AppImages build, and native writing/save/reopen has been exercised
-with disposable synthetic projects. Verification of the final combined packaged
-workflow remains pending. The embedding crate remains a placeholder; the design
-documents include further planned functionality.
+[#96](https://github.com/jethac/byron/issues/96) is integrated: Desk uses the main
+area, and narrow Desk/Canon panes stack their controls.
 
-This is a development checkout, not a completed release. Follow
-[#21](https://github.com/jethac/byron/issues/21) for desktop corrections and
-[#93](https://github.com/jethac/byron/issues/93) for independent review findings.
+The combined Linux AppImage passed a synthetic author workflow: manual source
+canon with citations, source-preserving fix-it fork, Unicode prose save/reopen,
+explicit divergence review, private notebook, scoped export and kit diff,
+Markdown/HTML/DOCX publishing, checkpoint creation and restore into a new copy.
+The reference files remained unchanged. Full verification passed 435 frontend
+and 398 Rust tests, typecheck, lint, formatting, and Clippy.
 
-See [Writing with Byron](docs/writing-with-byron.md) for the current manual canon,
-fix-it and writing workflow. Delivery verification remains active.
+This is a verified local development build for the agreed author workflow.
+The PRD and TDD also describe future work, including the graphical map and
+embeddings; this is not a claim that the entire product roadmap ships.
+See [Writing with Byron](docs/writing-with-byron.md) for the manual canon,
+fix-it and writing workflow, and [#92](https://github.com/jethac/byron/issues/92)
+for delivery evidence.
 
 ## Development
 
-Install Rust, Node/npm, and the Tauri Linux development libraries (GTK 3,
+Install Rust 1.88 or newer, Node 24.15 or newer with npm, and the Tauri Linux development libraries (GTK 3,
 WebKit2GTK 4.1, and their build dependencies). Both Cargo and npm dependencies
 include the private jethaForge repository; authenticated Git access is required.
-See [shared-stack authentication](scripts/configure-shared-stack-auth.sh) for CI.
+Locally, use Git credentials with read access to `splatterfacegames/jethaforge`.
+See [shared-stack authentication](scripts/configure-shared-stack-auth.sh) for CI runners.
 
 From the repository root:
 
@@ -102,7 +115,17 @@ CARGO_TARGET_DIR="$PWD/src-tauri/target" npm run tauri:build -- --debug --no-bun
 CARGO_TARGET_DIR="$PWD/src-tauri/target" npm run tauri:build -- --debug --bundles appimage
 ```
 
-The native executable is `byron-desktop`; the CLI executable is `byron`.
+With the target directory above, the debug bundle is
+`src-tauri/target/debug/bundle/appimage/Byron_0.1.0_amd64.AppImage`. Run it directly,
+or use the extraction mode when FUSE is unavailable:
+
+```bash
+./src-tauri/target/debug/bundle/appimage/Byron_0.1.0_amd64.AppImage --appimage-extract-and-run
+```
+
+Building without `--debug` puts release artifacts under `src-tauri/target/release`
+when using the same `CARGO_TARGET_DIR`. Bundle names follow the configured version
+and architecture. The native executable is `byron-desktop`; the CLI executable is `byron`.
 Projects use `byron.json` and `canon.db`. Development model credentials belong in
 worker environments, never project files. Writing and manual canon maintenance
 do not require model calls.

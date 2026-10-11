@@ -79,6 +79,14 @@ impl Store {
 
     /// Threads visible under scope. Thread titles are notes-adjacent
     /// (TDD §4.2): hidden entirely when the scope's redaction asks for it.
+    ///
+    /// Settlement is projected as-of-N at non-Author scopes (#100): a row
+    /// admitted by the eligibility predicate reads `Paid`/`paid_at` only when
+    /// a present `paid_at` sorts at or before the scope bound — otherwise
+    /// (including a `paid` row with no date) it reads `Open`/`None`, since a
+    /// past-bound reader cannot prove settlement preceded N. Row eligibility,
+    /// title/notes masking and dropped semantics are unchanged; Author rows
+    /// are verbatim. Kits and the checker read through this boundary.
     pub fn threads(&self, scope: &Scope, include_dropped: bool) -> Result<Vec<Thread>> {
         let f = scope.where_for(ScopedTable::Threads);
         let titles_hidden = matches!(scope, Scope::Translator { redact, .. } if redact.hide_thread_titles)
@@ -88,12 +96,32 @@ impl Store {
         } else {
             "'' AS notes"
         };
+        let mut params = f.params;
+        let (status_col, paid_col) = if scope.is_author() {
+            ("status".to_string(), "paid_at".to_string())
+        } else {
+            // The SELECT placeholders bind before the WHERE params.
+            let bound = scope
+                .upto()
+                .expect("non-Author scopes carry a bound")
+                .sort_key();
+            params.push(bound.clone());
+            params.push(bound);
+            (
+                "CASE WHEN status = 'paid' AND paid_at_sort IS NOT NULL \
+                     AND paid_at_sort <= ? THEN 'paid' \
+                     WHEN status = 'paid' THEN 'open' ELSE status END AS status"
+                    .to_string(),
+                "CASE WHEN status = 'paid' AND paid_at_sort IS NOT NULL \
+                     AND paid_at_sort <= ? THEN paid_at ELSE NULL END AS paid_at"
+                    .to_string(),
+            )
+        };
         let mut sql = format!(
-            "SELECT id, title, status, opened_at, opened_at_sort, paid_at, paid_at_sort,
+            "SELECT id, title, {status_col}, opened_at, opened_at_sort, {paid_col}, paid_at_sort,
                 max_gap, load_bearing, entities, {notes_col} FROM threads WHERE {}",
             f.clause
         );
-        let params = f.params;
         if !include_dropped {
             sql.push_str(" AND status != 'dropped'");
         }

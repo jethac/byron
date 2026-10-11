@@ -3,11 +3,15 @@ import { useEditorStore } from '../stores/editorStore';
 import { useProjectStore } from '../stores/projectStore';
 import { setApi } from '../stores/apiHolder';
 import { apiWith } from '../lib/ipc';
-import { emptySnapshot, makeScene } from './fixtures';
+import { emptySnapshot, makeScene, resetProjectStore } from './fixtures';
 
 beforeEach(() => {
   useEditorStore.getState().reset();
-  useProjectStore.getState().close();
+  // Deterministic test-seam reset (review 6103396073): the previous
+  // un-awaited async close() could wipe the hydrate below from a dangling
+  // continuation; saves also require an open project now. Store close/
+  // backend lifecycle stays covered by projectStore's own tests.
+  resetProjectStore();
   const snapshot = emptySnapshot({ scenes: [makeScene({ id: 'S1', title: 'One', position: { book: 1, chapter: 1, scene: 1 }, text: 'Old prose' })] });
   snapshot.project.kind = 'original';
   useProjectStore.getState().hydrate(snapshot);

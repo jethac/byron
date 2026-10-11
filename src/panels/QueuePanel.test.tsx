@@ -4,7 +4,16 @@ import { QueuePanel } from './QueuePanel';
 import { useProjectStore } from '../stores/projectStore';
 import { setApi } from '../stores/apiHolder';
 import { apiWith } from '../lib/ipc';
+import { TranslatorReturnApi, setTranslatorApi } from '../lib/translatorReturnApi';
+import type { ReviewProposal } from '@contract/snapshot';
 import { resetProjectStore, emptySnapshot, fakeInvoke, makeReanchorProposal, makeScene } from '../test/fixtures';
+
+beforeEach(() => {
+  resetProjectStore();
+  // Every queue test gets an honest empty translator-return lane so the
+  // embedded panel never reports an unavailable backend.
+  setTranslatorApi(new TranslatorReturnApi(fakeInvoke(() => []).fn));
+});
 
 function hydrate(proposals = emptySnapshot().proposals) {
   useProjectStore.getState().hydrate(
@@ -93,6 +102,7 @@ describe('QueuePanel pending proposals', () => {
   it('surfaces a reattach error without losing the selection editor', async () => {
     const { fn } = fakeInvoke((cmd) => {
       if (cmd === 'mark_selection') throw 'Selection splits a Unicode character';
+      if (cmd === 'list_translator_notes') return [];
       return emptySnapshot({ scenes: [
         makeScene({ id: 'S1', position: { book: 1, chapter: 1, scene: 0 }, title: 'One', text: 'The letter arrived unopened.' }),
       ] });
@@ -123,5 +133,74 @@ describe('QueuePanel pending proposals', () => {
     hydrate();
     render(<QueuePanel />);
     expect(screen.getByText(/nothing pending/i)).toBeTruthy();
+  });
+});
+
+describe('QueuePanel translator returns integration (#98)', () => {
+  function noteProposal(id: string): ReviewProposal {
+    return {
+      id: `translator_note:${id}`,
+      kind: 'translator_note',
+      rank: 1,
+      payload: {
+        note_id: id,
+        target_kind: 'fact',
+        target_id: 'fact-status',
+        note: 'Translator note about the letter.',
+        format_version: 1,
+      },
+    };
+  }
+
+  function typedView(id: string): unknown {
+    return {
+      proposal_id: `translator_note:${id}`,
+      record: {
+        note_id: id,
+        target_kind: 'fact',
+        target_id: 'fact-status',
+        note: 'Translator note about the letter.',
+        source: null,
+        expect: null,
+        format_version: 1,
+      },
+      decision: null,
+      target_status: 'verified',
+    };
+  }
+
+  beforeEach(() => {
+    setTranslatorApi(new TranslatorReturnApi(fakeInvoke(() => []).fn));
+  });
+
+  it('renders imported translator notes in a dedicated section, not as generic JSON', async () => {
+    setTranslatorApi(
+      new TranslatorReturnApi(fakeInvoke((cmd) => (cmd === 'list_translator_notes' ? [typedView('tn-1')] : [])).fn),
+    );
+    hydrate([noteProposal('tn-1'), makeReanchorProposal({ id: 'PR1', sceneId: 'S1', selectedText: 'the letter' })]);
+    render(<QueuePanel />);
+    expect(await screen.findByText(/translator note about the letter/i)).toBeTruthy();
+    expect(screen.queryByText(/"note_id"/)).toBeNull();
+    // The other proposal kinds keep their original queue rendering.
+    expect(screen.getByRole('button', { name: /reattach/i })).toBeTruthy();
+  });
+
+  it('resolves a translator note through the typed bound command from the queue', async () => {
+    const { fn, calls } = fakeInvoke((cmd) =>
+      cmd === 'list_translator_notes' ? [typedView('tn-1')] : emptySnapshot(),
+    );
+    setTranslatorApi(new TranslatorReturnApi(fn));
+    hydrate([noteProposal('tn-1')]);
+    render(<QueuePanel />);
+    fireEvent.click(await screen.findByRole('button', { name: /resolve tn-1/i }));
+    await waitFor(() => expect(calls.some((c) => c.cmd === 'decide_translator_note')).toBe(true));
+    const call = calls.find((c) => c.cmd === 'decide_translator_note');
+    expect(call?.args).toEqual({
+      id: 'translator_note:tn-1',
+      decision: 'resolve',
+      project_path: '/tmp/test-series.byron',
+    });
+    // The generic queue never mutates notes through reject_proposal.
+    expect(calls.some((c) => c.cmd === 'reject_proposal')).toBe(false);
   });
 });
