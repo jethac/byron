@@ -57,33 +57,34 @@ bunny promotion and paid/dropped settlement. Packaged create/edit/promotion/
 settlement/reopen checks passed with saved prose and reference files unchanged.
 Translator-return review in [#98](https://github.com/jethac/byron/issues/98)
 and plan/marker links in [#100](https://github.com/jethac/byron/issues/100) are
-implemented in combined staging. Native import/review/replay/reopen and private
-Author archive roundtrip checks passed for translator notes; scoped kits exclude
-those notes and decisions. Native plan context, linked selection markers, and
-continuity checks passed. A separate future thread-settlement disclosure in
-past-bound kits remains under correction in #100.
-Crash recovery and safe checkpoint restore in
+integrated. Native import/review/replay/reopen and private Author archive
+roundtrip checks passed; scoped kits exclude translator notes and decisions.
+Plan context, linked selection markers, and continuity checks passed. Scoped
+kits project thread settlement at their bound and exclude future payoff dates.
+
+Crash recovery and checkpoint restore in
 [#94](https://github.com/jethac/byron/issues/94) passed native crash/restore/discard,
-changed-base, unavailable-journal, and new-folder history checks. Independent
-review and a remaining batched project-transition correction are active.
-The final requirements audit in [#93](https://github.com/jethac/byron/issues/93)
-found unsafe target-scene loading after Discard and switch, and stale save-failure
-ownership; both are assigned corrections. These findings prevent delivery
-acceptance despite the earlier combined test and build checks passing.
+changed-base, unavailable-journal, and restore-to-new-folder checks. The save and
+navigation corrections found in [#93](https://github.com/jethac/byron/issues/93)
+are integrated and independently reviewed, including late save completions and
+preserving undecided crash drafts after typing and reverting.
 The writing layout correction in
-[#96](https://github.com/jethac/byron/issues/96) is integrated after independent
-review: Desk uses the main area, and narrow Desk/Canon panes stack their controls.
-Development AppImages build, and native writing/save/reopen has been exercised
-with disposable synthetic projects. Verification of the final combined packaged
-workflow remains pending. The embedding crate remains a placeholder; the design
-documents include further planned functionality.
+[#96](https://github.com/jethac/byron/issues/96) is integrated: Desk uses the main
+area, and narrow Desk/Canon panes stack their controls.
 
-This is a development checkout, not a completed release. Follow
-[#21](https://github.com/jethac/byron/issues/21) for desktop corrections and
-[#93](https://github.com/jethac/byron/issues/93) for independent review findings.
+The combined Linux AppImage passed a synthetic author workflow: manual source
+canon with citations, source-preserving fix-it fork, Unicode prose save/reopen,
+explicit divergence review, private notebook, scoped export and kit diff,
+Markdown/HTML/DOCX publishing, checkpoint creation and restore into a new copy.
+The reference files remained unchanged. Full verification passed 435 frontend
+and 398 Rust tests, typecheck, lint, formatting, and Clippy.
 
-See [Writing with Byron](docs/writing-with-byron.md) for the current manual canon,
-fix-it and writing workflow. Delivery verification remains active.
+This is a verified local development build for the agreed author workflow.
+The PRD and TDD also describe future work, including the graphical map and
+embeddings; this is not a claim that the entire product roadmap ships.
+See [Writing with Byron](docs/writing-with-byron.md) for the manual canon,
+fix-it and writing workflow, and [#92](https://github.com/jethac/byron/issues/92)
+for delivery evidence.
 
 ## Development
 

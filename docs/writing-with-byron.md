@@ -1,11 +1,11 @@
 # Writing with Byron
 
-**Status note (2026-10-10):** Byron is still being delivered and verified — the
-combined packaged workflow check has not finished yet. This guide describes the
-controls that exist in the current desktop build today; it is not a claim that
-everything in the product design ships. For building and launching the
-development app on Linux, see [Development](../README.md#development) in the
-README.
+**Status note (2026-10-11):** The agreed author workflow has passed combined
+Linux AppImage verification with synthetic projects, including save/reopen,
+source-preserving forks, export/publishing, and checkpoint restore. This is a
+local development build; further features in the product design remain future
+work. See [delivery evidence](https://github.com/jethac/byron/issues/92) and
+[Development](../README.md#development) for building and launching on Linux.
 
 Byron is a local writing desk for a fix-it you write yourself. Each project
 folder keeps its prose and canon together; the reference and your fix-it live
@@ -196,8 +196,8 @@ and click **Checkpoint**; **Show pending changes** shows what would be
 recorded. Restoring never rewrites the open project: click **Restore to new
 folder…**, enter a **Destination folder** that is empty or new, then
 **Restore here** — a new copy of the project is created from that checkpoint
-and opened. (Recovery and checkpoint restore are staged functionality; final
-combined verification is still in progress.)
+and opened. The copy retains saved records and source provenance; it starts
+without the original project’s Git history.
 
 ## 11. Export kits and publish (Kits panel)
 
@@ -268,7 +268,5 @@ Honest boundaries of the current build, so nothing here oversells:
   extraction running in the background — extraction only happens when you
   explicitly send a request (section 12).
 - The review queue is mouse-driven; there is no keyboard-only queue flow yet.
-- Crash recovery and checkpoint restore are staged and still under final
-  verification (see the status note at the top).
 - The development-status note above is the accurate scope statement: several
   further items in the product design remain future work.
