@@ -146,3 +146,110 @@ pub fn build(store: &Store) -> Result<Fixture> {
         scene2,
     })
 }
+
+/// The series the scope property tests are built from.
+///
+/// It is defined once, here, and used by both `tests/scope_properties.rs`
+/// in this crate (which checks the store) and the MCP property tests in
+/// `byron-app` (which check what an agent's tools return). A leak test
+/// whose fixture drifts from its twin can pass while broken, so neither
+/// test builds its own.
+pub mod scope_series {
+    use super::*;
+    use crate::chunker;
+
+    /// Text that must never appear in anything read under a bounded scope.
+    pub const PRIVATE: &str = "PRIVATE_NOTE";
+
+    /// The one character, with an author-only note.
+    pub fn pilot(store: &Store) -> Result<Entity> {
+        let entity = Entity {
+            id: EntityId::new(),
+            kind: EntityKind::Character,
+            canonical: "Pilot".into(),
+            notes: PRIVATE.into(),
+        };
+        store.upsert_entity(&entity)?;
+        Ok(entity)
+    }
+
+    /// A fact about `entity`, true from the start and revealed in `chapter`,
+    /// with an author-only citation.
+    pub fn add_fact(store: &Store, entity: &EntityId, chapter: u32) -> Result<Fact> {
+        let fact = Fact {
+            id: FactId::new(),
+            subject: entity.clone(),
+            predicate: "event".into(),
+            object: FactObject::Literal(format!("Flight {chapter}")),
+            true_from: Position::new(1, 1, 1),
+            true_until: None,
+            revealed_at: Position::new(1, chapter, 1),
+            known_by: vec![],
+            provenance: Provenance::Author,
+            confidence: Confidence::Asserted,
+            note: format!("{PRIVATE} on the fact"),
+            when: None,
+        };
+        store.insert_fact(&fact)?;
+        Ok(fact)
+    }
+
+    /// An alias the reader knows from `known_from` for `duration` chapters.
+    pub fn add_alias_window(
+        store: &Store,
+        entity: &EntityId,
+        known_from: u32,
+        duration: u32,
+    ) -> Result<()> {
+        store.upsert_alias(&Alias {
+            id: AliasId::new(),
+            entity: entity.clone(),
+            name: "Callsign".into(),
+            known_from: Position::new(1, known_from, 1),
+            known_until: Some(Position::new(1, known_from + duration, 1)),
+            register: None,
+        })
+    }
+
+    /// The reader-clock case: the pilot, one fact revealed in `revealed`,
+    /// one alias window, and a private notebook entry. Returns the entity
+    /// and the fact.
+    pub fn reader_clock_case(
+        store: &Store,
+        revealed: u32,
+        known_from: u32,
+        duration: u32,
+    ) -> Result<(Entity, Fact)> {
+        let entity = pilot(store)?;
+        let fact = add_fact(store, &entity.id, revealed)?;
+        add_alias_window(store, &entity.id, known_from, duration)?;
+        store.capture_note(PRIVATE)?;
+        Ok((entity, fact))
+    }
+
+    /// A long series: the pilot, a private notebook entry, and for each
+    /// chapter one fact revealed there and one scene whose chunk mentions
+    /// the pilot. Returns the entity and the fact ids in chapter order.
+    pub fn long_series(store: &Store, chapters: u32) -> Result<(Entity, Vec<FactId>)> {
+        let entity = pilot(store)?;
+        store.capture_note(&format!("{PRIVATE}BOOK_{chapters}"))?;
+        let mut fact_ids = Vec::new();
+        store.atomic(|store| {
+            for chapter in 1..=chapters {
+                fact_ids.push(add_fact(store, &entity.id, chapter)?.id);
+                let scene = Scene {
+                    id: SceneId::new(),
+                    position: Position::new(1, chapter, 1),
+                    title: format!("Chapter {chapter}"),
+                    text: format!("Flight {chapter}: the pilot returns."),
+                    status: SceneStatus::Written,
+                };
+                store.upsert_scene(&scene)?;
+                let chunks = chunker::rechunk_scene(store, &scene)?;
+                chunker::tag_chunk_entity(store, &chunks[0], &entity.id)?;
+            }
+            Ok(())
+        })?;
+        Ok((entity, fact_ids))
+    }
+}

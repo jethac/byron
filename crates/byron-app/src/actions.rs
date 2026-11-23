@@ -784,6 +784,96 @@ static REGISTRY: &[ActionSpec] = &[
         aliases: &[],
         run: p::returns_decide,
     },
+    ActionSpec {
+        name: "checkpoint_restore",
+        title: "Restore a checkpoint as a copy",
+        journey: "B-41",
+        description: "Make a new project from a checkpoint, in another folder. The project and its history are never changed.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Checkpoint id from checkpoint_list." },
+            ParamSpec { name: "out", kind: ParamKind::String, required: false, help: "Folder for the copy; must not exist yet. Not needed for a dry run." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::checkpoint_restore,
+    },
+    ActionSpec {
+        name: "project_fork",
+        title: "Fork the reference into a fix-it",
+        journey: "B-27",
+        description: "Copy this project into a new fix-it project that remembers this one as its reference. This project is not changed.",
+        params: &[
+            ParamSpec { name: "title", kind: ParamKind::String, required: true, help: "Title of the fix-it." },
+            ParamSpec { name: "out", kind: ParamKind::String, required: false, help: "Folder for the fork; must not exist yet. Not needed for a dry run." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::project_fork,
+    },
+    ActionSpec {
+        name: "divergence_compare",
+        title: "Differences from the reference",
+        journey: "B-28",
+        description: "For a fix-it project: each fact compared with the reference it was forked from, with any decision recorded about it.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: p::divergence_compare,
+    },
+    ActionSpec {
+        name: "divergence_decide",
+        title: "Record whether a difference is intentional",
+        journey: "B-28",
+        description: "Record that a difference from the reference is meant, or is a mistake to fix, with the reason. The canon is not changed.",
+        params: &[
+            ParamSpec { name: "fact", kind: ParamKind::String, required: true, help: "Fact id from divergence_compare." },
+            ParamSpec { name: "intentional", kind: ParamKind::Boolean, required: true, help: "true if the difference is meant." },
+            ParamSpec { name: "reason", kind: ParamKind::String, required: true, help: "Why, in a sentence." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::divergence_decide,
+    },
+    ActionSpec {
+        name: "canon_record_entity",
+        title: "Record a character, place or thing",
+        journey: "B-20",
+        description: "Add an entity, or rename one by id. The same name and kind is the same entity.",
+        params: &[
+            ParamSpec { name: "name", kind: ParamKind::String, required: true, help: "The author's name for it." },
+            ParamSpec { name: "kind", kind: ParamKind::String, required: false, help: "character (default), place, object, faction, concept or rule." },
+            ParamSpec { name: "id", kind: ParamKind::String, required: false, help: "Id of an existing entity to rename." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::canon_record_entity,
+    },
+    ActionSpec {
+        name: "canon_record_alias",
+        title: "Record a name the reader learns",
+        journey: "B-21",
+        description: "Record a name for an entity and the position from which the reader knows it.",
+        params: &[
+            ParamSpec { name: "entity", kind: ParamKind::String, required: true, help: "Entity id." },
+            ParamSpec { name: "name", kind: ParamKind::String, required: true, help: "The name." },
+            ParamSpec { name: "known_from", kind: ParamKind::String, required: true, help: "Position where the reader learns it (book.chapter.scene)." },
+            ParamSpec { name: "known_until", kind: ParamKind::String, required: false, help: "Position where the name stops being used, if any." },
+            ParamSpec { name: "register", kind: ParamKind::String, required: false, help: "How the name is used, for example formal or pet name." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::canon_record_alias,
+    },
+    ActionSpec {
+        name: "archive_export",
+        title: "Export the whole project",
+        journey: "B-46",
+        description: "Write an Author archive of everything, to carry the project to another machine. It is not a kit: never give it to a translator.",
+        params: &[ParamSpec { name: "out", kind: ParamKind::String, required: false, help: "Destination folder; must not exist yet. Not needed for a dry run." }],
+        writes: true,
+        aliases: &[],
+        run: p::archive_export,
+    },
 ];
 
 /// Every action, in the order they are listed to people and agents.
@@ -797,6 +887,20 @@ pub fn find(name: &str) -> Option<&'static ActionSpec> {
     REGISTRY
         .iter()
         .find(|a| a.name == name || a.aliases.contains(&name))
+}
+
+/// Run an action that only reads folders it is given (kit_diff), with no
+/// project or session at all.
+pub fn call_folders(name: &str, args: &Value) -> ActionResult {
+    let action = find(name).filter(|a| a.name == "kit_diff").ok_or_else(|| {
+        ActionError::new(
+            format!("`{name}` needs a project."),
+            "Pass the project folder with --project.",
+        )
+    })?;
+    let empty = Map::new();
+    let (args, _) = check_arguments(action, args, &empty)?;
+    p::kit_diff_folders(args)
 }
 
 /// Actions that can run before any project exists.

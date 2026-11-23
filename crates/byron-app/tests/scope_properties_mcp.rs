@@ -2,7 +2,8 @@
 //! again through the MCP tools (journey A-04).
 //!
 //! `byron-core` proves the properties on the store. These tests build the
-//! same series in a project on disk, open sessions the way `byron mcp` does,
+//! same series (from the one generator both use,
+//! `byron_core::testkit::scope_series`) in a project on disk, open sessions the way `byron mcp` does,
 //! and assert the same things about what the tools return, so a tool that
 //! forgot to pass its scope to the store would fail here.
 //!
@@ -12,43 +13,11 @@
 
 use byron_app::actions::AgentSession;
 use byron_app::mcp;
-use byron_core::{
-    chunker, Alias, AliasId, Confidence, Entity, EntityId, EntityKind, Fact, FactId, FactObject,
-    Position, Provenance, Scene, SceneId, SceneStatus, Scope, Store,
-};
+use byron_core::testkit::scope_series;
+use byron_core::{Position, Scope};
 use byron_studio::StudioProject;
 use proptest::prelude::*;
 use serde_json::{json, Value};
-
-fn add_fact(store: &Store, entity: &EntityId, chapter: u32) -> Fact {
-    let f = Fact {
-        id: FactId::new(),
-        subject: entity.clone(),
-        predicate: "event".into(),
-        object: FactObject::Literal(format!("Flight {chapter}")),
-        true_from: Position::new(1, 1, 1),
-        true_until: None,
-        revealed_at: Position::new(1, chapter, 1),
-        known_by: vec![],
-        provenance: Provenance::Author,
-        confidence: Confidence::Asserted,
-        note: "PRIVATE_NOTE on the fact".into(),
-        when: None,
-    };
-    store.insert_fact(&f).unwrap();
-    f
-}
-
-fn pilot(store: &Store) -> Entity {
-    let entity = Entity {
-        id: EntityId::new(),
-        kind: EntityKind::Character,
-        canonical: "Pilot".into(),
-        notes: "PRIVATE_NOTE".into(),
-    };
-    store.upsert_entity(&entity).unwrap();
-    entity
-}
 
 /// The three bounded scopes a session can be opened with.
 fn bounded_scopes(upto: u32) -> [Scope; 3] {
@@ -89,19 +58,9 @@ proptest! {
         let fact_id;
         {
             let project = StudioProject::create(&path, "Props", "original").unwrap();
-            let s = project.store();
-            let entity = pilot(s);
-            fact_id = add_fact(s, &entity.id, revealed).id;
-            s.upsert_alias(&Alias {
-                id: AliasId::new(),
-                entity: entity.id.clone(),
-                name: "Callsign".into(),
-                known_from: Position::new(1, known_from, 1),
-                known_until: Some(Position::new(1, known_from + duration, 1)),
-                register: None,
-            })
-            .unwrap();
-            s.capture_note("PRIVATE_NOTE").unwrap();
+            let (_entity, fact) =
+                scope_series::reader_clock_case(project.store(), revealed, known_from, duration).unwrap();
+            fact_id = fact.id;
         }
         for scope in bounded_scopes(upto) {
             let session = AgentSession::open(&path, scope).unwrap();
@@ -120,7 +79,7 @@ proptest! {
                 tool(&session, "prose_read"),
                 tool(&session, "project_status")
             );
-            prop_assert!(!everything.contains("PRIVATE_NOTE"), "an author-only note left the scope");
+            prop_assert!(!everything.contains(scope_series::PRIVATE), "an author-only note left the scope");
         }
     }
 }
@@ -131,26 +90,7 @@ fn a_500_chapter_series_is_filtered_by_every_read_tool() {
     let path = dir.path().join("long.byron");
     {
         let project = StudioProject::create(&path, "Long", "original").unwrap();
-        let s = project.store();
-        let e = pilot(s);
-        s.capture_note("PRIVATE_NOTEBOOK_500").unwrap();
-        s.atomic(|store| {
-            for chapter in 1..=500 {
-                add_fact(store, &e.id, chapter);
-                let scene = Scene {
-                    id: SceneId::new(),
-                    position: Position::new(1, chapter, 1),
-                    title: format!("Chapter {chapter}"),
-                    text: format!("Flight {chapter}: the pilot returns."),
-                    status: SceneStatus::Written,
-                };
-                store.upsert_scene(&scene)?;
-                let chunks = chunker::rechunk_scene(store, &scene)?;
-                chunker::tag_chunk_entity(store, &chunks[0], &e.id)?;
-            }
-            Ok(())
-        })
-        .unwrap();
+        scope_series::long_series(project.store(), 500).unwrap();
     }
     for chapter in [1u32, 2, 40, 250, 499, 500] {
         for scope in bounded_scopes(chapter) {
@@ -177,7 +117,7 @@ fn a_500_chapter_series_is_filtered_by_every_read_tool() {
             assert_eq!(status["visible"]["facts"], chapter);
             assert_eq!(status["visible"]["chunks"], chapter);
             let everything = format!("{canon}{prose}{status}");
-            assert!(!everything.contains("PRIVATE_NOTE"));
+            assert!(!everything.contains(scope_series::PRIVATE));
         }
     }
 }

@@ -694,6 +694,8 @@ fn run_canon_add(
     Ok(())
 }
 
+/// `byron kit export` and `byron kit diff`: older names for the registry
+/// actions kit_export, archive_export and kit_diff.
 fn run_kit(cmd: KitCmd) -> Result<Exit> {
     match cmd {
         KitCmd::Export {
@@ -702,54 +704,54 @@ fn run_kit(cmd: KitCmd) -> Result<Exit> {
             upto,
             out,
         } => {
-            let p = byron_formats::open_project(&project)?;
-            let scope = match scope.as_str() {
-                "author" => Scope::Author,
-                "reader" => Scope::Reader {
-                    upto: parse_upto(upto.as_deref())?,
-                },
-                "translator" => Scope::Translator {
-                    upto: parse_upto(upto.as_deref())?,
-                    redact: Default::default(),
-                },
+            let out_text = out.to_string_lossy();
+            let (action, args, label) = match scope.as_str() {
+                "author" => (
+                    "archive_export",
+                    serde_json::json!({"out": out_text}),
+                    "author".to_string(),
+                ),
+                "reader" | "translator" => {
+                    let bound = parse_upto(upto.as_deref())?;
+                    (
+                        "kit_export",
+                        serde_json::json!({"scope": scope, "upto": bound.to_string(), "out": out_text}),
+                        format!("{scope}@{bound}"),
+                    )
+                }
                 other => bail!("unknown scope {other:?} (reader|translator|author)"),
             };
-            byron_formats::export_series(&p.store, &scope, &out)
-                .with_context(|| format!("exporting to {}", out.display()))?;
-            println!(
-                "exported {} kit to {} ({})",
-                scope_name(&scope),
-                out.display(),
-                scope_tag_name(&scope)
-            );
+            let exported = registry_action(action, Some(&project), args)?;
+            if exported["changed"] == true {
+                println!("exported {scope} kit to {} ({label})", out.display());
+            } else {
+                println!("{} already holds this {scope} export", out.display());
+            }
             Ok(Exit::Ok)
         }
         KitCmd::Diff { a, b } => {
-            let entries = byron_formats::diff_kits(&a, &b)
-                .with_context(|| format!("diffing {} vs {}", a.display(), b.display()))?;
-            if entries.is_empty() {
-                Ok(Exit::Ok)
-            } else {
-                print!("{}", byron_formats::format_diff(&entries));
-                Ok(Exit::Code(1))
+            let diff = byron_app::actions::call_folders(
+                "kit_diff",
+                &serde_json::json!({
+                    "old": a.to_string_lossy(), "new": b.to_string_lossy(),
+                }),
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let changes = diff["changes"].as_array().cloned().unwrap_or_default();
+            for c in &changes {
+                println!(
+                    "{} {}\t{}",
+                    c["change"].as_str().unwrap_or("?"),
+                    c["table"].as_str().unwrap_or("?"),
+                    c["id"].as_str().unwrap_or("?")
+                );
             }
+            Ok(if changes.is_empty() {
+                Exit::Ok
+            } else {
+                Exit::Code(1)
+            })
         }
-    }
-}
-
-fn scope_name(scope: &Scope) -> &'static str {
-    match scope {
-        Scope::Author => "author",
-        Scope::Reader { .. } => "reader",
-        Scope::Translator { .. } => "translator",
-        Scope::Drafter { .. } => "drafter",
-    }
-}
-
-fn scope_tag_name(scope: &Scope) -> String {
-    match scope.upto() {
-        Some(p) => format!("{}@{p}", scope_name(scope)),
-        None => "author".to_string(),
     }
 }
 
