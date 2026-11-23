@@ -1399,3 +1399,197 @@ fn the_kit_leak_test_passes_and_leaves_the_project_alone() {
         (json!(true), json!([]))
     );
 }
+
+// ---- B-29, B-30: ideas, threads and promises -------------------------------
+
+/// An idea is caught, placed in the story, goes overdue, and is paid; each
+/// write has a dry run and is the same twice. A reader's session never
+/// sees an idea, a note, or a thread opened after its bound.
+#[test]
+fn ideas_become_threads_and_the_ledger_shows_what_is_owed() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    let count = |session: &AgentSession, what: &str| {
+        author_tool(session, "thread_list", json!({}))["counts"][what]
+            .as_u64()
+            .unwrap()
+    };
+
+    // B-29: catch an idea.
+    let idea = json!({"title": "The keeper knows", "notes": "LEDGER-PRIVATE note"});
+    let mut dry = idea.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&session, "thread_idea_add", dry)["changed"],
+        json!(true)
+    );
+    assert_eq!(count(&session, "ideas"), 0, "a dry run kept the idea");
+    let caught = author_tool(&session, "thread_idea_add", idea.clone());
+    assert_eq!(
+        (
+            caught["changed"].clone(),
+            caught["thread"]["status"].clone(),
+            caught["thread"]["opened_at"].clone()
+        ),
+        (json!(true), json!("idea"), Value::Null)
+    );
+    assert_eq!(
+        author_tool(&session, "thread_idea_add", idea)["changed"],
+        json!(false)
+    );
+    assert_eq!(count(&session, "ideas"), 1);
+
+    // An idea has no place in the story: it cannot be paid or dropped.
+    for (name, arguments) in [
+        (
+            "thread_pay",
+            json!({"thread": "The keeper knows", "paid_at": "1.2.1"}),
+        ),
+        ("thread_drop", json!({"thread": "The keeper knows"})),
+        ("thread_reopen", json!({"thread": "The keeper knows"})),
+    ] {
+        let (refused, is_error) = tool(&session, name, arguments);
+        assert!(
+            is_error && refused["next"].as_str().unwrap().contains("thread_promote"),
+            "{name}: {refused}"
+        );
+    }
+    let (missing, is_error) = tool(
+        &session,
+        "thread_promote",
+        json!({"thread": "No such idea", "opened_at": "1.2.1"}),
+    );
+    assert!(is_error && missing["next"].as_str().unwrap().contains("thread_list"));
+
+    // B-29: promote it, with the gap after which it is overdue.
+    let promote = json!({"thread": "The keeper knows", "opened_at": "1.2.1", "max_gap": 3});
+    let mut dry = promote.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&session, "thread_promote", dry)["thread"]["status"],
+        "open"
+    );
+    assert_eq!(count(&session, "ideas"), 1, "a dry run promoted the idea");
+    let promoted = author_tool(&session, "thread_promote", promote.clone());
+    assert_eq!(
+        (
+            promoted["changed"].clone(),
+            promoted["thread"]["opened_at"].clone(),
+            promoted["thread"]["max_gap"].clone()
+        ),
+        (json!(true), json!("1.2.1"), json!(3))
+    );
+    assert_eq!(
+        author_tool(&session, "thread_promote", promote)["changed"],
+        json!(false)
+    );
+
+    // B-30: the story is 12 chapters long and never touched it again, so
+    // it is overdue, by the continuity check's own rule.
+    let ledger = author_tool(&session, "thread_list", json!({}));
+    assert_eq!(
+        ledger["counts"],
+        json!({"ideas": 0, "open": 1, "overdue": 1, "paid": 0, "dropped": 0})
+    );
+    let thread = &ledger["threads"][0];
+    assert_eq!(thread["overdue"], json!(true));
+    assert!(thread["attention"][0]
+        .as_str()
+        .unwrap()
+        .contains("The keeper knows"));
+    let check = author_tool(&session, "continuity_check", json!({}));
+    assert!(
+        check["findings"].to_string().contains("dropped_thread"),
+        "the Ledger and the check disagree: {check}"
+    );
+
+    // A reader sees the thread only from where it opens, and never the
+    // note, the warning, or that ideas exist.
+    let early = reader(&path, 1);
+    let (before, _) = tool(&early, "thread_list", json!({}));
+    assert_eq!(before["threads"], json!([]));
+    let later = reader(&path, 6);
+    let (seen, is_error) = tool(&later, "thread_list", json!({}));
+    assert!(!is_error);
+    assert_eq!(seen["threads"].as_array().unwrap().len(), 1);
+    let shown = seen.to_string();
+    for hidden in ["LEDGER-PRIVATE", "attention", "overdue", "ideas", "notes"] {
+        assert!(!shown.contains(hidden), "a reader sees {hidden}: {shown}");
+    }
+    for name in [
+        "thread_idea_add",
+        "thread_promote",
+        "thread_pay",
+        "thread_drop",
+    ] {
+        let (refused, is_error) = tool(
+            &later,
+            name,
+            json!({"title": "x", "thread": "x", "opened_at": "1.1.1", "paid_at": "1.1.1"}),
+        );
+        assert!(is_error, "{name} ran in a reader session: {refused}");
+    }
+
+    // B-30: pay it, not before it opened.
+    let (early_pay, is_error) = tool(
+        &session,
+        "thread_pay",
+        json!({"thread": "The keeper knows", "paid_at": "1.1.1"}),
+    );
+    assert!(
+        is_error
+            && early_pay["error"]
+                .as_str()
+                .unwrap()
+                .contains("before the thread opens")
+    );
+    let pay = json!({"thread": "The keeper knows", "paid_at": "1.9.1"});
+    assert_eq!(
+        author_tool(&session, "thread_pay", pay.clone())["thread"]["status"],
+        "paid"
+    );
+    assert_eq!(
+        author_tool(&session, "thread_pay", pay)["changed"],
+        json!(false)
+    );
+    assert_eq!(
+        author_tool(&session, "thread_list", json!({}))["counts"],
+        json!({"ideas": 0, "open": 0, "overdue": 0, "paid": 1, "dropped": 0})
+    );
+    // A reader before the payoff still sees it open.
+    let (mid, _) = tool(&reader(&path, 6), "thread_list", json!({}));
+    assert_eq!(mid["threads"][0]["status"], "open");
+    assert_eq!(mid["threads"][0]["paid_at"], Value::Null);
+
+    // Drop and reopen.
+    let name = json!({"thread": "The keeper knows"});
+    assert_eq!(
+        author_tool(&session, "thread_drop", name.clone())["thread"]["status"],
+        "dropped"
+    );
+    assert_eq!(
+        author_tool(&session, "thread_drop", name.clone())["changed"],
+        json!(false)
+    );
+    assert_eq!(count(&session, "dropped"), 1);
+    let (pay_dropped, is_error) = tool(
+        &session,
+        "thread_pay",
+        json!({"thread": "The keeper knows", "paid_at": "1.9.1"}),
+    );
+    assert!(
+        is_error
+            && pay_dropped["next"]
+                .as_str()
+                .unwrap()
+                .contains("thread_reopen")
+    );
+    assert_eq!(
+        author_tool(&session, "thread_reopen", name.clone())["thread"]["status"],
+        "open"
+    );
+    assert_eq!(
+        author_tool(&session, "thread_reopen", name)["changed"],
+        json!(false)
+    );
+}

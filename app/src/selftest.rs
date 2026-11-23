@@ -151,6 +151,10 @@ const JOURNEYS: &[&[&str]] = &[
     &["A-01"],         // 29 the palette finds an action by typing
     &["A-01", "B-35"], // 30 the palette runs the continuity check
     &["A-02", "A-03"], // 31 `byron do` returns the same result
+    &["B-29"],         // 32 Ledger: catch an idea
+    &["B-29"],         // 33 Ledger: promote it to a thread
+    &["B-30"],         // 34 Ledger: overdue at a glance, as the check says
+    &["B-30"],         // 35 Ledger: paid, dropped, reopened
 ];
 
 /// One line per journey, for the report and the docs.
@@ -173,7 +177,9 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-45", "Publish the manuscript"),
     ("B-46", "Move my project between machines"),
     ("B-48", "Keyboard, Japanese input and screen reader"),
-    ("B-35", "Check continuity before I publish"),
+    ("B-29", "Catch ideas and promote them to threads"),
+    ("B-30", "Track my promises"),
+    ("B-35", "Run the continuity check"),
     ("A-01", "Do anything from the keyboard"),
     ("A-02", "Script a whole job from the command line"),
     ("A-03", "Let an agent work through MCP"),
@@ -1425,6 +1431,217 @@ const STEPS: &[Step] = &[
         app.window.invoke_close_action();
         Ok(format!("identical: {} finding(s)", from_cli["count"]))
     }),
+    (
+        "Ledger: an idea is caught with Ctrl+6 and Catch idea",
+        |app, _| {
+            if app.window.get_view() != "ledger" {
+                press(app, slint::platform::Key::Control, Some('6'));
+            }
+            check(
+                app.window.get_view() == "ledger",
+                format!("{WAIT}Ctrl+6 did not show the Ledger"),
+            )?;
+            check(
+                app.window.get_ledger_rows().row_count() == 0,
+                "the Ledger is not empty at the start",
+            )?;
+            app.window.set_idea_title("The keeper knows".into());
+            app.window.set_idea_notes("ask about the lamp".into());
+            app.window
+                .invoke_catch_idea(app.window.get_idea_title(), app.window.get_idea_notes());
+            check(
+                app.window.get_ledger_error() == "",
+                format!("refused: {}", app.window.get_ledger_error()),
+            )?;
+            let row = app
+                .window
+                .get_ledger_rows()
+                .row_data(0)
+                .ok_or("the idea is not listed")?;
+            check(
+                row.state == "Idea" && row.r#where == "No place in the story yet",
+                format!("the row says {} / {}", row.state, row.r#where),
+            )?;
+            check(
+                app.window.get_idea_title() == "",
+                "the field was not cleared for the next idea",
+            )?;
+            check(
+                app.window.get_announce().starts_with("Idea kept. 1 idea"),
+                format!("announced: {}", app.window.get_announce()),
+            )?;
+            Ok(format!(
+                "{}; {}",
+                row.title,
+                app.window.get_ledger_summary()
+            ))
+        },
+    ),
+    (
+        "Ledger: the idea is promoted to a thread at a position",
+        |app, _| {
+            let id = app
+                .window
+                .get_ledger_rows()
+                .row_data(0)
+                .ok_or("no idea to promote")?
+                .id;
+            app.window.invoke_select_thread(id.clone());
+            check(
+                app.window.get_ledger_selected_status() == "idea",
+                "selecting the idea did not offer Promote",
+            )?;
+            // A position that is not one is refused, with what to type.
+            app.window
+                .invoke_promote_thread(id.clone(), "chapter one".into(), "".into());
+            check(
+                app.window.get_ledger_error().contains("not a position")
+                    && app.window.get_ledger_next().contains("book.chapter.scene"),
+                format!(
+                    "a bad position gave {:?} / {:?}",
+                    app.window.get_ledger_error(),
+                    app.window.get_ledger_next()
+                ),
+            )?;
+            app.window.set_thread_position("1.1.1".into());
+            app.window.set_thread_gap("1".into());
+            app.window.invoke_promote_thread(
+                id,
+                app.window.get_thread_position(),
+                app.window.get_thread_gap(),
+            );
+            check(
+                app.window.get_ledger_error() == "",
+                format!("refused: {}", app.window.get_ledger_error()),
+            )?;
+            let row = app
+                .window
+                .get_ledger_rows()
+                .row_data(0)
+                .ok_or("the thread is not listed")?;
+            check(
+                row.state == "Open" && row.r#where.starts_with("Opens at 1.1.1"),
+                format!("the row says {} / {}", row.state, row.r#where),
+            )?;
+            check(
+                app.window.get_ledger_selected_status() == "open",
+                "the selected thread does not offer Mark paid",
+            )?;
+            Ok(format!(
+                "{}; {}",
+                row.r#where,
+                app.window.get_ledger_summary()
+            ))
+        },
+    ),
+    (
+        "Ledger: three quiet chapters later the thread is overdue, as the check says",
+        |app, _| {
+            // The story moves on without touching the thread. The chapters
+            // are written with the same actions an agent would use.
+            for chapter in 2..=4 {
+                let position = format!("1.{chapter}.1");
+                let mut ws = app.workspace.borrow_mut();
+                ws.run_action(
+                    "scene_add",
+                    &serde_json::json!({"title": format!("Later {chapter}"), "chapter": chapter, "scene": 1}),
+                )
+                .map_err(|e| e.to_string())?;
+                ws.run_action(
+                    "scene_save",
+                    &serde_json::json!({"scene": position, "text": format!("Chapter {chapter} of the voyage.")}),
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            app.window.invoke_close_action();
+            press(app, slint::platform::Key::Control, Some('6'));
+            let row = app
+                .window
+                .get_ledger_rows()
+                .row_data(0)
+                .ok_or("the thread is not listed")?;
+            check(
+                app.window.get_view() == "ledger" && row.overdue && row.state == "Overdue",
+                format!(
+                    "{WAIT}view {}, the row says {}",
+                    app.window.get_view(),
+                    row.state
+                ),
+            )?;
+            check(
+                row.attention.contains("The keeper knows"),
+                format!("the row does not say why: {:?}", row.attention),
+            )?;
+            check(
+                app.window
+                    .get_ledger_summary()
+                    .contains("1 open · 1 overdue"),
+                format!("summary: {}", app.window.get_ledger_summary()),
+            )?;
+            // The continuity check says the same thing about the same thread.
+            let checked = app
+                .workspace
+                .borrow_mut()
+                .run_action("continuity_check", &serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            check(
+                checked["findings"]
+                    .to_string()
+                    .contains(row.attention.as_str()),
+                "the Ledger's warning is not one of the check's findings",
+            )?;
+            app.window.invoke_close_action();
+            Ok(row.attention.to_string())
+        },
+    ),
+    (
+        "Ledger: the thread is paid, dropped and reopened",
+        |app, _| {
+            let id = app
+                .window
+                .get_ledger_rows()
+                .row_data(0)
+                .ok_or("no thread")?
+                .id;
+            app.window.invoke_select_thread(id.clone());
+            app.window.invoke_pay_thread(id.clone(), "1.4.1".into());
+            let summary = app.window.get_ledger_summary();
+            check(
+                app.window.get_ledger_error() == ""
+                    && summary.contains("0 open · 0 overdue · 1 paid"),
+                format!("after paying: {summary} {}", app.window.get_ledger_error()),
+            )?;
+            let paid = app.window.get_ledger_rows().row_data(0).ok_or("no row")?;
+            check(
+                paid.r#where == "Opens at 1.1.1, paid at 1.4.1",
+                format!("the paid row says {}", paid.r#where),
+            )?;
+            // Paying again is refused nowhere and changes nothing; a paid
+            // thread offers Reopen, not Mark paid.
+            check(
+                app.window.get_ledger_selected_status() == "paid",
+                "a paid thread still offers Mark paid",
+            )?;
+            app.window.invoke_reopen_thread(id.clone());
+            app.window.invoke_drop_thread(id.clone());
+            let summary = app.window.get_ledger_summary();
+            check(
+                summary.ends_with("0 paid · 1 dropped"),
+                format!("after dropping: {summary}"),
+            )?;
+            app.window.invoke_reopen_thread(id);
+            let summary = app.window.get_ledger_summary();
+            check(
+                summary.contains("1 open") && summary.ends_with("0 dropped"),
+                format!("after reopening: {summary}"),
+            )?;
+            check(
+                app.window.get_announce().starts_with("Reopened."),
+                format!("announced: {}", app.window.get_announce()),
+            )?;
+            Ok(summary.to_string())
+        },
+    ),
 ];
 
 fn screenshot(app: &App, dir: &Path, name: &str) -> Result<(), String> {

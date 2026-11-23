@@ -52,6 +52,12 @@ action's argument schema.
 | `returns_decide` | B-44 | yes | Resolve or reject a pending note |
 | `publish` | B-45 | yes | Write the manuscript as Markdown, HTML or DOCX into a new folder |
 | `archive_export` | B-46 | yes | Write an Author archive of everything, to carry the project elsewhere |
+| `thread_list` | B-30 | no | Threads with their status and counts; an Author session also sees ideas, notes and what the continuity check calls overdue |
+| `thread_idea_add` | B-29 | yes | Keep an idea that has no place in the story yet; only the author can ever see it |
+| `thread_promote` | B-29 | yes | Give an idea the position where the story raises it, making it an open thread |
+| `thread_pay` | B-30 | yes | Record where the story keeps a promise |
+| `thread_drop` | B-30 | yes | Record that the story will not pay it |
+| `thread_reopen` | B-30 | yes | Make a paid or dropped thread open again |
 | `canon_true_at` | B-22 | no | The facts true of one entity at a story position, as far as the scope knows them (old name: `facts-at`) |
 | `continuity_check` | B-35 | no | Run the continuity check over the story or a range; Author only (old name: `check`) |
 | `kit_leak_test` | B-42 | no | Export reader and translator kits to a temporary folder and verify nothing hidden is in them; Author only (old name: `leaktest`) |
@@ -186,11 +192,12 @@ own.
 ## Not done
 
 - Ship journeys with no action yet are the ones whose panel is not built
-  either: threads and ideas, markers, the plan, voice phases.
-- The panels (Desk, Checkpoints, Kits, Canon, Returns) still call the
-  workspace's own methods, which sit beside the actions and not on top of
-  them. Only what is started from the palette or the Actions menu runs a
-  registry action.
+  either: markers, the notebook, the plan, voice phases.
+- The Ledger panel's buttons run registry actions (`thread_*`), and what
+  it lists is what `thread_list` returns. The older panels (Desk,
+  Checkpoints, Kits, Canon, Returns) still call the workspace's own
+  methods, which sit beside the actions and not on top of them; each is to
+  be moved onto the actions when it is next worked on.
 - The action form shows every parameter as a text field and the result as
   JSON. It has no pickers for folders, scenes or entities.
 - No MCP scenario runs in the app's `--selftest`.

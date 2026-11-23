@@ -4,7 +4,7 @@
 // owned by `byron_app::workspace::Workspace` in Rust and pushed into the
 // properties below after each callback; nothing is decided in Slint.
 import { ListView } from "std-widgets.slint";
-import { Theme, WorkspaceShell, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption, ProseEditor } from "@jethaforge";
+import { Theme, WorkspaceShell, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption, ProseEditor, Announcement } from "@jethaforge";
 // The globals and structs the Rust side drives.
 export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame } from "@jethaforge";
 
@@ -58,6 +58,22 @@ export struct DivergenceRowView {
 
 /// What the Desk shows about the draft. Mirrors `workspace::SaveState`.
 export enum DeskState { clean, dirty, error }
+
+/// One idea or thread in the Ledger.
+export struct LedgerRow {
+    id: string,
+    title: string,
+    /// "idea", "open", "paid" or "dropped".
+    status: string,
+    /// What the row shows as its state: "Overdue", "Open", "Idea"...
+    state: string,
+    /// Where it opens and is paid, in words.
+    where: string,
+    /// What the continuity check says, when it is overdue.
+    attention: string,
+    notes: string,
+    overdue: bool,
+}
 
 /// One parameter of an action, as the action form shows it.
 export struct ActionField {
@@ -194,6 +210,28 @@ export component AppWindow inherits WorkspaceShell {
     /// no control has it (after a project opens, for example).
     public function focus-workspace() { workspace-keys.focus(); }
 
+    // ---- what a screen reader is told just happened
+    in property <string> announce;
+
+    // ---- the Ledger: ideas and promises
+    in property <[LedgerRow]> ledger-rows;
+    in property <string> ledger-summary;
+    in property <string> ledger-error;
+    in property <string> ledger-next;
+    in-out property <string> idea-title;
+    in-out property <string> idea-notes;
+    in-out property <string> ledger-selected;
+    /// Status of the selected row; empty when none is selected.
+    in property <string> ledger-selected-status;
+    in-out property <string> thread-position: "1.1.1";
+    in-out property <string> thread-gap;
+    callback catch-idea(title: string, notes: string);
+    callback promote-thread(id: string, opened-at: string, max-gap: string);
+    callback pay-thread(id: string, paid-at: string);
+    callback drop-thread(id: string);
+    callback reopen-thread(id: string);
+    callback select-thread(id: string);
+
     // ---- an action chosen from the palette
     /// Registry name of the chosen action; empty when none.
     in property <string> action-name;
@@ -214,6 +252,17 @@ export component AppWindow inherits WorkspaceShell {
     // ---- checkpoints
     /// Which panel fills the main area: "desk" or "checkpoints".
     in-out property <string> view: "desk";
+    // A panel that replaces the editor takes the focus with it. Without a
+    // focused item the shell gets no keys and every shortcut is dead, so
+    // the focus goes to the workspace. The Ledger opens ready to take an
+    // idea: one shortcut, then type.
+    changed view => {
+        if (root.view == "ledger") {
+            idea-field.focus-input();
+        } else if (root.view != "desk") {
+            workspace-keys.focus();
+        }
+    }
     in property <[CheckpointRow]> checkpoints;
     in property <bool> checkpoints-empty;
     in property <string> checkpoint-error;
@@ -374,6 +423,16 @@ export component AppWindow inherits WorkspaceShell {
     }
 
     workspace-keys := FocusScope { }
+    // What a screen reader is told without the focus moving: the result of
+    // a button, the panel a shortcut brought up, and a save.
+    Announcement { text: root.announce; }
+    Announcement {
+        text: !root.project-open ? "" : root.view == "desk" ? "Desk" : root.view == "checkpoints" ? "Checkpoints" : root.view == "kits" ? "Kits and publishing" : root.view == "canon" ? "Canon" : root.view == "returns" ? "Translator returns" : root.view == "ledger" ? "Ledger, " + root.ledger-summary : root.view == "action" ? root.action-title : "";
+    }
+    Announcement {
+        // A successful save is said by its toast; a failed one has no toast.
+        text: root.active-scene != "" && root.desk-state == DeskState.error ? "Not saved. " + root.save-error : "";
+    }
     HorizontalLayout {
         visible: root.project-open;
         // Scenes, in reading order.
@@ -840,6 +899,86 @@ export component AppWindow inherits WorkspaceShell {
                     content-padding: 10px;
                     measure: 4000px;
                     text: root.pending-changes == "" ? "No saved changes since the last checkpoint." : root.pending-changes;
+                }
+            }
+        }
+        // The Ledger: ideas, and the promises the story has made.
+        VerticalLayout {
+            visible: root.view == "ledger";
+            PaneTitle {
+                text: "Ledger";
+                hint: root.ledger-summary + " · Ctrl+1 back to the Desk";
+            }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 8px;
+                Paragraph {
+                    text: "Ideas wait here until they have a place in the story. Promoting one makes it a thread: a promise to the reader, open until the story pays or drops it. Ideas and notes are yours alone; no kit carries them.";
+                    font-size: 12px;
+                    color: Theme.color.text-muted;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    idea-field := TextField { horizontal-stretch: 1; label: "New idea"; placeholder: "The idea, in a line"; text <=> root.idea-title; accepted => { if (root.idea-title != "") { root.catch-idea(root.idea-title, root.idea-notes); } } }
+                    TextField { horizontal-stretch: 1; label: "Notes"; text <=> root.idea-notes; }
+                    VerticalLayout { alignment: end; Button { text: "Catch idea"; enabled: root.idea-title != ""; clicked => { root.catch-idea(root.idea-title, root.idea-notes); } } }
+                }
+                if root.ledger-error != "": Paragraph { text: root.ledger-error; font-size: 12px; color: Theme.color.danger; }
+                if root.ledger-next != "": Paragraph { text: root.ledger-next; font-size: 12px; }
+                if root.ledger-selected-status == "idea": HorizontalLayout {
+                    spacing: 8px;
+                    TextField { label: "The story raises it at (book.chapter.scene)"; text <=> root.thread-position; }
+                    TextField { label: "Overdue after this many quiet chapters"; text <=> root.thread-gap; input-type: InputType.number; }
+                    VerticalLayout { alignment: end; Button { text: "Promote to a thread"; clicked => { root.promote-thread(root.ledger-selected, root.thread-position, root.thread-gap); } } }
+                }
+                if root.ledger-selected-status == "open": HorizontalLayout {
+                    spacing: 8px;
+                    TextField { label: "The story pays it at (book.chapter.scene)"; text <=> root.thread-position; }
+                    VerticalLayout { alignment: end; Button { text: "Mark paid"; clicked => { root.pay-thread(root.ledger-selected, root.thread-position); } } }
+                    VerticalLayout { alignment: end; Button { text: "Drop"; variant: ButtonVariant.outline; clicked => { root.drop-thread(root.ledger-selected); } } }
+                }
+                if root.ledger-selected-status == "paid" || root.ledger-selected-status == "dropped": HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button { text: "Reopen"; variant: ButtonVariant.outline; clicked => { root.reopen-thread(root.ledger-selected); } }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            if root.ledger-rows.length == 0: VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                Label { text: "No ideas or threads yet."; horizontal-alignment: center; color: Theme.color.text-muted; }
+            }
+            if root.ledger-rows.length > 0: ListView {
+                vertical-stretch: 1;
+                accessible-label: "Ideas and threads, " + root.ledger-rows.length + " rows";
+                for row[index] in root.ledger-rows: Rectangle {
+                    height: 58px;
+                    background: row.id == root.ledger-selected ? Theme.color.accent-subtle : lg-touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.state + ". " + row.title + ". " + row.where + (row.attention == "" ? "" : ". " + row.attention);
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.id == root.ledger-selected;
+                    accessible-action-default => { root.select-thread(row.id); }
+                    lg-touch := TouchArea { clicked => { root.select-thread(row.id); } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        Label { width: 70px; text: row.state; font-size: 11px; font-weight: 600; color: row.overdue ? Theme.color.warning : row.status == "open" ? Theme.color.accent : Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Label { text: row.title; overflow: elide; accessible-role: none; }
+                            Label { text: row.where + (row.notes == "" ? "" : " · " + row.notes); font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+                            if row.attention != "": Label { text: row.attention; font-size: 10px; color: Theme.color.warning; overflow: elide; accessible-role: none; }
+                        }
+                    }
                 }
             }
         }

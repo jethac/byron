@@ -1791,3 +1791,101 @@ fn a_form_previews_then_runs_a_write_with_typed_values() {
     let missing = f.ws.submit_action(false).unwrap_err();
     assert!(missing.message.contains("message"), "{missing}");
 }
+
+// ---- the Ledger (B-29, B-30) ------------------------------------------------
+
+/// The Ledger panel's model: catch an idea, promote it, see it overdue,
+/// pay it, drop and reopen. Each button is a registry action, so what the
+/// panel shows is what `thread_list` returns to an agent.
+#[test]
+fn the_ledger_catches_ideas_and_tracks_promises_through_the_actions() {
+    use byron_app::actions::{self, AgentSession};
+    use serde_json::json;
+    let mut f = fixture();
+    // Twelve more chapters of story, so a thread can go quiet.
+    for chapter in 2..=12 {
+        f.ws.create_scene(&format!("Chapter {chapter}"), chapter, 1)
+            .unwrap();
+        let id = f.ws.scenes().last().unwrap().id.clone();
+        assert!(f.ws.open_scene(&id));
+        f.ws.edit(&format!("Prose of chapter {chapter}."));
+        assert!(f.ws.save());
+    }
+    f.ws.refresh_ledger();
+    assert!(f.ws.ledger().threads.is_empty() && f.ws.ledger().error.is_none());
+
+    // Catching an idea saves the scene being edited first.
+    f.ws.edit("Unsaved while an idea arrives.");
+    f.ws.catch_idea("The keeper knows", "ask about the lamp")
+        .unwrap();
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+    f.ws.catch_idea("A second idea", "").unwrap();
+    let ledger = f.ws.ledger().clone();
+    assert_eq!((ledger.ideas, ledger.open), (2, 0));
+    let idea = ledger
+        .threads
+        .iter()
+        .find(|t| t.title == "The keeper knows")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (
+            idea.status.as_str(),
+            idea.opened_at.clone(),
+            idea.notes.as_str()
+        ),
+        ("idea", None, "ask about the lamp")
+    );
+
+    // A refusal is kept with its next step, and nothing changes.
+    let refused = f.ws.pay_thread(&idea.id, "1.2.1").unwrap_err();
+    assert!(refused.next.contains("thread_promote"));
+    assert_eq!(f.ws.ledger().error, Some(refused));
+    assert_eq!(f.ws.ledger().ideas, 2);
+    let bad_gap = f.ws.promote_thread(&idea.id, "1.2.1", "soon").unwrap_err();
+    assert!(bad_gap.next.contains("whole number"));
+    assert!(f.ws.promote_thread(&idea.id, "chapter two", "").is_err());
+    assert_eq!(f.ws.ledger().ideas, 2);
+
+    // Promoted with a gap of three chapters, in a story of twelve: overdue,
+    // and listed first.
+    f.ws.promote_thread(&idea.id, "1.2.1", "3").unwrap();
+    let ledger = f.ws.ledger().clone();
+    assert!(ledger.error.is_none(), "a success clears the last refusal");
+    assert_eq!((ledger.ideas, ledger.open, ledger.overdue), (1, 1, 1));
+    let first = &ledger.threads[0];
+    assert_eq!(
+        (first.title.as_str(), first.status.as_str(), first.overdue),
+        ("The keeper knows", "open", true)
+    );
+    assert!(first.attention[0].contains("The keeper knows"));
+
+    // The panel shows what an agent's own session is told.
+    let agent = AgentSession::open(
+        std::path::Path::new(f.ws.project_path().unwrap()),
+        byron_core::Scope::Author,
+    )
+    .unwrap();
+    let told = actions::call(&agent, "thread_list", &json!({})).unwrap();
+    assert_eq!(
+        told["counts"],
+        json!({"ideas": 1, "open": 1, "overdue": 1, "paid": 0, "dropped": 0})
+    );
+    drop(agent);
+
+    f.ws.pay_thread(&idea.id, "1.9.1").unwrap();
+    assert_eq!(
+        (
+            f.ws.ledger().paid,
+            f.ws.ledger().open,
+            f.ws.ledger().overdue
+        ),
+        (1, 0, 0)
+    );
+    f.ws.drop_thread(&idea.id).unwrap();
+    assert_eq!(f.ws.ledger().dropped, 1);
+    f.ws.reopen_thread(&idea.id).unwrap();
+    assert_eq!((f.ws.ledger().open, f.ws.ledger().dropped), (1, 0));
+    // Ideas are listed after open threads.
+    assert_eq!(f.ws.ledger().threads.last().unwrap().title, "A second idea");
+}
