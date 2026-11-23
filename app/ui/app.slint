@@ -87,6 +87,9 @@ export component AppWindow inherits WorkspaceShell {
         root.active-scene == "" ? "No scene open" : root.active-title + ": " + root.draft-words + " words",
         root.active-scene == "" ? "" : root.desk-state == DeskState.clean ? "Saved" : root.desk-state == DeskState.dirty ? "Unsaved changes" : "Save failed",
         root.journal-error != "" ? "Draft recovery unavailable" : "",
+        // Shown only while an input method is composing, so the composing
+        // text is visible outside the editor and to assistive tools.
+        editor.composing ? "IME composing: " + editor.preedit-text : "",
     ] : ["No project open"];
 
     // ---- project

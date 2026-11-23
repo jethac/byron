@@ -6,6 +6,11 @@
 //!
 //! Options:
 //! - `--dark`: start in the dark theme.
+//! - `--open <project folder>`: open that project at start.
+//! - `--scene <title>`: with `--open`, put that scene on the Desk and focus
+//!   the editor.
+//! - `--journal <dir>`: keep the draft journal in `<dir>` instead of the
+//!   author's own. For automated runs against scratch projects.
 //! - `--selftest <dir>`: drive the real window through a short author
 //!   workflow in a scratch project under `<dir>`, write `report.txt` and
 //!   screenshots there, and exit non-zero if a step fails.
@@ -561,20 +566,27 @@ fn wire(app: &Rc<App>) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut dark = false;
     let mut selftest_dir = None;
+    let mut open_path: Option<String> = None;
+    let mut open_scene: Option<String> = None;
+    let mut journal_dir: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--dark" => dark = true,
             "--selftest" => selftest_dir = args.next(),
+            "--open" => open_path = args.next(),
+            "--scene" => open_scene = args.next(),
+            "--journal" => journal_dir = args.next(),
             other => eprintln!("ignoring unknown argument {other}"),
         }
     }
 
     // The self-test keeps its journal with its scratch project, so it never
     // touches the author's real draft journal.
-    let journal = match &selftest_dir {
-        Some(dir) => DraftJournalState::open(std::path::Path::new(dir).join("journal")),
-        None => DraftJournalState::open_default(),
+    let journal = match (&journal_dir, &selftest_dir) {
+        (Some(dir), _) => DraftJournalState::open(dir.into()),
+        (None, Some(dir)) => DraftJournalState::open(std::path::Path::new(dir).join("journal")),
+        (None, None) => DraftJournalState::open_default(),
     };
 
     let window = AppWindow::new()?;
@@ -595,7 +607,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.window.set_commands(commands());
     wire(&app);
     app.sync();
+    if let Some(path) = open_path {
+        let result = app.workspace.borrow_mut().open_project(&path);
+        app.project_action(result, true);
+        if let Some(title) = open_scene {
+            let id = app
+                .workspace
+                .borrow()
+                .scenes()
+                .into_iter()
+                .find(|scene| scene.title == title)
+                .map(|scene| scene.id.clone());
+            match id {
+                Some(id) => app.select_scene(&id),
+                None => eprintln!("no scene titled {title:?} in {path}"),
+            }
+        }
+    }
     app.window.show()?;
+    if app.workspace.borrow().desk().active_scene.is_some() {
+        app.window.invoke_focus_editor();
+    }
 
     let outcome = Rc::new(RefCell::new(None));
     if let Some(dir) = selftest_dir {

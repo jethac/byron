@@ -21,9 +21,9 @@ path = "src/main.rs"
 [dependencies]
 byron-app = { path = "../crates/byron-app" }
 byron-studio = { path = "../crates/byron-studio" }
-# The jethaForge Slint shell, pinned to main after the text-tools spike
-# (jethaForge PR #66) merged.
-tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "f32c66fa7da728abe58bead6c12b682ee2d779b0" }
+# The jethaForge Slint shell, pinned to the ui-harness branch (jethaForge PR 67)
+# for its editor and screen-reader fixes. Move to main when that PR merges.
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "b1504b7a9457f2bf9df7fdfd87c6df9ed5a7871a" }
 # The same Slint the shell is built against: the jethac/slint fork revision
 # and feature set from tools-frontend-slint's Cargo.toml. Keep the two in step.
 slint = { git = "https://github.com/jethac/slint.git", rev = "f40541c88eefb16bf6f8544fc87ad65f27469772", default-features = false, features = [
