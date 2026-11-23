@@ -553,8 +553,10 @@ fn a_project_with_no_checkpoint_yet_is_an_empty_state_not_an_error() {
     assert!(!root.join(".git").exists() && !root.join("archive").exists());
 }
 
-/// The checkpoint workflow of #92: record, see pending changes, record
-/// again, newest first. And the guard: a checkpoint holds saved text only.
+/// KitsPanel "records a checkpoint and refreshes the history", "refuses an
+/// empty checkpoint message without invoking", "shows pending
+/// human-readable changes and the clean state" and "saves unsaved prose
+/// before showing pending changes".
 #[test]
 fn checkpoints_record_saved_state_and_list_newest_first() {
     let mut f = fixture();
@@ -566,13 +568,10 @@ fn checkpoints_record_saved_state_and_list_newest_first() {
     f.ws.load_pending_changes();
     assert_eq!(f.ws.checkpoints().pending.as_deref(), Some(""));
 
+    // Unsaved prose is saved before the pending changes are computed.
     f.ws.edit("Saved one, revised.");
-    let refused = f.ws.checkpoint("with a draft").unwrap_err();
-    assert!(refused.contains("unsaved scene"), "{refused}");
-    assert_eq!(f.ws.checkpoints().history.len(), 1);
-    assert!(f.ws.save());
-
     f.ws.load_pending_changes();
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
     let patch = f.ws.checkpoints().pending.clone().unwrap();
     assert!(patch.contains("+Saved one, revised."), "{patch}");
     assert!(patch.contains("-Saved one."), "{patch}");
@@ -592,8 +591,9 @@ fn checkpoints_record_saved_state_and_list_newest_first() {
     );
     assert_eq!(
         f.ws.checkpoint("  ").unwrap_err(),
-        "message must not be empty"
+        "Write a message for the checkpoint"
     );
+    assert_eq!(f.ws.checkpoints().history.len(), 2);
 }
 
 /// CheckpointHistory.restore "restores a selected checkpoint into an empty
@@ -659,13 +659,199 @@ fn a_restore_that_cannot_run_keeps_the_current_project() {
     assert_eq!(f.ws.project_path().unwrap(), original);
     assert_eq!(std::fs::read(occupied.join("keep.txt")).unwrap(), b"mine");
 
+    // An unsaved draft that cannot be saved blocks the restore.
     f.ws.edit("Unsaved.");
     let dest = f._dir.path().join("dest.byron");
+    break_backend(&f.ws);
     let refused =
         f.ws.restore_checkpoint(&id, dest.to_str().unwrap())
             .unwrap_err();
-    assert!(refused.contains("unsaved scene"), "{refused}");
+    assert_eq!(refused, "No project open");
     assert!(!dest.exists());
     assert_eq!(f.ws.desk().draft, "Unsaved.");
+    assert_eq!(f.ws.desk().save_state, SaveState::Error);
     assert_eq!(f.ws.project_path().unwrap(), original);
+}
+
+/// KitsPanel "aborts the pending-changes view when the save fails, draft
+/// intact" and "surfaces checkpoint failures verbatim".
+#[test]
+fn a_failed_save_aborts_checkpoint_operations_and_keeps_the_draft() {
+    let mut f = fixture();
+    f.ws.checkpoint("first").unwrap();
+    f.ws.edit("Cannot be saved.");
+    break_backend(&f.ws);
+    f.ws.load_pending_changes();
+    assert_eq!(f.ws.checkpoints().pending, None);
+    assert_eq!(f.ws.checkpoints().error.as_deref(), Some("No project open"));
+    assert_eq!(f.ws.checkpoint("second").unwrap_err(), "No project open");
+    assert_eq!(f.ws.desk().draft, "Cannot be saved.");
+    mend_backend(&f.ws);
+    f.ws.checkpoint("second").unwrap();
+    assert_eq!(f.ws.checkpoints().history.len(), 2);
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+}
+
+// ---- KitsPanel.test.tsx ----------------------------------------------------
+
+/// KitsPanel "exports a kit with the chosen scope, bound and destination",
+/// "sends no bound for the author archive" and "shows backend export
+/// failures verbatim".
+#[test]
+fn kits_export_by_scope_and_report_failures_verbatim() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    let reader = dir.join("reader-kit");
+    f.ws.export_kit("reader", "1.1.1.99", reader.to_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        f.ws.kits().exported.as_ref().unwrap().path,
+        reader.to_str().unwrap()
+    );
+    assert!(reader.join("kit.json").is_file());
+    assert!(reader
+        .join("prose/book-01/ch-000001/scene-0001.md")
+        .is_file());
+    assert!(
+        !reader
+            .join("prose/book-01/ch-000001/scene-0002.md")
+            .exists(),
+        "the second scene is past the bound"
+    );
+
+    // The author archive takes no bound, even if one is still typed in.
+    let archive = dir.join("archive-out");
+    f.ws.export_kit("author", "1.1.1.99", archive.to_str().unwrap())
+        .unwrap();
+    assert!(!archive.join("kit.json").exists());
+    assert!(archive
+        .join("prose/book-01/ch-000001/scene-0002.md")
+        .is_file());
+
+    let error =
+        f.ws.export_kit("reader", "", dir.join("x").to_str().unwrap())
+            .unwrap_err();
+    assert_eq!(error, "reader export requires a upto position (b.c.s[.p])");
+    assert_eq!(f.ws.kits().error.as_deref(), Some(error.as_str()));
+}
+
+/// KitsPanel "publishes markdown by default through publish_markdown",
+/// "publishes HTML through the native publish_html command", "publishes
+/// DOCX through the native publish_docx command" and "surfaces HTML
+/// destination refusals verbatim".
+#[test]
+fn publishing_writes_markdown_html_and_docx() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    // Unsaved prose is saved first, so it is in what gets published.
+    f.ws.edit("Published one.");
+    let md = dir.join("md-out");
+    f.ws.publish("markdown", md.to_str().unwrap()).unwrap();
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+    let html = dir.join("html-out");
+    f.ws.publish("html", html.to_str().unwrap()).unwrap();
+    let docx = dir.join("docx-out");
+    f.ws.publish("docx", docx.to_str().unwrap()).unwrap();
+    assert_eq!(
+        f.ws.kits().published.as_deref(),
+        Some(docx.to_str().unwrap())
+    );
+    assert!(std::fs::read_to_string(html.join("manuscript.html"))
+        .unwrap()
+        .contains("Published one."));
+    assert_eq!(
+        &std::fs::read(docx.join("manuscript.docx")).unwrap()[..2],
+        b"PK"
+    );
+    assert!(md.is_dir());
+
+    // A destination that already holds files is refused, shown as given.
+    let error = f.ws.publish("html", html.to_str().unwrap()).unwrap_err();
+    assert_eq!(f.ws.kits().error.as_deref(), Some(error.as_str()));
+    assert!(f
+        .ws
+        .publish("pdf", dir.join("pdf-out").to_str().unwrap())
+        .is_err());
+}
+
+/// KitsPanel "shows by-id diff entries with change symbols" and "reports
+/// identical kits".
+#[test]
+fn kit_diff_lists_changes_by_id() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    let (a, b) = (dir.join("kit-a"), dir.join("kit-b"));
+    f.ws.export_kit("translator", "1.9.1", a.to_str().unwrap())
+        .unwrap();
+    f.ws.diff_kits(a.to_str().unwrap(), a.to_str().unwrap())
+        .unwrap();
+    assert_eq!(f.ws.kits().diff.as_ref().unwrap().len(), 0);
+
+    f.ws.edit("Saved one, changed.");
+    f.ws.export_kit("translator", "1.9.1", b.to_str().unwrap())
+        .unwrap();
+    f.ws.diff_kits(a.to_str().unwrap(), b.to_str().unwrap())
+        .unwrap();
+    let diff: Vec<String> =
+        f.ws.kits()
+            .diff
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|e| format!("{} {} {}", e.change, e.table, e.id))
+            .collect();
+    assert_eq!(diff, ["~ prose prose/book-01/ch-000001/scene-0001.md"]);
+}
+
+/// KitsPanel "saves unsaved prose before importing, then imports", "aborts
+/// the import when the save fails and keeps the draft", "re-syncs the clean
+/// editor after an import changed the active scene", "never reverts edited
+/// imported text with a later save" and "surfaces import failures verbatim
+/// without changing the snapshot".
+#[test]
+fn importing_saves_first_and_resyncs_the_clean_editor() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    // An archive of the project as it is, then change the scene in the
+    // archive so importing it changes the active scene.
+    let archive = dir.join("archive-in");
+    f.ws.export_kit("author", "", archive.to_str().unwrap())
+        .unwrap();
+    let scene_file = archive.join("prose/book-01/ch-000001/scene-0001.md");
+    let edited = std::fs::read_to_string(&scene_file)
+        .unwrap()
+        .replace("Saved one.", "Imported one.");
+    std::fs::write(&scene_file, edited).unwrap();
+
+    // A failed save aborts the import and keeps the draft.
+    f.ws.edit("Draft before import.");
+    break_backend(&f.ws);
+    assert_eq!(
+        f.ws.import(archive.to_str().unwrap(), false).unwrap_err(),
+        "No project open"
+    );
+    assert_eq!(f.ws.desk().draft, "Draft before import.");
+    assert!(f.ws.kits().imported.is_none());
+    mend_backend(&f.ws);
+
+    // A bad path fails verbatim and changes nothing.
+    f.ws.discard_draft();
+    let before = f.ws.scenes()[0].text.clone();
+    let error =
+        f.ws.import(dir.join("no-such-folder").to_str().unwrap(), false)
+            .unwrap_err();
+    assert_eq!(f.ws.kits().error.as_deref(), Some(error.as_str()));
+    assert_eq!(f.ws.scenes()[0].text, before);
+
+    // The import lands, and the clean editor shows the imported text.
+    f.ws.import(archive.to_str().unwrap(), false).unwrap();
+    assert!(f.ws.kits().imported.is_some());
+    assert_eq!(f.ws.desk().draft, "Imported one.");
+    assert_eq!(f.ws.desk().saved_text, "Imported one.");
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+
+    // Typing on top of it and saving keeps the imported text as the base.
+    f.ws.edit("Imported one. And more.");
+    assert!(f.ws.save());
+    assert_eq!(f.ws.scenes()[0].text, "Imported one. And more.");
 }

@@ -72,6 +72,20 @@ pub struct Workspace {
     snapshot: Option<ProjectSnapshot>,
     desk: Desk,
     checkpoints: Checkpoints,
+    kits: Kits,
+}
+
+/// The Kits panel: what the last export, publish, import and diff did.
+/// Cleared when the project changes.
+#[derive(Debug, Clone, Default)]
+pub struct Kits {
+    pub exported: Option<session::ExportReport>,
+    pub published: Option<String>,
+    pub imported: Option<session::ImportReportWire>,
+    /// By-id differences between two kit folders; `Some(vec![])` when they
+    /// are identical. `None` until a diff is run.
+    pub diff: Option<Vec<session::KitDiffWire>>,
+    pub error: Option<String>,
 }
 
 /// The Checkpoints panel: the project's history and what the last action
@@ -101,6 +115,7 @@ impl Workspace {
             snapshot: None,
             desk: Desk::default(),
             checkpoints: Checkpoints::default(),
+            kits: Kits::default(),
         }
     }
 
@@ -159,6 +174,7 @@ impl Workspace {
         self.snapshot = Some(snapshot);
         self.desk = Desk::default();
         self.checkpoints = Checkpoints::default();
+        self.kits = Kits::default();
         self.refresh_checkpoints();
     }
 
@@ -197,6 +213,7 @@ impl Workspace {
         self.snapshot = None;
         self.desk = Desk::default();
         self.checkpoints = Checkpoints::default();
+        self.kits = Kits::default();
         Ok(())
     }
 
@@ -563,11 +580,28 @@ impl Workspace {
         }
     }
 
-    /// Record the saved state of the project as a checkpoint. A checkpoint
-    /// holds saved text only, so it is refused while the Desk has unsaved
-    /// prose: the author saves or discards first and knows what went in.
+    /// Operations that read or write project files (checkpoints, kits,
+    /// publishing, imports) work from saved state. Unsaved prose is saved
+    /// first, with one save. If that save fails the operation does not run,
+    /// the draft is kept, and the save error is the reason given.
+    fn ensure_saved(&mut self) -> Result<(), String> {
+        if self.is_dirty() && !self.save() {
+            return Err(self
+                .desk
+                .save_error
+                .clone()
+                .unwrap_or_else(|| "Save failed; retry the operation.".to_string()));
+        }
+        Ok(())
+    }
+
+    /// Record the saved state of the project as a checkpoint. Unsaved prose
+    /// is saved first, so the checkpoint holds what the author sees.
     pub fn checkpoint(&mut self, message: &str) -> Result<(), String> {
-        self.refuse_if_dirty("record a checkpoint")?;
+        if message.trim().is_empty() {
+            return Err("Write a message for the checkpoint".to_string());
+        }
+        self.ensure_saved()?;
         match session::checkpoint_project(message.to_string(), &self.studio) {
             Ok(report) => {
                 self.checkpoints.last = Some(report);
@@ -589,6 +623,10 @@ impl Workspace {
         if self.snapshot.is_none() {
             return;
         }
+        if let Err(error) = self.ensure_saved() {
+            self.checkpoints.error = Some(error);
+            return;
+        }
         if !self.has_repository() {
             self.checkpoints.pending = Some(String::new());
             self.checkpoints.error = None;
@@ -605,13 +643,14 @@ impl Workspace {
 
     /// Restore a checkpoint into `destination` as a new project and switch
     /// to that copy. The open project is never modified. Refused without a
-    /// destination, and while the Desk has unsaved prose. On failure the
-    /// current project stays open and the error is recorded.
+    /// destination. Unsaved prose is saved first, and if that fails nothing
+    /// is restored. On failure the current project stays open and the error
+    /// is recorded.
     pub fn restore_checkpoint(&mut self, commit_id: &str, destination: &str) -> Result<(), String> {
         if destination.trim().is_empty() {
             return Err("Choose an empty folder to restore the checkpoint into".to_string());
         }
-        self.refuse_if_dirty("restore a checkpoint")?;
+        self.ensure_saved()?;
         let Some(path) = self.project_path().map(str::to_string) else {
             return Err("No project open".to_string());
         };
@@ -632,5 +671,97 @@ impl Workspace {
                 Err(error)
             }
         }
+    }
+
+    // --------------------------------------------------------------- kits
+
+    pub fn kits(&self) -> &Kits {
+        &self.kits
+    }
+
+    fn kit_result<T>(&mut self, result: Result<T, String>) -> Result<T, String> {
+        self.kits.error = result.as_ref().err().cloned();
+        result
+    }
+
+    /// Export a kit. `scope` is `author`, `reader` or `translator`; the
+    /// last two need `upto` (`b.c.s[.p]`), and the author archive sends no
+    /// bound. Unsaved prose is saved first.
+    ///
+    /// The bound is compared with chunk positions, which carry a paragraph
+    /// number, and `1.1.1` sorts before `1.1.1.1`. So a bound of `1.1.1`
+    /// includes none of that scene's prose; "through scene 1.1.1" is a bound
+    /// in the next scene, or a high paragraph such as `1.1.1.9999`.
+    pub fn export_kit(&mut self, scope: &str, upto: &str, out: &str) -> Result<(), String> {
+        let saved = self.ensure_saved();
+        self.kit_result(saved)?;
+        let upto = (scope != "author" && !upto.trim().is_empty()).then(|| upto.trim().to_string());
+        let result = session::export_kit(scope.to_string(), upto, out.to_string(), &self.studio);
+        self.kits.exported = Some(self.kit_result(result)?);
+        Ok(())
+    }
+
+    /// Publish the manuscript into `out`, a fresh folder. `format` is
+    /// `markdown` (one file per scene), `html` (`manuscript.html`) or `docx`
+    /// (`manuscript.docx`). Unsaved prose is saved first.
+    pub fn publish(&mut self, format: &str, out: &str) -> Result<(), String> {
+        let saved = self.ensure_saved();
+        self.kit_result(saved)?;
+        let result = match format {
+            "markdown" => session::publish_markdown(out.to_string(), &self.studio),
+            "html" => session::publish_html(out.to_string(), &self.studio),
+            "docx" => session::publish_docx(out.to_string(), &self.studio),
+            other => Err(format!(
+                "unknown publish format {other:?} (markdown|html|docx)"
+            )),
+        };
+        self.kits.published = Some(self.kit_result(result)?.path);
+        Ok(())
+    }
+
+    /// Import a `.byron` folder or (with `manuscript`) a Markdown
+    /// manuscript folder into the open project. Unsaved prose is saved
+    /// first; if that fails nothing is imported. Afterwards the clean
+    /// editor reloads the active scene, so a later save cannot write
+    /// pre-import text back over imported text.
+    pub fn import(&mut self, path: &str, manuscript: bool) -> Result<(), String> {
+        let saved = self.ensure_saved();
+        self.kit_result(saved)?;
+        let result = if manuscript {
+            session::import_manuscript(path.to_string(), &self.studio)
+        } else {
+            session::import_kit(path.to_string(), &self.studio)
+        };
+        let imported = self.kit_result(result)?;
+        self.kits.imported = Some(imported.report);
+        self.snapshot = Some(imported.snapshot);
+        self.resync_clean_editor();
+        Ok(())
+    }
+
+    /// Reload the active scene's text from the snapshot when the editor is
+    /// clean. A dirty editor is never touched.
+    fn resync_clean_editor(&mut self) {
+        if self.is_dirty() {
+            return;
+        }
+        let Some(id) = self.desk.active_scene.clone() else {
+            return;
+        };
+        match self.scene(&id).cloned() {
+            Some(scene) => {
+                self.desk.active_title = scene.title;
+                self.desk.saved_text = scene.text.clone();
+                self.desk.draft = scene.text;
+            }
+            None => self.desk = Desk::default(),
+        }
+    }
+
+    /// Compare two kit folders by id.
+    pub fn diff_kits(&mut self, a: &str, b: &str) -> Result<(), String> {
+        let result = session::diff_kits(a.to_string(), b.to_string());
+        self.kits.diff = Some(self.kit_result(result)?);
+        Ok(())
     }
 }

@@ -353,22 +353,24 @@ const STEPS: &[Step] = &[
         },
     ),
     (
-        "a saved edit shows as pending changes with added and removed lines",
+        "an edit is saved first, then shows as pending changes with added and removed lines",
         |app, _| {
             let id = scene_id(app, "Arrival")?;
             app.window.invoke_select_scene(id);
             let revised = "She came in on the evening tide. 東京";
             app.window.set_draft_text(revised.into());
             app.window.invoke_draft_edited(revised.into());
-            app.window
-                .invoke_record_checkpoint("with unsaved text".into());
+            // Asking for pending changes saves the unsaved scene first.
             check(
-                app.window.get_checkpoints().row_count() == 1,
-                "a checkpoint was recorded over unsaved text",
+                app.window.get_desk_state() == DeskState::Dirty,
+                "the edit did not dirty the scene",
             )?;
-            app.window.invoke_save();
             app.window.invoke_show_pending_changes();
             let patch = app.window.get_pending_changes();
+            check(
+                app.window.get_desk_state() == DeskState::Clean,
+                "pending changes were computed without saving the scene first",
+            )?;
             check(
                 patch.contains("+She came in on the evening tide. 東京"),
                 "the patch lacks the added line",
