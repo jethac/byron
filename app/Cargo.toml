@@ -25,12 +25,12 @@ byron-studio = { path = "../crates/byron-studio" }
 # app exported and writes a returns file, as Housecat does.
 byron-formats = { path = "../crates/byron-formats" }
 # The jethaForge Slint shell, pinned to main. It carries the
-# long-scene typing fix, undoable replace-range, and the editor and
-# screen-reader fixes.
-tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "1458a81ccfd1af8bdf88fb5e3b2adcad0aaf58f5" }
+# long-scene typing fix, undoable replace-range, the editor and
+# screen-reader fixes, editor marks (decorations), and find and replace.
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "085e26ff8921faa4f72e530504d49e0612363b35" }
 # The same Slint the shell is built against: the jethac/slint fork revision
 # and feature set from tools-frontend-slint's Cargo.toml. Keep the two in step.
-slint = { git = "https://github.com/jethac/slint.git", rev = "cf25089e686ad6b5c9a28241796d764959ff6ff2", default-features = false, features = [
+slint = { git = "https://github.com/jethac/slint.git", rev = "53d838e34f5a67270765d7342e7efc963e107b01", default-features = false, features = [
   "std",
   "compat-1-2",
   "backend-winit",
@@ -45,7 +45,7 @@ png = "0.18"
 serde_json = "1"
 
 [build-dependencies]
-slint-build = { git = "https://github.com/jethac/slint.git", rev = "cf25089e686ad6b5c9a28241796d764959ff6ff2" }
+slint-build = { git = "https://github.com/jethac/slint.git", rev = "53d838e34f5a67270765d7342e7efc963e107b01" }
 
 [profile.dev]
 debug = 1

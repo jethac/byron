@@ -34,8 +34,14 @@ Pass `-Arguments` as a PowerShell array. From another shell use
 `powershell -File`, the list arrives as one string and the app starts on
 the launcher.
 
-Last run: 2026-11-23, Windows 11, harness at jethaForge `eb635f9`:
-17 passed, 0 failed.
+Last run: 2026-11-24, Windows 11, Google Japanese Input, app on jethaForge
+`085e26f`, harness at jethaForge `eb23fce`: 21 passed, 1 failed. The harness
+gained candidate-list checks since the previous run (2026-11-23, harness
+`eb635f9`: 17 passed, 0 failed); those 17 still pass. The failure is "straight
+after switching to Japanese, the candidate list of Google Japanese Input opens
+on the second Space". The same check passes once the caret has moved. Run
+once; not yet known whether it is flaky or a shell gap. Asked the jethaForge
+lane.
 
 ## Screen reader
 
