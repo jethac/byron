@@ -265,6 +265,50 @@ No id changed, so existing projects need no migration:
 Not started. It waits for the jethaForge lane's SPIKE-VERDICT. If the
 verdict is no-go, this step stops and the coordinator is told.
 
+### What the port has to cover (measured on `58b4bee`)
+
+- **50 Tauri commands** in `src-tauri/src`: 27 in `commands.rs`, 12 in
+  `provider_commands.rs`, 6 in `recovery_commands.rs`, 3 in
+  `translator_return_commands.rs`, 2 in `divergence_commands.rs`.
+- **Frontend:** 8,866 lines of non-test TypeScript in `src/`: 14 files in
+  `panels/`, 7 in `stores/`, 14 in `lib/`.
+- **435 frontend tests in 41 files.** The largest groups: `lib/api` (34),
+  `KitsPanel` (27), `editorStore.recovery` (25), `CanonPanel` (24),
+  `translatorReturnStore` (21), `providerApi` (21), `ProvidersPanel` (20),
+  `editorStore` (17), `LedgerPanel` (16), `DeskPanel` (16), `lib/canon`
+  (15).
+- **69 Rust tests in `src-tauri/tests`** (66 run on Windows; 3 are the
+  Linux keychain suite), 37 of them in `provider_service.rs`. Most drive
+  the commands through Tauri's IPC harness. They are behaviour the port
+  must keep, and they disappear with the Tauri crate unless they are moved
+  first.
+
+### A prerequisite the plan does not name
+
+GOAL step 2 says each Tauri command becomes a direct call into
+`byron-studio` or `byron-core`. That holds for `commands.rs`, which is
+thin. It does not hold for `provider_commands.rs`: its 1,740 lines contain
+the provider service itself (settings with revision checks, the key store,
+request identity and cancellation, scratch capture, acceptance of
+extracted facts), and `recovery_commands.rs` and
+`translator_return_commands.rs` hold the "is this still the open project"
+guards. None of that is in a crate a Slint app can call.
+
+So the first piece of the port is independent of Slint: move that logic
+out of `src-tauri` into a shell-free crate (`byron-studio`, or a new
+`byron-app` next to it), and move the `src-tauri/tests` suites onto it.
+After that, the Tauri commands and the Slint callbacks are both thin
+adapters over the same functions, and the Tauri crate can be deleted
+without losing a test. This is proposed to the coordinator; it has not
+been started.
+
+Two frontend behaviours are computed in TypeScript today and have no Rust
+equivalent to call: the Reader-position preview in the Canon panel
+(`src/lib/canon.ts`) and the "facts established at this position" list
+that Ask sends (`src/lib/providerApi.ts`). The port should compute both
+with the Rust scope predicate that kit export uses, and not re-implement
+the TypeScript.
+
 ## Gate runs on this branch
 
 Run on Windows 11 on 2026-11-23 against the working tree that became the
