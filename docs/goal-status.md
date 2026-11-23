@@ -4,11 +4,12 @@ Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This
 covers the Byron repo only. It is kept on the working branch
 `integration/kit-reader`.
 
-Last updated: 2026-11-23.
+Last updated: 2026-11-23 (step 2 under way).
 
 ## Resume here
 
-- **Branch:** `integration/kit-reader`, based on `origin/main` `58b4bee`.
+- **Branches:** `integration/kit-reader` (PR #103, steps 0 and 4), based on
+  `origin/main` `58b4bee`; `slint/port` (step 2) stacked on it.
 - **Peers:** messages go through `SendMessage` (the agent bus was dropped,
   because all lanes shared one bus session). `main` is the coordinator.
   The agent-bus reclaim token for the name `byron` on topic `6cd9e12930`
@@ -19,9 +20,10 @@ Last updated: 2026-11-23.
   it is.
 - **Build output:** `CARGO_TARGET_DIR=D:/build-cache/byron-target`. The B:
   drive had 21 GB free, which a Tauri debug build does not fit in.
-- **Waiting on:** the jethaForge SPIKE-VERDICT before any Slint port work
-  (step 2); Jetha's answer on which issues to close; a CI secret (see
-  Step 0, CI).
+- **Waiting on:** a green CI run on PR #103 (the deploy-key secret was added
+  on 2026-11-23), after which the coordinator has approved merging it;
+  Jetha's answer on deleting superseded branches.
+- **Slint build output:** `CARGO_TARGET_DIR=D:/build-cache/byron-slint-target`.
 
 ## Step 0: housekeeping
 
@@ -87,8 +89,9 @@ on main.
 All 101 open issues were judged against their own "Done when" line, reading
 `origin/main` `58b4bee` and the delivery evidence on #92, #97 and #102. The
 pass was read-only and did not run the tests it cites; the gate results
-below are the runs that happened. The coordinator has the list and is asking
-Jetha. Nothing was closed.
+below are the runs that happened. Jetha approved the first two rows and the third-from-last on 2026-11-23,
+relayed by the coordinator, and they were carried out the same day (see
+"Issue actions taken" below).
 
 | Verdict | Count | Issues |
 |---|---|---|
@@ -98,6 +101,14 @@ Jetha. Nothing was closed.
 | Superseded by the Slint decision | 3 | #21, #89, #90 |
 | Unsure; needs an owner's call | 14 | #7, #10, #11, #16, #19, #26, #29, #36, #49, #51, #61, #67, #68, #72 |
 | Keep open | 61 | all others |
+
+**Issue actions taken (2026-11-23).** Closed, each with a comment citing
+its test or commit: #3, #5, #6, #13, #14, #38, #42, #50, #55, #92, #93,
+#97, #101, #102, and (backend complete, UI to be redone) #94, #95, #98,
+#99, #100. Opened #104 to track the Slint port, with those five UIs on its
+list. Rewrote #21, #89 and #90 as Slint tasks and left them open. The 14
+"unsure" issues are untouched. #53 and #57 wait for PR #103 to merge.
+Open issues: 83.
 
 Evidence for the 14:
 
@@ -293,52 +304,61 @@ and any UI for kit records and notes (CLI only,
 
 ## Step 2: port to the Slint shell
 
-Not started. It waits for the jethaForge lane's SPIKE-VERDICT. If the
-verdict is no-go, this step stops and the coordinator is told.
+In progress on branch `slint/port` (stacked on `integration/kit-reader`).
+The checklist is `docs/slint-port.md`; the tracking issue is #104.
 
-### What the port has to cover (measured on `58b4bee`)
+SPIKE-VERDICT from the jethaForge lane, 2026-11-23: go, with caveats. Pin
+jethaForge `b5d03a5` (branch `slint/text-tools`, jethaForge PR 66, not
+merged) and the `jethac/slint` fork at `f40541c`.
 
-- **50 Tauri commands** in `src-tauri/src`: 27 in `commands.rs`, 12 in
-  `provider_commands.rs`, 6 in `recovery_commands.rs`, 3 in
-  `translator_return_commands.rs`, 2 in `divergence_commands.rs`.
-- **Frontend:** 8,866 lines of non-test TypeScript in `src/`: 14 files in
-  `panels/`, 7 in `stores/`, 14 in `lib/`.
-- **435 frontend tests in 41 files.** The largest groups: `lib/api` (34),
-  `KitsPanel` (27), `editorStore.recovery` (25), `CanonPanel` (24),
-  `translatorReturnStore` (21), `providerApi` (21), `ProvidersPanel` (20),
-  `editorStore` (17), `LedgerPanel` (16), `DeskPanel` (16), `lib/canon`
-  (15).
-- **69 Rust tests in `src-tauri/tests`** (66 run on Windows; 3 are the
-  Linux keychain suite), 37 of them in `provider_service.rs`. Most drive
-  the commands through Tauri's IPC harness. They are behaviour the port
-  must keep, and they disappear with the Tauri crate unless they are moved
-  first.
+### Done
 
-### A prerequisite the plan does not name
+| What | Evidence |
+|---|---|
+| The five Tauri command modules moved into a shell-free crate, `crates/byron-app`. The code is moved, not rewritten; `src-tauri` keeps its 50 commands as generated one-line adapters. | After the move, on Windows: `cargo test --workspace --locked` 402 passed, 0 failed, 1 ignored; the 66 `src-tauri` integration tests run unchanged against `byron-app`; clippy clean. |
+| `byron_app::workspace`: the snapshot and the Desk editor state machine in Rust (save and retry, unsaved-work guards, discard-and-switch, draft journal, recovery offers). | `cargo test -p byron-app --test workspace --locked`: 21 passed. They carry 41 of the frontend tests, each named in a doc comment. |
+| `app/`: the Slint application (own Cargo workspace). Launcher (create, open), scene list, add scene, `ProseEditor`, save by button and Ctrl+S, the three notices, close guard. | `cargo build --manifest-path app/Cargo.toml` and `cargo clippy` clean on Windows. `byron-studio.exe --selftest <dir>`: 10 of 10 steps pass, driving the real window with real key events. |
 
-GOAL step 2 says each Tauri command becomes a direct call into
-`byron-studio` or `byron-core`. That holds for `commands.rs`, which is
-thin. It does not hold for `provider_commands.rs`: its 1,740 lines contain
-the provider service itself (settings with revision checks, the key store,
-request identity and cancellation, scratch capture, acceptance of
-extracted facts), and `recovery_commands.rs` and
-`translator_return_commands.rs` hold the "is this still the open project"
-guards. None of that is in a crate a Slint app can call.
+The self-test's ten steps: launcher shown; create a fix-it project; a scene
+at chapter 0 refused; two scenes listed in reading order; typing (including
+CJK) through key events reaches the model and marks the scene dirty; the
+draft reaches the journal after the debounce; switching scenes with unsaved
+work asks, and Keep editing keeps the draft; Ctrl+S saves through the
+shell's shortcut and clears the journal entry; whitespace, CJK and an emoji
+survive save, close and reopen exactly; Discard and switch lands on the
+target's saved text and leaves the abandoned scene's saved text alone.
 
-So the first piece of the port is independent of Slint: move that logic
-out of `src-tauri` into a shell-free crate (`byron-studio`, or a new
-`byron-app` next to it), and move the `src-tauri/tests` suites onto it.
-After that, the Tauri commands and the Slint callbacks are both thin
-adapters over the same functions, and the Tauri crate can be deleted
-without losing a test. This is proposed to the coordinator; it has not
-been started.
+### Not done
 
-Two frontend behaviours are computed in TypeScript today and have no Rust
-equivalent to call: the Reader-position preview in the Canon panel
-(`src/lib/canon.ts`) and the "facts established at this position" list
-that Ask sends (`src/lib/providerApi.ts`). The port should compute both
-with the Rust scope predicate that kit export uses, and not re-implement
-the TypeScript.
+- **375 of the 435 frontend tests are not ported** (41 ported; 19 do not
+  apply, because calls are synchronous now; the table and the reasons are
+  in `docs/slint-port.md`).
+- **Every panel except the Desk**: Canon, Ledger, Map, Queue, Kits,
+  Checkpoints, Providers, translator returns, divergences, markers, plan
+  context, docking. Their services are in `byron-app`; their UI state has
+  no Rust model yet.
+- **One editor per scene, not per scene section.** The coordinator asked
+  for one `ProseEditor` per scene section, because typing slows past about
+  2,000 words in one editor (9 ms per key at 2,000 words, 95 at 12,000).
+  The Desk has one editor for the whole scene today, so long scenes will
+  lag. Sectioning changes how selection, markers and save map onto the
+  text, and is on the #104 list. Marks are not drawn yet, so there is no
+  re-marking to debounce.
+- **The synthetic author workflow from #92 was not rerun.** Most of it
+  needs panels that are not ported. The self-test is a machine driving the
+  window, not a person using a release build.
+- **Linux was not built or run.** Nothing in `app/` has been compiled off
+  Windows.
+- `TDD.md` §1.0 still describes the Tauri and React stack.
+
+### Shell gaps to raise with jethaForge
+
+None blocking so far. Found while building: `Label` has no wrapping (use
+`Paragraph`), and there is no subtle danger colour in the palette for a
+warning banner (the notices use a coloured edge instead). The gaps the
+spike already listed (undo history cleared when text is set from code, no
+click on a mark, no spell check or find) are in `docs/slint-port.md` with
+Byron's plan for each.
 
 ## Gate runs on this branch
 
