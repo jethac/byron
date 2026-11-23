@@ -159,7 +159,17 @@ export component AppWindow inherits WorkspaceShell {
 
     // ---- kits
     in-out property <string> kit-scope: "translator";
+    /// How the bound is given: "scene", "chapter" or "exact".
+    in-out property <string> kit-bound-mode: "scene";
+    in property <[SelectOption]> kit-scene-options;
+    in-out property <string> kit-bound-scene;
+    in-out property <string> kit-bound-chapter: "1";
     in-out property <string> kit-upto;
+    /// What the export would contain, or why the bound cannot be used.
+    in property <string> kit-preview;
+    in property <bool> kit-preview-problem;
+    /// The bound inputs changed; Rust recomputes the preview.
+    callback kit-bound-changed();
     in-out property <string> kit-out;
     in-out property <string> publish-format: "markdown";
     in-out property <string> publish-out;
@@ -170,7 +180,8 @@ export component AppWindow inherits WorkspaceShell {
     in property <string> kit-error;
     in property <bool> diff-loaded;
     in property <[string]> diff-entries;
-    callback export-kit(scope: string, upto: string, out: string);
+    /// Export with the bound currently entered (see `kit-bound-mode`).
+    callback export-kit(scope: string, mode: string, out: string);
     callback publish(format: string, out: string);
     callback import-kit(path: string, manuscript: bool);
     callback diff-kits(a: string, b: string);
@@ -325,16 +336,50 @@ export component AppWindow inherits WorkspaceShell {
                             { value: "author", label: "Author archive (everything)" },
                         ];
                     }
-                    TextField {
+                    Select {
+                        width: 170px;
+                        label: "Include";
+                        enabled: root.kit-scope != "author";
+                        value <=> root.kit-bound-mode;
+                        options: [
+                            { value: "scene", label: "Through a scene" },
+                            { value: "chapter", label: "Through a chapter" },
+                            { value: "exact", label: "Exact position (advanced)" },
+                        ];
+                        changed(value) => { root.kit-bound-changed(); }
+                    }
+                    if root.kit-bound-mode == "scene": Select {
+                        width: 220px;
+                        label: "Last scene included";
+                        enabled: root.kit-scope != "author";
+                        value <=> root.kit-bound-scene;
+                        options: root.kit-scene-options;
+                        changed(value) => { root.kit-bound-changed(); }
+                    }
+                    if root.kit-bound-mode == "chapter": TextField {
+                        width: 120px;
+                        label: "Last chapter";
+                        enabled: root.kit-scope != "author";
+                        input-type: InputType.number;
+                        text <=> root.kit-bound-chapter;
+                        edited(text) => { root.kit-bound-changed(); }
+                    }
+                    if root.kit-bound-mode == "exact": TextField {
                         width: 170px;
                         label: "Up to (b.c.s.p)";
-                        placeholder: "1.12.3.9999";
+                        placeholder: "1.12.3.4";
                         enabled: root.kit-scope != "author";
                         text <=> root.kit-upto;
+                        edited(text) => { root.kit-bound-changed(); }
                     }
                     TextField { horizontal-stretch: 1; label: "Into (a new folder)"; text <=> root.kit-out; }
                     VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("kit-out"); } } }
-                    VerticalLayout { alignment: end; Button { text: "Export"; enabled: root.kit-out != ""; clicked => { root.export-kit(root.kit-scope, root.kit-upto, root.kit-out); } } }
+                    VerticalLayout { alignment: end; Button { text: "Export"; enabled: root.kit-out != ""; clicked => { root.export-kit(root.kit-scope, root.kit-bound-mode, root.kit-out); } } }
+                }
+                if root.kit-scope != "author" && root.kit-preview != "": Paragraph {
+                    text: root.kit-preview;
+                    font-size: 12px;
+                    color: root.kit-preview-problem ? Theme.color.danger : Theme.color.text-muted;
                 }
                 Label { text: "Publish the manuscript"; font-size: 13px; font-weight: 650; }
                 HorizontalLayout {

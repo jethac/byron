@@ -75,6 +75,41 @@ pub struct Workspace {
     kits: Kits,
 }
 
+/// How far a Reader or Translator kit goes, as the author says it.
+///
+/// A kit's bound is a position, and prose is compared by chunk position
+/// (`b.c.s.p`). The position `1.1.1` sorts before `1.1.1.1`, so typing the
+/// scene's own number as the bound would export none of that scene. These
+/// forms say what is meant and resolve to the bound just after the last
+/// chunk that could be in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KitBound {
+    /// Everything up to and including this scene (by scene id).
+    ThroughScene(String),
+    /// Everything up to and including this chapter of book 1.
+    ThroughChapter(u32),
+    /// An exact position, `b.c.s[.p]`, taken literally. Advanced.
+    Exact(String),
+}
+
+/// What a kit export with a given bound would contain, shown before the
+/// export runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KitPreview {
+    /// The resolved bound as the exporter receives it.
+    pub upto: String,
+    /// The bound in words, for example `through scene 1.1.1 (Arrival)`.
+    pub description: String,
+    /// Scenes with at least one chunk inside the bound, and all scenes.
+    pub scenes: usize,
+    pub total_scenes: usize,
+    /// Prose chunks inside the bound, and all chunks.
+    pub chunks: usize,
+    pub total_chunks: usize,
+    /// Position and title of the last scene with prose inside the bound.
+    pub last_scene: Option<String>,
+}
+
 /// The Kits panel: what the last export, publish, import and diff did.
 /// Cleared when the project changes.
 #[derive(Debug, Clone, Default)]
@@ -763,5 +798,91 @@ impl Workspace {
         let result = session::diff_kits(a.to_string(), b.to_string());
         self.kits.diff = Some(self.kit_result(result)?);
         Ok(())
+    }
+
+    /// Resolve a bound to the position the exporter compares against, and
+    /// describe it.
+    fn resolve_bound(&self, bound: &KitBound) -> Result<(byron_studio::Position, String), String> {
+        use byron_studio::Position;
+        match bound {
+            KitBound::ThroughScene(id) => {
+                let scene = self
+                    .scene(id)
+                    .ok_or_else(|| "Choose the last scene the kit should include".to_string())?;
+                let p = scene.position;
+                Ok((
+                    Position::para_pos(p.book, p.chapter, p.scene, u32::MAX),
+                    format!("through scene {p} ({})", scene.title),
+                ))
+            }
+            KitBound::ThroughChapter(chapter) => {
+                if *chapter == 0 {
+                    return Err("Chapter numbers start at 1".to_string());
+                }
+                Ok((
+                    Position::end_of_chapter(1, *chapter),
+                    format!("through chapter {chapter}"),
+                ))
+            }
+            KitBound::Exact(text) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return Err("Type a position (b.c.s.p)".to_string());
+                }
+                let position = Position::parse(text).map_err(|e| e.to_string())?;
+                Ok((position, format!("up to exactly {position}")))
+            }
+        }
+    }
+
+    /// What a Reader or Translator kit with this bound would contain. It
+    /// counts with the same chunker the store uses, over the text an export
+    /// would see: the saved scenes, with the active scene's unsaved draft in
+    /// place of its saved text, because an export saves first.
+    pub fn preview_kit(&self, bound: &KitBound) -> Result<KitPreview, String> {
+        use byron_studio::Position;
+        let (upto, description) = self.resolve_bound(bound)?;
+        let mut preview = KitPreview {
+            upto: upto.to_string(),
+            description,
+            scenes: 0,
+            total_scenes: 0,
+            chunks: 0,
+            total_chunks: 0,
+            last_scene: None,
+        };
+        for scene in self.scenes() {
+            let text = if self.desk.active_scene.as_deref() == Some(scene.id.as_str()) {
+                self.desk.draft.as_str()
+            } else {
+                scene.text.as_str()
+            };
+            let total = byron_core::chunker::split_text(text).len();
+            let p = scene.position;
+            let inside = (1..=total as u32)
+                .filter(|para| Position::para_pos(p.book, p.chapter, p.scene, *para).within(&upto))
+                .count();
+            preview.total_scenes += 1;
+            preview.total_chunks += total;
+            preview.chunks += inside;
+            if inside > 0 {
+                preview.scenes += 1;
+                preview.last_scene = Some(format!("{p} {}", scene.title));
+            }
+        }
+        Ok(preview)
+    }
+
+    /// Export a Reader or Translator kit up to a bound given as the author
+    /// means it. See [`KitBound`].
+    pub fn export_kit_through(
+        &mut self,
+        scope: &str,
+        bound: &KitBound,
+        out: &str,
+    ) -> Result<(), String> {
+        let resolved = self.resolve_bound(bound).map(|(upto, _)| upto.to_string());
+        let upto = self.kit_result(resolved)?;
+        self.export_kit(scope, &upto, out)
     }
 }

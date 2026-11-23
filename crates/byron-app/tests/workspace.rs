@@ -9,7 +9,7 @@
 
 use byron_app::recovery::{self, DraftJournalState};
 use byron_app::session;
-use byron_app::workspace::{SaveState, Workspace};
+use byron_app::workspace::{KitBound, SaveState, Workspace};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -854,4 +854,135 @@ fn importing_saves_first_and_resyncs_the_clean_editor() {
     f.ws.edit("Imported one. And more.");
     assert!(f.ws.save());
     assert_eq!(f.ws.scenes()[0].text, "Imported one. And more.");
+}
+
+// ---- kit bounds as the author means them -----------------------------------
+
+/// Every file of a folder, as one string, for "is this text anywhere in the
+/// kit" checks.
+fn folder_text(dir: &std::path::Path) -> String {
+    let mut out = String::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.push_str(&folder_text(&path));
+        } else {
+            out.push_str(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
+        }
+    }
+    out
+}
+
+/// The trap this replaces: the scene's own number, typed as an exact bound,
+/// exports none of that scene, because `1.1.1` sorts before `1.1.1.1`.
+/// "Through scene 1.1.1" includes all of 1.1.1 and none of 1.1.2, and the
+/// preview says so before anything is written.
+#[test]
+fn a_kit_through_a_scene_includes_all_of_it_and_nothing_after() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    // Scene 1 gets a second chunk, so "all of it" means more than one.
+    let long = format!("{}\n\nSecond chunk of one.", "x".repeat(1700));
+    f.ws.edit(&long);
+    assert!(f.ws.save());
+
+    let exact = f.ws.preview_kit(&KitBound::Exact("1.1.1".into())).unwrap();
+    assert_eq!(
+        (exact.chunks, exact.scenes),
+        (0, 0),
+        "the trap, made visible"
+    );
+
+    let through = KitBound::ThroughScene(f.s1.clone());
+    let preview = f.ws.preview_kit(&through).unwrap();
+    assert_eq!(preview.upto, "1.1.1.4294967295");
+    assert_eq!(preview.description, "through scene 1.1.1 (One)");
+    assert_eq!((preview.scenes, preview.total_scenes), (1, 2));
+    assert_eq!((preview.chunks, preview.total_chunks), (2, 3));
+    assert_eq!(preview.last_scene.as_deref(), Some("1.1.1 One"));
+
+    let out = dir.join("through-scene");
+    f.ws.export_kit_through("translator", &through, out.to_str().unwrap())
+        .unwrap();
+    let kit = byron_formats::read_kit(&out).unwrap();
+    let positions: Vec<String> = kit.chunks().map(|c| c.position.to_string()).collect();
+    assert_eq!(
+        positions,
+        ["1.1.1.1", "1.1.1.2"],
+        "all of 1.1.1, in the kit as previewed"
+    );
+    assert_eq!(kit.scenes.len(), 1);
+    assert!(kit.chunks().any(|c| c.text == "Second chunk of one."));
+
+    // Nothing of scene 1.1.2 is anywhere in the folder: not its prose, not
+    // its file, not its id.
+    let text = folder_text(&out);
+    assert!(!text.contains("Saved two"), "prose past the bound leaked");
+    assert!(
+        !text.contains(&f.s2),
+        "the id of a scene past the bound leaked"
+    );
+    assert!(!out.join("prose/book-01/ch-000001/scene-0002.md").exists());
+
+    // The Reader scope takes the same bound.
+    let reader = dir.join("through-scene-reader");
+    f.ws.export_kit_through("reader", &through, reader.to_str().unwrap())
+        .unwrap();
+    assert!(!folder_text(&reader).contains("Saved two"));
+}
+
+/// "Through chapter N" includes every scene of the chapter and none of the
+/// next. The preview counts the unsaved draft, because the export saves it.
+#[test]
+fn a_kit_through_a_chapter_stops_at_the_chapter_end() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    f.ws.create_scene("Three", 2, 1).unwrap();
+    let s3 = f.ws.scenes()[2].id.clone();
+    assert!(f.ws.open_scene(&s3));
+    f.ws.edit("Chapter two, not for the translator yet.");
+
+    let bound = KitBound::ThroughChapter(1);
+    let preview = f.ws.preview_kit(&bound).unwrap();
+    assert_eq!(preview.description, "through chapter 1");
+    assert_eq!((preview.scenes, preview.total_scenes), (2, 3));
+    assert_eq!(
+        (preview.chunks, preview.total_chunks),
+        (2, 3),
+        "the draft counts as a chunk outside the bound"
+    );
+    assert_eq!(preview.last_scene.as_deref(), Some("1.1.2 Two"));
+
+    let out = dir.join("through-chapter");
+    f.ws.export_kit_through("translator", &bound, out.to_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        f.ws.desk().save_state,
+        SaveState::Clean,
+        "the export saved the draft first"
+    );
+    let kit = byron_formats::read_kit(&out).unwrap();
+    let scenes: Vec<String> = kit.scenes.iter().map(|s| s.position.to_string()).collect();
+    assert_eq!(scenes, ["1.1.1", "1.1.2"]);
+    assert_eq!(kit.chunks().count(), preview.chunks);
+    let text = folder_text(&out);
+    assert!(
+        !text.contains("Chapter two"),
+        "prose of the next chapter leaked"
+    );
+    assert!(!text.contains(&s3));
+
+    assert_eq!(
+        f.ws.preview_kit(&KitBound::ThroughChapter(0)).unwrap_err(),
+        "Chapter numbers start at 1"
+    );
+    assert_eq!(
+        f.ws.preview_kit(&KitBound::ThroughScene("gone".into()))
+            .unwrap_err(),
+        "Choose the last scene the kit should include"
+    );
+    assert!(f
+        .ws
+        .preview_kit(&KitBound::Exact("not a position".into()))
+        .is_err());
 }

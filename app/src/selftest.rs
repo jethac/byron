@@ -448,27 +448,43 @@ const STEPS: &[Step] = &[
         },
     ),
     (
-        "Kits: export a translator kit that stops at its bound",
+        "Kits: 'through scene' previews and exports all of that scene and nothing after",
         |app, dir| {
             press(app, slint::platform::Key::Control, Some('3'));
             check(app.window.get_view() == "kits", "Ctrl+3 did not show Kits")?;
             let out = dir.join("kit-1");
             let _ = std::fs::remove_dir_all(&out);
-            app.window.invoke_export_kit(
-                "translator".into(),
-                "".into(),
-                out.to_string_lossy().as_ref().into(),
-            );
+            let out_arg: SharedString = out.to_string_lossy().as_ref().into();
+
+            // The scene's own number as an exact bound contains none of it;
+            // the preview says so in red before anything is exported.
+            app.window.set_kit_bound_mode("exact".into());
+            app.window.set_kit_upto("1.1.1".into());
+            app.window.invoke_kit_bound_changed();
             check(
-                app.window.get_kit_error()
-                    == "translator export requires a upto position (b.c.s[.p])",
-                format!("no bound was not refused: {:?}", app.window.get_kit_error()),
+                app.window.get_kit_preview_problem(),
+                "an exact bound of 1.1.1 was not flagged as empty",
             )?;
-            app.window.invoke_export_kit(
-                "translator".into(),
-                "1.1.1.9999".into(),
-                out.to_string_lossy().as_ref().into(),
-            );
+            check(
+                app.window.get_kit_preview().contains("0 of 2 scenes"),
+                format!("preview: {}", app.window.get_kit_preview()),
+            )?;
+
+            app.window.set_kit_bound_mode("scene".into());
+            app.window.set_kit_bound_scene(scene_id(app, "Arrival")?);
+            app.window.invoke_kit_bound_changed();
+            let preview = app.window.get_kit_preview();
+            check(
+                !app.window.get_kit_preview_problem(),
+                format!("preview flagged: {preview}"),
+            )?;
+            check(
+                preview.contains("through scene 1.1.1 (Arrival)")
+                    && preview.contains("1 of 2 scenes"),
+                format!("preview: {preview}"),
+            )?;
+            app.window
+                .invoke_export_kit("translator".into(), "scene".into(), out_arg);
             check(
                 app.window.get_kit_error() == "",
                 format!("export failed: {}", app.window.get_kit_error()),
@@ -478,15 +494,17 @@ const STEPS: &[Step] = &[
                 out.join("glossary.tbx").is_file(),
                 "glossary.tbx was not written",
             )?;
+            let scene1 = std::fs::read_to_string(out.join("prose/book-01/ch-000001/scene-0001.md"))
+                .map_err(|e| format!("the scene inside the bound is missing: {e}"))?;
             check(
-                out.join("prose/book-01/ch-000001/scene-0001.md").is_file(),
-                "the scene inside the bound is missing",
+                scene1.contains("She came in on the evening tide. 東京"),
+                "the scene inside the bound lacks its prose",
             )?;
             check(
                 !out.join("prose/book-01/ch-000001/scene-0002.md").exists(),
                 "a scene past the bound was exported",
             )?;
-            Ok(app.window.get_kit_message().to_string())
+            Ok(preview.to_string())
         },
     ),
     (
@@ -501,7 +519,7 @@ const STEPS: &[Step] = &[
             let _ = std::fs::remove_dir_all(&second);
             app.window.invoke_export_kit(
                 "translator".into(),
-                "1.1.1.9999".into(),
+                "scene".into(),
                 second.to_string_lossy().as_ref().into(),
             );
             check(

@@ -27,7 +27,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use byron_app::recovery::DraftJournalState;
-use byron_app::workspace::{SaveState, Workspace};
+use byron_app::workspace::{KitBound, SaveState, Workspace};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tools_frontend_slint::toasts::ToastManager;
 use tools_frontend_slint::{Action, Commands, Menu, MenuItem, ShellWindow, ThemeName};
@@ -174,6 +174,44 @@ impl App {
                 .unwrap_or_default()
                 .into(),
         );
+        // Kit bound: the scene choices, and what the export would contain.
+        let options: Vec<SelectOption> = ws
+            .scenes()
+            .into_iter()
+            .map(|scene| SelectOption {
+                value: scene.id.as_str().into(),
+                label: format!("{} {}", scene.position, scene.title).into(),
+                enabled: true,
+            })
+            .collect();
+        if w.get_kit_bound_scene().is_empty()
+            || !options.iter().any(|o| o.value == w.get_kit_bound_scene())
+        {
+            w.set_kit_bound_scene(options.last().map(|o| o.value.clone()).unwrap_or_default());
+        }
+        w.set_kit_scene_options(ModelRc::new(VecModel::from(options)));
+        if ws.snapshot().is_some() {
+            match ws.preview_kit(&self.kit_bound()) {
+                Ok(p) => {
+                    let last = p
+                        .last_scene
+                        .map(|s| format!("; the last scene with prose in the kit is {s}"))
+                        .unwrap_or_default();
+                    w.set_kit_preview(
+                        format!(
+                            "The kit goes {} (bound {}): {} of {} scenes, {} of {} chunks of prose{last}.",
+                            p.description, p.upto, p.scenes, p.total_scenes, p.chunks, p.total_chunks
+                        )
+                        .into(),
+                    );
+                    w.set_kit_preview_problem(p.chunks == 0 && p.total_chunks > 0);
+                }
+                Err(error) => {
+                    w.set_kit_preview(error.into());
+                    w.set_kit_preview_problem(true);
+                }
+            }
+        }
         let kits = ws.kits();
         w.set_kit_error(kits.error.as_deref().unwrap_or_default().into());
         w.set_diff_loaded(kits.diff.is_some());
@@ -228,6 +266,18 @@ impl App {
         self.journal_timer.stop();
         self.journal_timer
             .start(TimerMode::SingleShot, JOURNAL_DEBOUNCE, flush_callback());
+    }
+
+    /// The kit bound as entered in the Kits panel.
+    fn kit_bound(&self) -> KitBound {
+        let w = &self.window;
+        match w.get_kit_bound_mode().as_str() {
+            "chapter" => {
+                KitBound::ThroughChapter(w.get_kit_bound_chapter().trim().parse().unwrap_or(0))
+            }
+            "exact" => KitBound::Exact(w.get_kit_upto().to_string()),
+            _ => KitBound::ThroughScene(w.get_kit_bound_scene().to_string()),
+        }
     }
 
     /// Show what a Kits action did: the message on success, nothing on
@@ -435,15 +485,22 @@ fn wire(app: &Rc<App>) {
     w.on_discard_recovery(|| with_app(|app| app.act(|ws| ws.discard_recovery())));
     w.on_dismiss_save_error(|| with_app(|app| app.act(|ws| ws.clear_error())));
 
-    w.on_export_kit(|scope, upto, out| {
+    w.on_export_kit(|scope, _mode, out| {
         with_app(|app| {
-            let result = app
-                .workspace
-                .borrow_mut()
-                .export_kit(&scope, &upto, out.trim());
+            let bound = app.kit_bound();
+            let result = if scope == "author" {
+                app.workspace
+                    .borrow_mut()
+                    .export_kit("author", "", out.trim())
+            } else {
+                app.workspace
+                    .borrow_mut()
+                    .export_kit_through(&scope, &bound, out.trim())
+            };
             app.kit_done(result, format!("Exported to {}", out.trim()));
         })
     });
+    w.on_kit_bound_changed(|| with_app(App::sync));
     w.on_publish(|format, out| {
         with_app(|app| {
             let result = app.workspace.borrow_mut().publish(&format, out.trim());

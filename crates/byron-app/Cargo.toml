@@ -8,6 +8,8 @@ description = "Shell-free application services for Byron: the open-project sessi
 
 [dependencies]
 byron-studio = { path = "../byron-studio" }
+# The deterministic chunker, for the kit export preview.
+byron-core = { path = "../byron-core" }
 byron-formats = { path = "../byron-formats" }
 byron-git = { path = "../byron-git" }
 byron-providers = { path = "../byron-providers" }

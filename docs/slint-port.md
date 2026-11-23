@@ -174,6 +174,22 @@ reopen, checkpoint restore, scoped kit export and kit diff, and Markdown,
 HTML and DOCX publishing. Canon with citations, the fix-it fork and
 divergence review are still to come.
 
+## Changes to behaviour made during the port
+
+- **Kit bounds are given as the author means them.** A Reader or Translator
+  kit is bounded by a position, and prose is compared by chunk position
+  (`b.c.s.p`), so the scene's own number (`1.1.1`) as a bound exported none
+  of that scene. The Kits panel now asks for "through a scene" or "through
+  a chapter", resolves it to the bound just after the last possible chunk,
+  and shows the resolved bound with a scene and chunk count before
+  exporting. An exact position is still available as the advanced choice,
+  and a bound that would contain no prose is flagged. Position ordering
+  and the scope predicates are unchanged. Tests:
+  `a_kit_through_a_scene_includes_all_of_it_and_nothing_after` and
+  `a_kit_through_a_chapter_stops_at_the_chapter_end`.
+- **Pending changes show which lines were added and removed.** The patch
+  had lost its `+` and `-` markers.
+
 ## What the Slint shell does not give us
 
 From the jethaForge spike (`docs/slint-text-tools.md` there). Each one is a
