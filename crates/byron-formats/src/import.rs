@@ -687,7 +687,7 @@ fn toposort_nodes(nodes: &[PlanNode], ok_ids: &HashSet<String>) -> Result<Vec<Pl
     Ok(out)
 }
 
-fn read_bytes(full: &Path, rel: &str) -> Result<Vec<u8>> {
+pub(crate) fn read_bytes(full: &Path, rel: &str) -> Result<Vec<u8>> {
     let meta = fs::metadata(full).with_context(|| format!("stat {rel}"))?;
     if !meta.is_file() {
         bail!("{rel} is not a regular file");
@@ -698,12 +698,12 @@ fn read_bytes(full: &Path, rel: &str) -> Result<Vec<u8>> {
     fs::read(full).with_context(|| format!("reading {rel}"))
 }
 
-fn read_text(full: &Path, rel: &str) -> Result<String> {
+pub(crate) fn read_text(full: &Path, rel: &str) -> Result<String> {
     let bytes = read_bytes(full, rel)?;
     String::from_utf8(bytes).with_context(|| format!("{rel} is not valid UTF-8"))
 }
 
-fn read_jsonl(full: &Path) -> Result<Vec<serde_json::Value>> {
+pub(crate) fn read_jsonl(full: &Path) -> Result<Vec<serde_json::Value>> {
     let bytes = read_bytes(full, "jsonl")?;
     let text = String::from_utf8(bytes).context("jsonl is not valid UTF-8")?;
     let file = full.display().to_string();
@@ -727,7 +727,7 @@ fn is_table(name: &str) -> bool {
     )
 }
 
-fn parse_prose_path(book: &str, ch: &str, scene: &str) -> Result<(u16, u32, u16)> {
+pub(crate) fn parse_prose_path(book: &str, ch: &str, scene: &str) -> Result<(u16, u32, u16)> {
     fn num(s: &str, prefix: &str, max: u64, suffix: &str) -> Result<u64> {
         let body = s
             .strip_prefix(prefix)
@@ -756,7 +756,7 @@ fn parse_prose_path(book: &str, ch: &str, scene: &str) -> Result<(u16, u32, u16)
 /// `---\n{single-line JSON}\n---\n{text}` — the JSON is exactly one line,
 /// so the first `\n---\n` after the opening marker is always the closing
 /// one, even when the scene text itself contains `---` lines.
-fn parse_scene_markdown(content: &str) -> Result<(WireScene, String)> {
+pub(crate) fn parse_scene_markdown(content: &str) -> Result<(WireScene, String)> {
     let rest = content
         .strip_prefix("---\n")
         .ok_or_else(|| anyhow::anyhow!("missing front matter (must start with `---` line)"))?;
@@ -773,7 +773,7 @@ fn parse_scene_markdown(content: &str) -> Result<(WireScene, String)> {
     Ok((fm, text.to_string()))
 }
 
-fn walk_folder(root: &Path, f: &mut dyn FnMut(&str, &Path) -> Result<()>) -> Result<()> {
+pub(crate) fn walk_folder(root: &Path, f: &mut dyn FnMut(&str, &Path) -> Result<()>) -> Result<()> {
     fn walk(dir: &Path, rel: &str, f: &mut dyn FnMut(&str, &Path) -> Result<()>) -> Result<()> {
         let mut entries: Vec<_> = fs::read_dir(dir)
             .with_context(|| format!("reading {}", dir.display()))?
