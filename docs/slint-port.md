@@ -199,7 +199,9 @@ journey list Jetha approved on 2026-11-23. Every Ship-tier journey becomes
 a scenario named by its id, driving the real window against isolated data;
 a journey counts as done when its scenario passes on Linux CI and on the
 Windows desktop. Today there are 26 steps for 18 journeys, all passing on
-Windows (debug build); none has run on Linux yet.
+Windows and on Linux (debug builds). The Linux run was on Ubuntu under WSL
+with `xvfb-run` and `SLINT_BACKEND=winit-skia-software`, which is what the
+CI job `app` does; that job has not yet run on the CI runner itself.
 
 | Journey | Steps | |
 |---|---|---|
