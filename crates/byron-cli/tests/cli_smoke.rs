@@ -541,3 +541,184 @@ fn canon_sync_refuses_scoped_kit_without_truncating_author_scene() {
     assert_eq!(scenes.len(), 1);
     assert_eq!(scenes[0].text, text);
 }
+
+// ---- the action registry on the command line (journeys A-02, A-03) ---------
+
+/// `byron actions`, `byron do` and `byron mcp` are the same registry: the
+/// names agree, `do` prints JSON and honours the session's scope, and the
+/// MCP server writes nothing but JSON-RPC lines to stdout.
+#[test]
+fn actions_do_and_mcp_share_one_registry() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("series.byron");
+    let bin = env!("CARGO_BIN_EXE_byron");
+    let run = |args: &[&str]| {
+        let out = Command::new(bin).args(args).output().unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let p = project.to_str().unwrap();
+    assert_eq!(run(&["init", p, "--title", "Series"]).0, 0);
+    let (code, _, err) = run(&[
+        "canon",
+        "add",
+        "entity",
+        "--project",
+        p,
+        "--kind",
+        "character",
+        "--name",
+        "Ana",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let (_, canon, _) = run(&["do", "canon_at", "--project", p]);
+    let canon: serde_json::Value = serde_json::from_str(&canon).unwrap();
+    let ana = canon["entities"][0]["id"].as_str().unwrap().to_string();
+
+    let (code, listed, _) = run(&["actions", "--json"]);
+    assert_eq!(code, 0);
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    let names: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"canon_at") && names.contains(&"kit_export"));
+
+    // An author records a fact twice; the second run changes nothing.
+    let fact =
+        format!(r#"{{"subject":"{ana}","predicate":"rank","object":"cadet","true_from":"1.2.1"}}"#);
+    let fact = fact.as_str();
+    let (code, out, err) = run(&[
+        "do",
+        "canon_record_fact",
+        "--project",
+        p,
+        "--args",
+        fact,
+        "--dry-run",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let dry: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (dry["dry_run"].clone(), dry["changed"].clone()),
+        (serde_json::json!(true), serde_json::json!(true))
+    );
+    let (_, out, _) = run(&["do", "canon_record_fact", "--project", p, "--args", fact]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["changed"],
+        true
+    );
+    let (_, out, _) = run(&["do", "canon_record_fact", "--project", p, "--args", fact]);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["changed"],
+        false
+    );
+
+    // A reader through chapter 1 does not see the chapter 2 fact, and cannot write.
+    let (code, out, _) = run(&[
+        "do",
+        "canon_at",
+        "--project",
+        p,
+        "--scope",
+        "reader",
+        "--through-chapter",
+        "1",
+    ]);
+    assert_eq!(code, 0);
+    assert!(!out.contains("cadet"), "{out}");
+    let (code, out, _) = run(&[
+        "do",
+        "canon_at",
+        "--project",
+        p,
+        "--scope",
+        "reader",
+        "--through-chapter",
+        "2",
+    ]);
+    assert_eq!(code, 0);
+    assert!(out.contains("cadet"));
+    let (code, out, _) = run(&[
+        "do",
+        "canon_record_fact",
+        "--project",
+        p,
+        "--scope",
+        "reader",
+        "--through-chapter",
+        "2",
+        "--args",
+        fact,
+    ]);
+    assert_eq!(code, 2);
+    let refused: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(refused["next"].as_str().unwrap().contains("scope `author`"));
+    let (code, _, err) = run(&["do", "canon_at", "--project", p, "--scope", "reader"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("--through-chapter"), "{err}");
+
+    // The MCP server: every stdout line is a JSON-RPC message.
+    let mut child = Command::new(bin)
+        .args([
+            "mcp",
+            "--project",
+            p,
+            "--scope",
+            "reader",
+            "--through-chapter",
+            "1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            concat!(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#, "\n",
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, "\n",
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"canon_at","arguments":{}}}"#, "\n",
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let replies: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("stdout carries only JSON"))
+        .collect();
+    assert_eq!(replies.len(), 3);
+    assert!(replies.iter().all(|r| r["jsonrpc"] == "2.0"));
+    let tools: Vec<&str> = replies[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tools, names,
+        "the MCP server lists exactly what `byron actions` lists"
+    );
+    assert!(
+        !replies[2]["result"]["structuredContent"]
+            .to_string()
+            .contains("cadet"),
+        "the reader session leaked a later fact"
+    );
+}

@@ -5,6 +5,10 @@
 //! provider service ([`provider`]), the unsaved-draft journal and
 //! checkpoint restore ([`recovery`]), translator returns
 //! ([`translator_returns`]) and fix-it divergences ([`divergences`]).
+//! [`actions`] is the registry of everything Byron can be asked to do; the
+//! palette, the command line and the MCP server ([`mcp`]) are generated
+//! from it.
+//!
 //! [`workspace`] is the UI state on top of them: the snapshot and the Desk's
 //! editor state machine, which a shell binds its widgets to.
 //!
@@ -14,7 +18,9 @@
 //! each function in a `#[tauri::command]`; a native shell calls them
 //! directly. Errors are the user-facing strings the shells show verbatim.
 
+pub mod actions;
 pub mod divergences;
+pub mod mcp;
 pub mod provider;
 pub mod recovery;
 pub mod runtime;

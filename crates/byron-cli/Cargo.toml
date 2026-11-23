@@ -18,6 +18,9 @@ serde_json.workspace = true
 byron-core = { path = "../byron-core" }
 byron-formats = { path = "../byron-formats" }
 byron-git = { path = "../byron-git" }
+# The action registry and the MCP server over it: `byron actions`,
+# `byron do`, `byron mcp`.
+byron-app = { path = "../byron-app" }
 
 [dev-dependencies]
 tempfile.workspace = true

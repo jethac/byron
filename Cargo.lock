@@ -439,6 +439,7 @@ name = "byron-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "byron-app",
  "byron-core",
  "byron-formats",
  "byron-git",
