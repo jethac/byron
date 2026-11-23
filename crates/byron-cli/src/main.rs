@@ -82,6 +82,32 @@ enum Cmd {
         #[arg(long, default_value = ".")]
         project: PathBuf,
     },
+    /// List the actions Byron offers (the same list the palette and the
+    /// MCP server use)
+    Actions {
+        /// Print the list as JSON, with each action's argument schema
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run one action and print its result as JSON
+    Do {
+        /// Action name, from `byron actions`
+        action: String,
+        #[command(flatten)]
+        session: SessionArgs,
+        /// Arguments as a JSON object, e.g. '{"through_chapter": 4}'
+        #[arg(long, default_value = "{}")]
+        args: String,
+        /// Report what the action would change and change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Serve the actions to an agent over the Model Context Protocol
+    /// (JSON-RPC on stdin and stdout)
+    Mcp {
+        #[command(flatten)]
+        session: SessionArgs,
+    },
     /// Publish the Author manuscript: md | html | docx
     Publish {
         /// Publication format: md (front-matter scene files) | html | docx
@@ -187,6 +213,54 @@ enum KitCmd {
     },
 }
 
+/// Which project, and how much of it the caller may see.
+#[derive(Args)]
+struct SessionArgs {
+    /// Project directory
+    #[arg(long, default_value = ".")]
+    project: PathBuf,
+    /// author (everything, may change the project), reader or translator
+    /// (read-only, bounded by --through-chapter or --upto)
+    #[arg(long, default_value = "author")]
+    scope: String,
+    /// For reader and translator: the last chapter the session may see
+    #[arg(long)]
+    through_chapter: Option<u32>,
+    /// For reader and translator: an exact bound, b.c.s[.p]
+    #[arg(long)]
+    upto: Option<String>,
+}
+
+fn open_session(args: &SessionArgs) -> Result<byron_app::actions::AgentSession> {
+    let bound = || -> Result<Position> {
+        match (args.through_chapter, &args.upto) {
+            (Some(0), _) => anyhow::bail!("chapter numbers start at 1"),
+            (Some(chapter), None) => Ok(Position::end_of_chapter(1, chapter)),
+            (None, Some(text)) => Position::parse(text).map_err(|e| anyhow::anyhow!("--upto: {e}")),
+            (Some(_), Some(_)) => anyhow::bail!("give --through-chapter or --upto, not both"),
+            (None, None) => anyhow::bail!(
+                "a {} session needs a bound: add --through-chapter N (the last chapter it may see)",
+                args.scope
+            ),
+        }
+    };
+    let scope = match args.scope.as_str() {
+        "author" => {
+            if args.through_chapter.is_some() || args.upto.is_some() {
+                anyhow::bail!("an author session has no bound; use --scope reader or --scope translator with it");
+            }
+            Scope::Author
+        }
+        "reader" => Scope::Reader { upto: bound()? },
+        "translator" => Scope::Translator {
+            upto: bound()?,
+            redact: Default::default(),
+        },
+        other => anyhow::bail!("unknown scope {other:?} (author | reader | translator)"),
+    };
+    byron_app::actions::AgentSession::open(&args.project, scope).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 fn main() {
     let cli = Cli::parse();
     let code = match run(cli.cmd) {
@@ -249,6 +323,89 @@ fn run(cmd: Cmd) -> Result<Exit> {
             Ok(Exit::Ok)
         }
         Cmd::Kit { cmd } => run_kit(cmd),
+        Cmd::Actions { json } => {
+            let actions = byron_app::actions::registry();
+            if json {
+                let list: Vec<serde_json::Value> = actions
+                    .iter()
+                    .map(|a| {
+                        serde_json::json!({
+                            "name": a.name,
+                            "title": a.title,
+                            "journey": a.journey,
+                            "description": a.description,
+                            "writes": a.writes,
+                            "arguments": byron_app::actions::input_schema(a),
+                        })
+                    })
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else {
+                for a in actions {
+                    println!(
+                        "{:<20} {} [{}]{}",
+                        a.name,
+                        a.title,
+                        a.journey,
+                        if a.writes {
+                            " (changes the project)"
+                        } else {
+                            ""
+                        }
+                    );
+                    for p in a.params {
+                        println!(
+                            "    {}{}: {}",
+                            p.name,
+                            if p.required { " (required)" } else { "" },
+                            p.help
+                        );
+                    }
+                }
+            }
+            Ok(Exit::Ok)
+        }
+        Cmd::Do {
+            action,
+            session,
+            args,
+            dry_run,
+        } => {
+            let session = open_session(&session)?;
+            let mut arguments: serde_json::Value = serde_json::from_str(&args)
+                .map_err(|e| anyhow::anyhow!("--args is not JSON: {e}"))?;
+            if dry_run {
+                match arguments.as_object_mut() {
+                    Some(map) => {
+                        map.insert("dry_run".to_string(), serde_json::Value::Bool(true));
+                    }
+                    None => anyhow::bail!("--args must be a JSON object"),
+                }
+            }
+            match byron_app::actions::call(&session, &action, &arguments) {
+                Ok(value) => {
+                    println!("{}", serde_json::to_string_pretty(&value)?);
+                    Ok(Exit::Ok)
+                }
+                Err(error) => {
+                    // The same shape an agent gets, on stdout, so a script
+                    // can read the reason and the next step.
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(
+                            &serde_json::json!({"error": error.message, "next": error.next})
+                        )?
+                    );
+                    Ok(Exit::Code(2))
+                }
+            }
+        }
+        Cmd::Mcp { session } => {
+            let session = open_session(&session)?;
+            let stdin = std::io::stdin();
+            byron_app::mcp::serve(&session, stdin.lock(), std::io::stdout().lock())?;
+            Ok(Exit::Ok)
+        }
         Cmd::Check { project, range } => {
             let p = byron_formats::open_project(&project)?;
             let findings = match range.as_deref() {

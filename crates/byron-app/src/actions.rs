@@ -1,0 +1,741 @@
+//! The action registry: every thing Byron can be asked to do, described
+//! once.
+//!
+//! An action has a name (after the user journey it serves), a title, a
+//! parameter list, and the function that runs it. The command palette, the
+//! `byron` command line and the `byron mcp` server all read this one table,
+//! so they cannot disagree about what exists or what an action takes.
+//!
+//! Rules every action follows, because agents use them unattended:
+//!
+//! * **A session has a scope.** [`AgentSession`] is opened as Author,
+//!   Reader(N) or Translator(N). Read actions go through the same scope
+//!   predicate that kit export uses, so nothing past the session's bound is
+//!   returned: no later fact, no later name, no later prose, and no
+//!   author-only note. Write actions need an Author session.
+//! * **Every write has a dry run.** With `dry_run` the action reports what
+//!   it would do and changes nothing.
+//! * **Writes are idempotent.** Running the same write twice leaves the
+//!   project as running it once, and says so (`"changed": false`).
+//! * **Errors say what to do next.** [`ActionError::next`] is an instruction
+//!   the caller can follow.
+
+use std::path::Path;
+
+use byron_formats::wire::WireFact;
+use byron_studio::{
+    Confidence, EntityId, Fact, FactId, FactObject, Position, Provenance, Scope, StudioProject,
+};
+use serde_json::{json, Map, Value};
+
+/// A failed action: what went wrong, and what the caller should do next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionError {
+    pub message: String,
+    pub next: String,
+}
+
+impl ActionError {
+    pub fn new(message: impl Into<String>, next: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            next: next.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ActionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} Next: {}", self.message, self.next)
+    }
+}
+
+type ActionResult = Result<Value, ActionError>;
+
+/// The type of one parameter, as JSON Schema names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParamKind {
+    String,
+    Integer,
+    Boolean,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParamSpec {
+    pub name: &'static str,
+    pub kind: ParamKind,
+    pub required: bool,
+    pub help: &'static str,
+}
+
+/// One action. `run` receives the validated arguments and whether this is a
+/// dry run (always `false` for a read).
+pub struct ActionSpec {
+    /// Snake-case name, after the journey: `canon_at`, `kit_export`.
+    pub name: &'static str,
+    pub title: &'static str,
+    /// The user journey this serves, from the journey list (`B-22`).
+    pub journey: &'static str,
+    pub description: &'static str,
+    pub params: &'static [ParamSpec],
+    /// Changes the project or writes files. Needs an Author session and
+    /// accepts `dry_run`.
+    pub writes: bool,
+    run: fn(&AgentSession, &Map<String, Value>, bool) -> ActionResult,
+}
+
+/// One caller's view of one project: the project, and the scope everything
+/// it reads is filtered through.
+pub struct AgentSession {
+    project: StudioProject,
+    scope: Scope,
+}
+
+impl AgentSession {
+    /// Open `path` under `scope`. The scope is fixed for the session.
+    pub fn open(path: &Path, scope: Scope) -> Result<Self, ActionError> {
+        let project = StudioProject::open(path).map_err(|e| {
+            ActionError::new(
+                format!("Could not open the project at {}: {e:#}", path.display()),
+                "Pass the folder that contains byron.json, or create a project first with `byron init`.",
+            )
+        })?;
+        Ok(Self { project, scope })
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    /// The session's bound, or `None` for Author (no bound).
+    fn bound(&self) -> Option<Position> {
+        match &self.scope {
+            Scope::Author => None,
+            Scope::Reader { upto }
+            | Scope::Translator { upto, .. }
+            | Scope::Drafter { upto, .. } => Some(*upto),
+        }
+    }
+
+    fn scope_label(&self) -> String {
+        match &self.scope {
+            Scope::Author => "author".to_string(),
+            Scope::Reader { upto } => format!("reader, up to {upto}"),
+            Scope::Translator { upto, .. } => format!("translator, up to {upto}"),
+            Scope::Drafter { upto, .. } => format!("drafter, up to {upto}"),
+        }
+    }
+
+    /// The session scope, narrowed to `upto` when that is given. A bound
+    /// past the session's own is refused: a session cannot widen itself.
+    fn narrowed(&self, upto: Option<&str>) -> Result<Scope, ActionError> {
+        let Some(text) = upto else {
+            return Ok(self.scope.clone());
+        };
+        let requested = Position::parse(text).map_err(|e| {
+            ActionError::new(
+                format!("`upto` is not a position: {e}"),
+                "Give `upto` as book.chapter.scene, for example 1.12.3, or leave it out.",
+            )
+        })?;
+        match &self.scope {
+            Scope::Author => Ok(Scope::Reader { upto: requested }),
+            Scope::Reader { upto } => {
+                self.within_bound(requested, *upto)?;
+                Ok(Scope::Reader { upto: requested })
+            }
+            Scope::Translator { upto, redact } => {
+                self.within_bound(requested, *upto)?;
+                Ok(Scope::Translator {
+                    upto: requested,
+                    redact: redact.clone(),
+                })
+            }
+            Scope::Drafter { upto, plant } => {
+                self.within_bound(requested, *upto)?;
+                Ok(Scope::Drafter {
+                    upto: requested,
+                    plant: plant.clone(),
+                })
+            }
+        }
+    }
+
+    fn within_bound(&self, requested: Position, bound: Position) -> Result<(), ActionError> {
+        if requested.within(&bound) {
+            return Ok(());
+        }
+        Err(ActionError::new(
+            format!(
+                "`upto` {requested} is past this session's bound ({}).",
+                self.scope_label()
+            ),
+            format!("Ask for a position at or before {bound}. A session cannot see past the scope it was opened with."),
+        ))
+    }
+
+    fn require_author(&self, what: &str) -> Result<(), ActionError> {
+        if self.scope.is_author() {
+            return Ok(());
+        }
+        Err(ActionError::new(
+            format!("{what} needs an Author session; this one is {}.", self.scope_label()),
+            "Only the author changes the project. Start the session with scope `author` to do this, or report what you would change instead.",
+        ))
+    }
+}
+
+fn store_error(e: impl std::fmt::Display) -> ActionError {
+    ActionError::new(
+        format!("The project could not be read: {e}"),
+        "Check that the project folder is intact and not open for repair elsewhere, then try again.",
+    )
+}
+
+fn text<'a>(args: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
+    args.get(name)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+// ------------------------------------------------------------------ reads
+
+fn project_status(session: &AgentSession, _: &Map<String, Value>, _: bool) -> ActionResult {
+    let store = session.project.store();
+    let scope = &session.scope;
+    let snapshot = session.project.snapshot().map_err(store_error)?;
+    let count = |n: Result<usize, byron_core::Error>| n.map_err(store_error);
+    Ok(json!({
+        "title": snapshot.project.title,
+        "kind": snapshot.project.kind,
+        "scope": session.scope_label(),
+        "visible": {
+            "entities": count(store.entities(scope, None).map(|v| v.len()))?,
+            "aliases": count(store.aliases(scope, None).map(|v| v.len()))?,
+            "facts": count(store.facts(scope, None, None).map(|v| v.len()))?,
+            "scenes": count(store.scenes(scope).map(|v| v.len()))?,
+            "chunks": count(store.chunks(scope, None).map(|v| v.len()))?,
+        },
+    }))
+}
+
+/// Entities by the name a reader at `scope` knows them by. An entity whose
+/// own name has not been revealed is shown by its generic name, exactly as
+/// kit export does it.
+fn visible_names(
+    session: &AgentSession,
+    scope: &Scope,
+) -> Result<Vec<(byron_studio::Entity, String)>, ActionError> {
+    let store = session.project.store();
+    let entities = store.entities(scope, None).map_err(store_error)?;
+    let aliases = store.aliases(scope, None).map_err(store_error)?;
+    let mut out = Vec::with_capacity(entities.len());
+    for entity in entities {
+        let revealed = scope.is_author()
+            || aliases
+                .iter()
+                .any(|a| a.entity == entity.id && a.name == entity.canonical);
+        let name = if revealed {
+            entity.canonical.clone()
+        } else {
+            store
+                .generic_for(&entity.id)
+                .map_err(store_error)?
+                .unwrap_or_else(|| {
+                    format!("[unrevealed {}]", byron_core::scope::kind_str(entity.kind))
+                })
+        };
+        out.push((entity, name));
+    }
+    Ok(out)
+}
+
+fn canon_at(session: &AgentSession, args: &Map<String, Value>, _: bool) -> ActionResult {
+    let scope = session.narrowed(text(args, "upto"))?;
+    let store = session.project.store();
+    let about = text(args, "about").map(|id| EntityId::from_string(id.to_string()));
+    let names = visible_names(session, &scope)?;
+    if let Some(id) = &about {
+        if !names.iter().any(|(e, _)| &e.id == id) {
+            return Err(ActionError::new(
+                format!("No entity `{}` is visible in this scope.", id.as_str()),
+                "Call canon_at without `about` to list the entities this scope can see, and use one of their ids.",
+            ));
+        }
+    }
+    let author = scope.is_author();
+    let aliases = store.aliases(&scope, about.as_ref()).map_err(store_error)?;
+    let facts = store
+        .facts(&scope, about.as_ref(), None)
+        .map_err(store_error)?;
+    let entities: Vec<Value> = names
+        .iter()
+        .filter(|(e, _)| about.as_ref().is_none_or(|id| &e.id == id))
+        .map(|(e, name)| {
+            json!({
+                "id": e.id.as_str(),
+                "kind": byron_core::scope::kind_str(e.kind),
+                "name": name,
+            })
+        })
+        .collect();
+    let aliases: Vec<Value> = aliases
+        .iter()
+        .map(|a| {
+            json!({
+                "entity": a.entity.as_str(),
+                "name": a.name,
+                "known_from": a.known_from.to_string(),
+                "register": a.register,
+            })
+        })
+        .collect();
+    let facts: Vec<Value> = facts
+        .iter()
+        .map(|f| {
+            let mut wire = WireFact::from_model(f);
+            if !author {
+                // The author's source citation never leaves an Author scope.
+                wire.note = String::new();
+            }
+            serde_json::to_value(wire).unwrap_or(Value::Null)
+        })
+        .collect();
+    Ok(json!({
+        "scope": session.scope_label(),
+        "as_of": match &scope {
+            Scope::Author => Value::Null,
+            Scope::Reader { upto } | Scope::Translator { upto, .. } | Scope::Drafter { upto, .. } => json!(upto.to_string()),
+        },
+        "entities": entities,
+        "aliases": aliases,
+        "facts": facts,
+    }))
+}
+
+fn prose_read(session: &AgentSession, args: &Map<String, Value>, _: bool) -> ActionResult {
+    let scope = session.narrowed(text(args, "upto"))?;
+    let store = session.project.store();
+    let from = text(args, "from")
+        .map(|t| {
+            Position::parse(t).map_err(|e| {
+                ActionError::new(
+                    format!("`from` is not a position: {e}"),
+                    "Give `from` as book.chapter.scene, for example 1.3.1, or leave it out.",
+                )
+            })
+        })
+        .transpose()?;
+    let mut chunks = store.chunks(&scope, None).map_err(store_error)?;
+    chunks.sort_by_key(|c| c.position);
+    let chunks: Vec<Value> = chunks
+        .iter()
+        .filter(|c| from.is_none_or(|f| f.within(&c.position)))
+        .map(|c| {
+            json!({
+                "id": c.id.as_str(),
+                "position": c.position.to_string(),
+                "text": c.text,
+            })
+        })
+        .collect();
+    Ok(json!({ "scope": session.scope_label(), "chunks": chunks }))
+}
+
+// ----------------------------------------------------------------- writes
+
+/// A stable id for a fact the caller did not name: the same statement at the
+/// same position always gets the same id, so recording it twice is one fact.
+fn derived_fact_id(subject: &str, predicate: &str, object: &str, true_from: &str) -> String {
+    let scene =
+        byron_studio::SceneId::from_string(format!("{subject}\u{1f}{predicate}\u{1f}{true_from}"));
+    let hash = byron_core::chunker::chunk_id_for(&scene, 0, object);
+    format!("fact_{}", hash.as_str().trim_start_matches("ch_"))
+}
+
+fn canon_record_fact(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Recording a fact")?;
+    let need = |name: &str, example: &str| {
+        text(args, name).ok_or_else(|| {
+            ActionError::new(
+                format!("`{name}` is required."),
+                format!("Call again with `{name}`, for example {example}."),
+            )
+        })
+    };
+    let subject = need("subject", "the id of an entity from canon_at")?;
+    let predicate = need("predicate", "\"rank\"")?;
+    let object = need("object", "\"cadet\"")?;
+    let true_from = need("true_from", "\"1.1.1\"")?;
+    let revealed_at = text(args, "revealed_at").unwrap_or(true_from);
+    let position = |name: &str, value: &str| {
+        Position::parse(value).map_err(|e| {
+            ActionError::new(
+                format!("`{name}` is not a position: {e}"),
+                format!("Give `{name}` as book.chapter.scene, for example 1.1.1."),
+            )
+        })
+    };
+    let snapshot = session.project.snapshot().map_err(store_error)?;
+    if !snapshot.entities.iter().any(|e| e.id.as_str() == subject) {
+        return Err(ActionError::new(
+            format!("There is no entity `{subject}`."),
+            "Call canon_at to list entities and use one of their ids as `subject`.",
+        ));
+    }
+    let id = text(args, "id")
+        .map(str::to_string)
+        .unwrap_or_else(|| derived_fact_id(subject, predicate, object, true_from));
+    let existing = snapshot.facts.iter().find(|f| f.id.as_str() == id);
+    let fact = Fact {
+        id: FactId::from_string(id.clone()),
+        subject: EntityId::from_string(subject.to_string()),
+        predicate: predicate.to_string(),
+        object: FactObject::Literal(object.to_string()),
+        true_from: position("true_from", true_from)?,
+        true_until: existing.and_then(|f| f.true_until),
+        revealed_at: position("revealed_at", revealed_at)?,
+        known_by: existing.map(|f| f.known_by.clone()).unwrap_or_default(),
+        provenance: match text(args, "source") {
+            Some(source) => Provenance::Imported {
+                source: source.to_string(),
+            },
+            None => existing
+                .map(|f| f.provenance.clone())
+                .unwrap_or(Provenance::Author),
+        },
+        confidence: existing
+            .map(|f| f.confidence)
+            .unwrap_or(Confidence::Asserted),
+        note: text(args, "note")
+            .map(str::to_string)
+            .or_else(|| existing.map(|f| f.note.clone()))
+            .unwrap_or_default(),
+        when: existing.and_then(|f| f.when.clone()),
+    };
+    let same =
+        existing.is_some_and(|f| serde_json::to_value(f).ok() == serde_json::to_value(&fact).ok());
+    let changed = !same;
+    let wire = serde_json::to_value(WireFact::from_model(&fact)).unwrap_or(Value::Null);
+    if !dry_run && changed {
+        session.project.upsert_fact(fact).map_err(|e| {
+            ActionError::new(
+                format!("The fact was not saved: {e:#}"),
+                "Nothing was changed. Fix what the message names and call again.",
+            )
+        })?;
+    }
+    Ok(json!({
+        "dry_run": dry_run,
+        "changed": changed,
+        "created": existing.is_none(),
+        "fact": wire,
+    }))
+}
+
+fn kit_export(session: &AgentSession, args: &Map<String, Value>, dry_run: bool) -> ActionResult {
+    session.require_author("Exporting a kit")?;
+    let scope_name = text(args, "scope").unwrap_or("translator");
+    let chapter = args.get("through_chapter").and_then(Value::as_u64);
+    let upto =
+        match (chapter, text(args, "upto")) {
+            (Some(0), _) => return Err(ActionError::new(
+                "Chapter numbers start at 1.",
+                "Call again with `through_chapter` set to the last chapter the kit should include.",
+            )),
+            (Some(chapter), None) => Position::end_of_chapter(1, chapter as u32),
+            (None, Some(text)) => Position::parse(text).map_err(|e| {
+                ActionError::new(
+                    format!("`upto` is not a position: {e}"),
+                    "Give `upto` as book.chapter.scene.paragraph, or use `through_chapter`.",
+                )
+            })?,
+            (Some(_), Some(_)) => {
+                return Err(ActionError::new(
+                    "Give `through_chapter` or `upto`, not both.",
+                    "Call again with only `through_chapter` (the usual choice).",
+                ))
+            }
+            (None, None) => return Err(ActionError::new(
+                "A kit needs a bound: how far the translator or reader may see.",
+                "Call again with `through_chapter` set to the last chapter the kit should include.",
+            )),
+        };
+    let scope = match scope_name {
+        "translator" => Scope::Translator {
+            upto,
+            redact: Default::default(),
+        },
+        "reader" => Scope::Reader { upto },
+        other => {
+            return Err(ActionError::new(
+                format!("`scope` is `{other}`; a kit is for a translator or a reader."),
+                "Call again with `scope` set to `translator` or `reader`.",
+            ))
+        }
+    };
+    let store = session.project.store();
+    let visible = store.chunks(&scope, None).map_err(store_error)?.len();
+    let total = store
+        .chunks(&Scope::Author, None)
+        .map_err(store_error)?
+        .len();
+    let preview = json!({
+        "scope": scope_name,
+        "upto": upto.to_string(),
+        "chunks": visible,
+        "total_chunks": total,
+        "facts": store.facts(&scope, None, None).map_err(store_error)?.len(),
+    });
+    if dry_run {
+        return Ok(json!({ "dry_run": true, "changed": false, "would_export": preview }));
+    }
+    let out = text(args, "out").ok_or_else(|| {
+        ActionError::new(
+            "`out` is required to export.",
+            "Call again with `out` set to a folder that does not exist yet, or with `dry_run` to see what the kit would hold.",
+        )
+    })?;
+    let out = Path::new(out);
+    let export = |to: &Path| {
+        byron_formats::export_series(store, &scope, to).map_err(|e| {
+            ActionError::new(
+                format!("The kit was not exported: {e:#}"),
+                "Nothing was written to the destination. Fix what the message names and call again.",
+            )
+        })
+    };
+    if out.exists() {
+        // Exporting the same kit to the same place again is not an error:
+        // build it beside the destination and compare.
+        let fresh = out.with_extension("byron-export-check");
+        let _ = std::fs::remove_dir_all(&fresh);
+        export(&fresh)?;
+        let diff = byron_formats::diff_kits(out, &fresh);
+        let _ = std::fs::remove_dir_all(&fresh);
+        return match diff {
+            Ok(entries) if entries.is_empty() => Ok(json!({
+                "dry_run": false,
+                "changed": false,
+                "exported": preview,
+                "path": out.display().to_string(),
+            })),
+            _ => Err(ActionError::new(
+                format!("{} already holds something else.", out.display()),
+                "Choose a folder that does not exist yet. Byron never overwrites an exported kit.",
+            )),
+        };
+    }
+    export(out)?;
+    Ok(json!({
+        "dry_run": false,
+        "changed": true,
+        "exported": preview,
+        "path": out.display().to_string(),
+    }))
+}
+
+// --------------------------------------------------------------- registry
+
+const UPTO: ParamSpec = ParamSpec {
+    name: "upto",
+    kind: ParamKind::String,
+    required: false,
+    help: "Look no further than this position (book.chapter.scene). It can only narrow the session's scope.",
+};
+
+static REGISTRY: &[ActionSpec] = &[
+    ActionSpec {
+        name: "project_status",
+        title: "Project status",
+        journey: "B-02",
+        description: "The project's title and kind, this session's scope, and how much canon and prose that scope can see.",
+        params: &[],
+        writes: false,
+        run: project_status,
+    },
+    ActionSpec {
+        name: "canon_at",
+        title: "What is known at this point",
+        journey: "B-22",
+        description: "Entities, the names the reader knows them by, and the facts revealed, as of the session's scope or an earlier position. Nothing later is returned.",
+        params: &[
+            UPTO,
+            ParamSpec {
+                name: "about",
+                kind: ParamKind::String,
+                required: false,
+                help: "Only this entity (an id from an earlier canon_at).",
+            },
+        ],
+        writes: false,
+        run: canon_at,
+    },
+    ActionSpec {
+        name: "prose_read",
+        title: "Read the prose",
+        journey: "B-10",
+        description: "The manuscript in reading order, as chunks with their ids and positions, within the session's scope.",
+        params: &[
+            ParamSpec {
+                name: "from",
+                kind: ParamKind::String,
+                required: false,
+                help: "Start at this position (book.chapter.scene).",
+            },
+            UPTO,
+        ],
+        writes: false,
+        run: prose_read,
+    },
+    ActionSpec {
+        name: "canon_record_fact",
+        title: "Record a fact",
+        journey: "B-20",
+        description: "Record or correct a fact about an entity, with when it becomes true, when the reader learns it, and its source. Author sessions only.",
+        params: &[
+            ParamSpec { name: "subject", kind: ParamKind::String, required: true, help: "Entity id the fact is about." },
+            ParamSpec { name: "predicate", kind: ParamKind::String, required: true, help: "What is being stated, for example rank." },
+            ParamSpec { name: "object", kind: ParamKind::String, required: true, help: "The value, for example cadet." },
+            ParamSpec { name: "true_from", kind: ParamKind::String, required: true, help: "Position where it becomes true in the story (book.chapter.scene)." },
+            ParamSpec { name: "revealed_at", kind: ParamKind::String, required: false, help: "Position where the reader learns it. Defaults to true_from." },
+            ParamSpec { name: "note", kind: ParamKind::String, required: false, help: "Source citation or note. Never leaves an Author scope." },
+            ParamSpec { name: "source", kind: ParamKind::String, required: false, help: "Name of the work it was imported from, if any." },
+            ParamSpec { name: "id", kind: ParamKind::String, required: false, help: "Id of an existing fact to correct. Without it the same statement always maps to the same fact." },
+        ],
+        writes: true,
+        run: canon_record_fact,
+    },
+    ActionSpec {
+        name: "kit_export",
+        title: "Export a kit for a translator",
+        journey: "B-42",
+        description: "Write a kit that holds only what a reader knows through a chapter. A dry run reports what the kit would contain. Author sessions only.",
+        params: &[
+            ParamSpec { name: "through_chapter", kind: ParamKind::Integer, required: false, help: "The last chapter the kit includes." },
+            ParamSpec { name: "upto", kind: ParamKind::String, required: false, help: "An exact bound instead of through_chapter (book.chapter.scene.paragraph)." },
+            ParamSpec { name: "scope", kind: ParamKind::String, required: false, help: "translator (default) or reader." },
+            ParamSpec { name: "out", kind: ParamKind::String, required: false, help: "Destination folder; must not exist yet. Not needed for a dry run." },
+        ],
+        writes: true,
+        run: kit_export,
+    },
+];
+
+/// Every action, in the order they are listed to people and agents.
+pub fn registry() -> &'static [ActionSpec] {
+    REGISTRY
+}
+
+pub fn find(name: &str) -> Option<&'static ActionSpec> {
+    REGISTRY.iter().find(|a| a.name == name)
+}
+
+/// The JSON Schema of an action's arguments. Write actions also take
+/// `dry_run`.
+pub fn input_schema(action: &ActionSpec) -> Value {
+    let mut properties = Map::new();
+    for p in action.params {
+        properties.insert(
+            p.name.to_string(),
+            json!({
+                "type": match p.kind {
+                    ParamKind::String => "string",
+                    ParamKind::Integer => "integer",
+                    ParamKind::Boolean => "boolean",
+                },
+                "description": p.help,
+            }),
+        );
+    }
+    if action.writes {
+        properties.insert(
+            "dry_run".to_string(),
+            json!({
+                "type": "boolean",
+                "description": "Report what would change and change nothing.",
+            }),
+        );
+    }
+    let required: Vec<&str> = action
+        .params
+        .iter()
+        .filter(|p| p.required)
+        .map(|p| p.name)
+        .collect();
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+/// Run an action by name. Arguments are checked against the action's
+/// parameter list first: an unknown argument or a wrong type is refused
+/// before anything runs.
+pub fn call(session: &AgentSession, name: &str, args: &Value) -> ActionResult {
+    let action = find(name).ok_or_else(|| {
+        let names: Vec<&str> = REGISTRY.iter().map(|a| a.name).collect();
+        ActionError::new(
+            format!("There is no action `{name}`."),
+            format!("Use one of: {}.", names.join(", ")),
+        )
+    })?;
+    let empty = Map::new();
+    let args = match args {
+        Value::Null => &empty,
+        Value::Object(map) => map,
+        _ => {
+            return Err(ActionError::new(
+                "Arguments must be a JSON object.",
+                format!("Call {name} with an object of named arguments, for example {{}}."),
+            ))
+        }
+    };
+    let mut dry_run = false;
+    for (key, value) in args {
+        if key == "dry_run" && action.writes {
+            dry_run = value.as_bool().ok_or_else(|| {
+                ActionError::new(
+                    "`dry_run` must be true or false.",
+                    "Call again with `dry_run` set to true or false.",
+                )
+            })?;
+            continue;
+        }
+        let Some(param) = action.params.iter().find(|p| p.name == key) else {
+            let known: Vec<&str> = action.params.iter().map(|p| p.name).collect();
+            return Err(ActionError::new(
+                format!("`{name}` has no argument `{key}`."),
+                if known.is_empty() {
+                    format!("Call {name} with no arguments.")
+                } else {
+                    format!("Its arguments are: {}.", known.join(", "))
+                },
+            ));
+        };
+        let ok = match param.kind {
+            ParamKind::String => value.is_string(),
+            ParamKind::Integer => value.is_u64(),
+            ParamKind::Boolean => value.is_boolean(),
+        };
+        if !ok {
+            return Err(ActionError::new(
+                format!("`{key}` has the wrong type."),
+                format!("{}: {}", key, param.help),
+            ));
+        }
+    }
+    (action.run)(session, args, dry_run)
+}
+
+/// The session's bound as text, for a caller that wants to show it.
+pub fn bound_text(session: &AgentSession) -> Option<String> {
+    session.bound().map(|p| p.to_string())
+}
