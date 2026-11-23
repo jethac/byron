@@ -20,6 +20,8 @@ tauri-build = { version = "2", features = [] }
 # Coordinator-owned studio facade over byron-core; created per coordination
 # issue #92. Cargo builds for this crate block until that lands.
 byron-studio = { path = "../crates/byron-studio" }
+# The shell-free application services these commands adapt.
+byron-app = { path = "../crates/byron-app" }
 # Durable interchange formats (kit export/import, Markdown) and embedded git
 # checkpoints, authorized for this lane per coordination issue #21.
 byron-formats = { path = "../crates/byron-formats" }

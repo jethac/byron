@@ -4,11 +4,15 @@ Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This
 covers the Byron repo only. It is kept on the working branch
 `integration/kit-reader`.
 
-Last updated: 2026-11-23.
+Last updated: 2026-11-23 (step 2 under way).
 
 ## Resume here
 
-- **Branch:** `integration/kit-reader`, based on `origin/main` `58b4bee`.
+- **Branches:** PR #103 (steps 0 and 4) is merged to `main` as `bec0123`.
+  Step 2 continues on `slint/port`.
+- **Merging:** Jetha's standing authorization (2026-11-23, relayed by the
+  coordinator): merge your own PRs when the local gates pass, with the
+  gate results in the PR or merge commit. No force-push to main.
 - **Peers:** messages go through `SendMessage` (the agent bus was dropped,
   because all lanes shared one bus session). `main` is the coordinator.
   The agent-bus reclaim token for the name `byron` on topic `6cd9e12930`
@@ -19,9 +23,10 @@ Last updated: 2026-11-23.
   it is.
 - **Build output:** `CARGO_TARGET_DIR=D:/build-cache/byron-target`. The B:
   drive had 21 GB free, which a Tauri debug build does not fit in.
-- **Waiting on:** the jethaForge SPIKE-VERDICT before any Slint port work
-  (step 2); Jetha's answer on which issues to close; a CI secret (see
-  Step 0, CI).
+- **Waiting on:** `gnome-keyring` on the CI runner (`sg-byron`, machine
+  `stadia-testbed`), which the keychain test needs. Until it is installed
+  the Rust CI job stops at its first step.
+- **Slint build output:** `CARGO_TARGET_DIR=D:/build-cache/byron-slint-target`.
 
 ## Step 0: housekeeping
 
@@ -77,18 +82,96 @@ the same files.
 | `devin/wf-vendor` (`5b113fe`) | `01ad983`, `5b113fe` | Superseded by a different design | `5b113fe` vendors Housecat's `git/` and `mt/` modules (5,363 lines from Housecat `bf7c509`). 99% of it is absent from main, on purpose: main has its own, much smaller `byron-git` and `byron-providers`. See TDD §2, "Reconciliation". Keep the branch only as the record of what was not taken. |
 | `devin/wf-embed` (`4103a28`) | `01ad983`, `4103a28` | Needs work; no PR | `4103a28` is the only unmerged substance: a real `byron-embed` (ONNX runner, embedder, queue) and a semantic retrieval leg, 1,177 lines, for #62 and #63. Main's `byron-embed` is a six-line stub. The branch is based on the 2026-09-20 core, which main has since rewritten (`retrieve.rs`, `repo/scenes.rs`), so it cannot be merged or rebased as it stands. It is the starting point when embeddings are scheduled; the README lists them as future work. |
 
-No branch is worth a PR as it stands. Nothing was deleted. Once the
-coordinator agrees, every branch in the table except `devin/wf-embed` can be
-deleted, along with the 44 remote branches that `git cherry` shows as fully
-on main.
+No branch was worth a PR as it stood.
+
+### Branches deleted (2026-11-23)
+
+With Jetha's approval, relayed by the coordinator, 55 remote branches were
+deleted: the 13 triaged as superseded, and 42 whose every patch is on main
+(12 are ancestors of main; 30 were rebased or squashed in, so `git cherry
+origin/main <branch>` lists no `+` commit). Each was re-checked with
+`git cherry` and `git merge-base --is-ancestor` immediately before deletion.
+The remote now has `main`, `integration/kit-reader`, `slint/port` and
+`devin/wf-embed`.
+
+Everything can be restored. Before deleting, each tip was saved twice:
+
+- as a local ref `refs/archive/<branch>` in the checkout at
+  `B:\dev\writing\mundane`;
+- in the bundle `B:\dev\writing\byron-deleted-branches-2026-11-23.bundle`
+  (verified with `git bundle verify`), which holds all 55 refs.
+
+To restore one: `git push origin refs/archive/<branch>:refs/heads/<branch>`,
+or from another clone
+`git fetch <bundle> refs/archive/<branch>:refs/heads/<branch>`.
+
+| Branch | Tip | Why it could go |
+|---|---|---|
+| `debug/native-wal` | `66b5163b73505cb96f04d15848335e7e5109877c` | merged into main |
+| `delivery/assistance` | `252274cf26ab35e0af223cc94b3206df470f03fc` | superseded (2 commit(s) not on main; see the triage table) |
+| `delivery/assistance-integration` | `e4683de818a04953195b8ab88336a48bf13bed6f` | every patch is on main |
+| `delivery/author-guide` | `56bc802a32d677e048af8b99fbba4226475b06e6` | every patch is on main |
+| `delivery/author-studio` | `58b4bee0d5c1c38878c9cc13bc7347066324db4a` | merged into main |
+| `delivery/checker` | `f0f2c131ac778f56200ea06afba95382a2b027ec` | every patch is on main |
+| `delivery/checkpoint-transition-epoch` | `7997c70300817586224cf17ce48d430d9e1baec7` | every patch is on main |
+| `delivery/desk-navigation-save-origin` | `4c88932d36c40f974078bc799546cd8599865065` | every patch is on main |
+| `delivery/desktop` | `3f11777e3fbfa8a3fa6fa374047ccb12cadb6b95` | every patch is on main |
+| `delivery/desktop-io` | `8f63842ae7075de43af064a7867bb5779b5fa795` | every patch is on main |
+| `delivery/divergence-integration` | `c666a0104047cff4f3be8ff299af58b873ca8f22` | every patch is on main |
+| `delivery/divergence-labels` | `4d5416b44bc07509cde35e944311327dc167bc7e` | every patch is on main |
+| `delivery/divergence-races` | `f9226e8748195e4df6320ac6862987d5cbdead81` | every patch is on main |
+| `delivery/divergences` | `0010c1d9b9ab0fc2172fdc0e33cf1f79011e9154` | every patch is on main |
+| `delivery/formats` | `adb35000af8d0cf97f394f160c03e1a4c8ca8384` | superseded (1 commit(s) not on main; see the triage table) |
+| `delivery/kits-corrections` | `c973c0f4a866a70072793d5d685f2a27f8ceb09c` | every patch is on main |
+| `delivery/ledger` | `0f099b70c0f782b61dc34b88035884d0f218ff2b` | every patch is on main |
+| `delivery/ledger-integration` | `ab87b926bc9109c9bef224e0c985470c65867d10` | every patch is on main |
+| `delivery/plan-links` | `fcb483b561fe692b7ff8e1e058c8f64c35b270ac` | superseded (3 commit(s) not on main; see the triage table) |
+| `delivery/plan-scope-corrections` | `cf1a7f1608be28599c8bcf0d99a84a54a9d82ea4` | every patch is on main |
+| `delivery/provider-request-identity` | `2b2844b8195bfe03fa47573c6d1301d4a121a74e` | every patch is on main |
+| `delivery/providers-git` | `0971dca9bb8d144915beb503157e1091e0a02877` | every patch is on main |
+| `delivery/publishing` | `bf230ede4aeee9b1ef15339a8e5cfc66942b69cf` | every patch is on main |
+| `delivery/recovery` | `3b2e2c06ea1649da17360a67bbe4204cacd5cd37` | superseded (1 commit(s) not on main; see the triage table) |
+| `delivery/recovery-boundary-corrections` | `da821f67dc993b139bbcbac26947568886a123cd` | every patch is on main |
+| `delivery/recovery-corrections` | `69ce53735ab31258e01e8df1cf790b7178e4308f` | superseded (2 commit(s) not on main; see the triage table) |
+| `delivery/recovery-integration` | `ddc5dcef2bc326f69d7c0784e4b6485c4ee53ae0` | superseded (2 commit(s) not on main; see the triage table) |
+| `delivery/review` | `6ec82437eaacf467d10e5e999a279d995c5c4418` | merged into main |
+| `delivery/scoped-import-guard` | `e217f3f47d4bd067dc7aa04954da873f27e08ef4` | every patch is on main |
+| `delivery/thread-settlement-scope` | `1493bb160c4193b25faa73e64101e74902433466` | every patch is on main |
+| `delivery/translator-return-corrections` | `77c33d513ba18063c1c89c5680ddb5dac7ee9c3b` | every patch is on main |
+| `delivery/translator-return-integration` | `7d401044db360ed9b8208e805c3cceacb943dfdd` | merged into main |
+| `delivery/translator-returns` | `ee4eae87a67c459e691387facb1153fc2b43daae` | superseded (2 commit(s) not on main; see the triage table) |
+| `delivery/writing-layout` | `5609ec9ff1effd4a523d8dc114cbb7916575e55a` | every patch is on main |
+| `devin/wf-core` | `bac6902f32fe1aa67a70ddf73aa2d55fbede59fe` | superseded (3 commit(s) not on main; see the triage table) |
+| `devin/wf-vendor` | `5b113fea341c2bac537b0fb82ad4baca70fdbea5` | superseded (2 commit(s) not on main; see the triage table) |
+| `review/delivery-requirements` | `62a75d1c02801e73f05f575ede6acae9b248b97c` | merged into main |
+| `review/divergence-final` | `7bcadcf17c803feacbe4c32ae9184e1fdd98e560` | merged into main |
+| `review/editor-recovery-final` | `573901e6002c21c88b48a8167eae4b6265839da2` | merged into main |
+| `review/editor-recovery-followup` | `748dd255afcb7481a246ef7467bb5ee5256de776` | merged into main |
+| `review/final-author-requirements` | `39c330c4a0ce563b20048e16fb54d630a54b815a` | merged into main |
+| `review/kits` | `62a75d1c02801e73f05f575ede6acae9b248b97c` | merged into main |
+| `review/linux-handoff-final` | `97739e2b386f16ad9c4ce5ea94cd4ee03ea83e45` | merged into main |
+| `review/plan-links-final` | `fcb483b561fe692b7ff8e1e058c8f64c35b270ac` | superseded (3 commit(s) not on main; see the triage table) |
+| `review/plan-scope-final` | `cf1a7f1608be28599c8bcf0d99a84a54a9d82ea4` | every patch is on main |
+| `review/provider-identity-final` | `2b2844b8195bfe03fa47573c6d1301d4a121a74e` | every patch is on main |
+| `review/recovery-boundary-final` | `da821f67dc993b139bbcbac26947568886a123cd` | every patch is on main |
+| `review/recovery-corrections-final` | `69ce53735ab31258e01e8df1cf790b7178e4308f` | superseded (2 commit(s) not on main; see the triage table) |
+| `review/recovery-final` | `3b2e2c06ea1649da17360a67bbe4204cacd5cd37` | superseded (1 commit(s) not on main; see the triage table) |
+| `review/scoped-import` | `e217f3f47d4bd067dc7aa04954da873f27e08ef4` | every patch is on main |
+| `review/thread-settlement-final` | `1493bb160c4193b25faa73e64101e74902433466` | every patch is on main |
+| `review/translator-return-corrections-final` | `77c33d513ba18063c1c89c5680ddb5dac7ee9c3b` | every patch is on main |
+| `review/translator-returns-final` | `ee4eae87a67c459e691387facb1153fc2b43daae` | superseded (2 commit(s) not on main; see the triage table) |
+| `review/writing-layout` | `5609ec9ff1effd4a523d8dc114cbb7916575e55a` | every patch is on main |
+| `verify/plant-properties` | `0b95c517346fba8fb9c48717e4f534a9e59008fe` | merged into main |
 
 ### Issue triage
 
 All 101 open issues were judged against their own "Done when" line, reading
 `origin/main` `58b4bee` and the delivery evidence on #92, #97 and #102. The
 pass was read-only and did not run the tests it cites; the gate results
-below are the runs that happened. The coordinator has the list and is asking
-Jetha. Nothing was closed.
+below are the runs that happened. Jetha approved closing the first two rows and rewriting the three
+superseded issues on 2026-11-23, relayed by the coordinator. That was done
+the same day (see
+"Issue actions taken" below).
 
 | Verdict | Count | Issues |
 |---|---|---|
@@ -98,6 +181,14 @@ Jetha. Nothing was closed.
 | Superseded by the Slint decision | 3 | #21, #89, #90 |
 | Unsure; needs an owner's call | 14 | #7, #10, #11, #16, #19, #26, #29, #36, #49, #51, #61, #67, #68, #72 |
 | Keep open | 61 | all others |
+
+**Issue actions taken (2026-11-23).** Closed, each with a comment citing
+its test or commit: #3, #5, #6, #13, #14, #38, #42, #50, #55, #92, #93,
+#97, #101, #102, and (backend complete, UI to be redone) #94, #95, #98,
+#99, #100. Opened #104 to track the Slint port, with those five UIs on its
+list. Rewrote #21, #89 and #90 as Slint tasks and left them open. The 14
+"unsure" issues are untouched. #53 and #57 were closed when PR #103
+merged. Open issues: 81.
 
 Evidence for the 14:
 
@@ -293,52 +384,67 @@ and any UI for kit records and notes (CLI only,
 
 ## Step 2: port to the Slint shell
 
-Not started. It waits for the jethaForge lane's SPIKE-VERDICT. If the
-verdict is no-go, this step stops and the coordinator is told.
+In progress on branch `slint/port` (stacked on `integration/kit-reader`).
+The checklist is `docs/slint-port.md`; the tracking issue is #104.
 
-### What the port has to cover (measured on `58b4bee`)
+SPIKE-VERDICT from the jethaForge lane, 2026-11-23: go, with caveats. Pin
+jethaForge `b5d03a5` (branch `slint/text-tools`, jethaForge PR 66, not
+merged) and the `jethac/slint` fork at `f40541c`.
 
-- **50 Tauri commands** in `src-tauri/src`: 27 in `commands.rs`, 12 in
-  `provider_commands.rs`, 6 in `recovery_commands.rs`, 3 in
-  `translator_return_commands.rs`, 2 in `divergence_commands.rs`.
-- **Frontend:** 8,866 lines of non-test TypeScript in `src/`: 14 files in
-  `panels/`, 7 in `stores/`, 14 in `lib/`.
-- **435 frontend tests in 41 files.** The largest groups: `lib/api` (34),
-  `KitsPanel` (27), `editorStore.recovery` (25), `CanonPanel` (24),
-  `translatorReturnStore` (21), `providerApi` (21), `ProvidersPanel` (20),
-  `editorStore` (17), `LedgerPanel` (16), `DeskPanel` (16), `lib/canon`
-  (15).
-- **69 Rust tests in `src-tauri/tests`** (66 run on Windows; 3 are the
-  Linux keychain suite), 37 of them in `provider_service.rs`. Most drive
-  the commands through Tauri's IPC harness. They are behaviour the port
-  must keep, and they disappear with the Tauri crate unless they are moved
-  first.
+### Done
 
-### A prerequisite the plan does not name
+| What | Evidence |
+|---|---|
+| The five Tauri command modules moved into a shell-free crate, `crates/byron-app`. The code is moved, not rewritten; `src-tauri` keeps its 50 commands as generated one-line adapters. | After the move, on Windows: `cargo test --workspace --locked` 402 passed, 0 failed, 1 ignored; the 66 `src-tauri` integration tests run unchanged against `byron-app`; clippy clean. |
+| `byron_app::workspace`: the snapshot and the Desk editor state machine in Rust (save and retry, unsaved-work guards, discard-and-switch, draft journal, recovery offers). | `cargo test -p byron-app --test workspace --locked`: 36 passed. They carry 105 of the frontend tests, each named in a doc comment. |
+| Translator returns: import, review against current canon, resolve or reject; a panel on Ctrl+5. | One of those 36 tests, which plays both sides with the shared reader and writer; self-test step 20. |
+| Pinned to jethaForge main `57d2af0` and `jethac/slint` `cf25089`: an edit reshapes only its paragraph (jethaForge measured 12,000 words at about 9 ms per key, from 51), and restoring a draft is one undoable edit. | Self-test passes on it. Byron has no long-scene typing measurement of its own yet. |
+| Canon (entities, cited facts, edit in place), the fix-it fork and the divergence review, in the model and as a panel on Ctrl+4. Kit bounds by scene or chapter with a preview. | Five of those 35 tests; self-test steps 14 and 17 to 19. |
+| Real Japanese IME on the Desk, through the jethaForge harness. | 17 of 17 checks, 2026-11-23; `app/checks/README.md`. |
+| Kits and publishing: scoped export, kit diff, Markdown / HTML / DOCX, import; a panel on Ctrl+3. File operations save unsaved prose first, as the React guard did. | Six of those 30 tests; self-test steps 14 to 16. |
+| Checkpoints: history, record, pending changes, restore as a copy, in the model and as a panel (Ctrl+2). | Four of those 25 tests; self-test steps 11 to 13. |
+| Found while porting: the pending-changes patch had no `+`/`-` markers, so added and removed lines looked the same. `byron-git` puts them back. | `checkpoints_record_saved_state_and_list_newest_first` asserts both. |
+| `app/`: the Slint application (own Cargo workspace). Launcher (create, open), scene list, add scene, `ProseEditor`, save by button and Ctrl+S, the three notices, close guard. | `cargo build --manifest-path app/Cargo.toml` and `cargo clippy` clean on Windows. `byron-studio.exe --selftest <dir>`: 20 of 20 steps pass, driving the real window with real key events. Pinned to jethaForge main `f32c66f` since PR 66 merged. |
 
-GOAL step 2 says each Tauri command becomes a direct call into
-`byron-studio` or `byron-core`. That holds for `commands.rs`, which is
-thin. It does not hold for `provider_commands.rs`: its 1,740 lines contain
-the provider service itself (settings with revision checks, the key store,
-request identity and cancellation, scratch capture, acceptance of
-extracted facts), and `recovery_commands.rs` and
-`translator_return_commands.rs` hold the "is this still the open project"
-guards. None of that is in a crate a Slint app can call.
+The self-test's ten steps: launcher shown; create a fix-it project; a scene
+at chapter 0 refused; two scenes listed in reading order; typing (including
+CJK) through key events reaches the model and marks the scene dirty; the
+draft reaches the journal after the debounce; switching scenes with unsaved
+work asks, and Keep editing keeps the draft; Ctrl+S saves through the
+shell's shortcut and clears the journal entry; whitespace, CJK and an emoji
+survive save, close and reopen exactly; Discard and switch lands on the
+target's saved text and leaves the abandoned scene's saved text alone.
 
-So the first piece of the port is independent of Slint: move that logic
-out of `src-tauri` into a shell-free crate (`byron-studio`, or a new
-`byron-app` next to it), and move the `src-tauri/tests` suites onto it.
-After that, the Tauri commands and the Slint callbacks are both thin
-adapters over the same functions, and the Tauri crate can be deleted
-without losing a test. This is proposed to the coordinator; it has not
-been started.
+### Not done
 
-Two frontend behaviours are computed in TypeScript today and have no Rust
-equivalent to call: the Reader-position preview in the Canon panel
-(`src/lib/canon.ts`) and the "facts established at this position" list
-that Ask sends (`src/lib/providerApi.ts`). The port should compute both
-with the Rust scope predicate that kit export uses, and not re-implement
-the TypeScript.
+- **279 of the 435 frontend tests are not ported** (105 ported; 51 do not
+  apply, because calls are synchronous now; the table and the reasons are
+  in `docs/slint-port.md`).
+- **Panels not built**: Ledger, Map, Queue, Providers, markers, plan
+  context, docking; and in Canon, aliases, entity editing
+  and the Reader-position preview. Their services are in `byron-app`.
+- **One editor per scene, not per scene section.** The coordinator asked
+  for one `ProseEditor` per scene section, because typing slows past about
+  2,000 words in one editor (9 ms per key at 2,000 words, 95 at 12,000).
+  The Desk has one editor for the whole scene today, so long scenes will
+  lag. Sectioning changes how selection, markers and save map onto the
+  text, and is on the #104 list. Marks are not drawn yet, so there is no
+  re-marking to debounce.
+- **The #92 author workflow runs as an automated test on Windows only.**
+  All of its steps are in the self-test and pass on a Windows debug
+  build. It has not run on Linux, on a release build, or in CI.
+- **Linux was not built or run.** Nothing in `app/` has been compiled off
+  Windows.
+- `TDD.md` §1.0 still describes the Tauri and React stack.
+
+### Shell gaps to raise with jethaForge
+
+None blocking so far. Found while building: `Label` has no wrapping (use
+`Paragraph`), and there is no subtle danger colour in the palette for a
+warning banner (the notices use a coloured edge instead). The gaps the
+spike already listed (undo history cleared when text is set from code, no
+click on a mark, no spell check or find) are in `docs/slint-port.md` with
+Byron's plan for each.
 
 ## Gate runs on this branch
 

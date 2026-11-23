@@ -1,0 +1,883 @@
+// Byron on the jethaForge Slint shell.
+//
+// This file is layout and bindings only. Every piece of state shown here is
+// owned by `byron_app::workspace::Workspace` in Rust and pushed into the
+// properties below after each callback; nothing is decided in Slint.
+import { ListView } from "std-widgets.slint";
+import { Theme, WorkspaceShell, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption, ProseEditor } from "@jethaforge";
+// The globals and structs the Rust side drives.
+export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame } from "@jethaforge";
+
+export struct SceneRow {
+    id: string,
+    title: string,
+    position: string,
+    words: int,
+}
+
+export struct CheckpointRow {
+    id: string,
+    short-id: string,
+    message: string,
+    when: string,
+}
+
+export struct FactRow {
+    id: string,
+    /// "Mira · rank · cadet"
+    statement: string,
+    /// Window, reveal and provenance.
+    detail: string,
+    /// The author's source citation or note.
+    note: string,
+}
+
+export struct ReturnNoteRow {
+    id: string,
+    /// "Fact" or "Passage", with what the note points at.
+    target: string,
+    /// "Matches what the translator saw", "Changed since", "No longer exists", "Not verifiable".
+    status: string,
+    note: string,
+    /// Empty while pending; otherwise "Resolved" or "Rejected".
+    decision: string,
+    problem: bool,
+}
+
+export struct DivergenceRowView {
+    fact-id: string,
+    /// "Changed", "Added", "Removed" or "Unchanged".
+    kind: string,
+    source: string,
+    working: string,
+    source-note: string,
+    /// The recorded decision, or empty.
+    decision: string,
+    stale: bool,
+}
+
+/// What the Desk shows about the draft. Mirrors `workspace::SaveState`.
+export enum DeskState { clean, dirty, error }
+
+component PaneTitle inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    height: 26px;
+    background: Theme.color.surface;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Label { text: root.text; font-size: 11px; font-weight: 650; }
+        Label { text: root.hint; font-size: 10px; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; horizontal-alignment: right; }
+    }
+}
+
+/// A full-width notice with up to two decisions. Used for the choices that
+/// must be explicit: a blocked scene switch, a recovered draft, a failed save.
+component Notice inherits Rectangle {
+    in property <string> message;
+    in property <string> detail;
+    in property <string> primary;
+    in property <string> secondary;
+    in property <bool> danger;
+    callback primary-clicked();
+    callback secondary-clicked();
+    background: Theme.color.surface-raised;
+    accessible-role: groupbox;
+    accessible-label: root.message;
+    Rectangle { x: 0; width: 3px; height: parent.height; background: root.danger ? Theme.color.danger : Theme.color.accent; }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Paragraph { text: root.message; font-size: 12px; font-weight: 600; }
+            if root.detail != "": Paragraph { text: root.detail; font-size: 11px; color: Theme.color.text-muted; }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+                if root.secondary != "": Button { text: root.secondary; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.secondary-clicked(); } }
+                if root.primary != "": Button { text: root.primary; variant: root.danger ? ButtonVariant.danger : ButtonVariant.primary; size: ControlSize.sm; clicked => { root.primary-clicked(); } }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits WorkspaceShell {
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    title-text: root.project-open ? "Byron — " + root.project-title : "Byron";
+    status: root.project-open ? [
+        root.project-kind,
+        root.active-scene == "" ? "No scene open" : root.active-title + ": " + root.draft-words + " words",
+        root.active-scene == "" ? "" : root.desk-state == DeskState.clean ? "Saved" : root.desk-state == DeskState.dirty ? "Unsaved changes" : "Save failed",
+        root.journal-error != "" ? "Draft recovery unavailable" : "",
+        // Shown only while an input method is composing, so the composing
+        // text is visible outside the editor and to assistive tools.
+        editor.composing ? "IME composing: " + editor.preedit-text : "",
+    ] : ["No project open"];
+
+    // ---- project
+    in property <bool> project-open;
+    in property <string> project-title;
+    in property <string> project-kind;
+    in property <string> project-path;
+    /// Launcher form.
+    in-out property <string> launcher-path;
+    in-out property <string> launcher-title;
+    in-out property <string> launcher-kind: "original";
+    in property <string> launcher-error;
+    callback browse-folder();
+    callback create-project(path: string, title: string, kind: string);
+    callback open-project(path: string);
+
+    // ---- scenes
+    in property <[SceneRow]> scenes;
+    in-out property <string> new-scene-title;
+    in-out property <string> new-scene-chapter: "1";
+    in-out property <string> new-scene-number: "1";
+    in property <string> scene-error;
+    callback select-scene(id: string);
+    callback create-scene(title: string, chapter: string, number: string);
+
+    // ---- desk
+    in property <string> active-scene;
+    in property <string> active-title;
+    in property <DeskState> desk-state;
+    in property <string> save-error;
+    in property <int> draft-words;
+    /// Title of the scene a blocked switch is waiting for; empty when none.
+    in property <string> pending-title;
+    in property <bool> pending-navigation;
+    /// A recovered draft is offered for the active scene.
+    in property <bool> recovery-offered;
+    in property <string> recovery-detail;
+    in property <string> journal-error;
+    in-out property <string> draft-text <=> editor.text;
+    callback draft-edited(text: string);
+    callback save();
+    callback confirm-navigation();
+    callback cancel-navigation();
+    callback restore-recovery();
+    callback discard-recovery();
+    callback dismiss-save-error();
+
+    public function focus-editor() { editor.focus-input(); }
+    /// Replace the whole draft as ONE undoable edit (`old-length` is the
+    /// current text's length in UTF-8 bytes). Used when the model changes
+    /// the text, so Ctrl+Z brings back what the author had.
+    public function replace-draft(old-length: int, text: string) { editor.replace-range(0, old-length, text); }
+    /// Put the keyboard focus on the workspace itself, so shortcuts work when
+    /// no control has it (after a project opens, for example).
+    public function focus-workspace() { workspace-keys.focus(); }
+
+    // ---- checkpoints
+    /// Which panel fills the main area: "desk" or "checkpoints".
+    in-out property <string> view: "desk";
+    in property <[CheckpointRow]> checkpoints;
+    in property <bool> checkpoints-empty;
+    in property <string> checkpoint-error;
+    in property <string> checkpoint-recorded;
+    /// The pending changes patch, once asked for.
+    in property <bool> pending-loaded;
+    in property <string> pending-changes;
+    in-out property <string> checkpoint-message;
+    in-out property <string> restore-id;
+    in-out property <string> restore-destination;
+    callback record-checkpoint(message: string);
+    callback show-pending-changes();
+    callback browse-restore-destination();
+    callback restore-checkpoint(id: string, destination: string);
+
+    // ---- canon and the divergence review
+    in property <[SelectOption]> entity-options;
+    in property <[FactRow]> facts;
+    in-out property <string> entity-name;
+    in-out property <string> entity-kind: "character";
+    /// Empty to add a fact; a fact id to edit that fact.
+    in-out property <string> fact-id;
+    in-out property <string> fact-subject;
+    in-out property <string> fact-predicate;
+    in-out property <string> fact-object;
+    in-out property <string> fact-from: "1.1.1";
+    in-out property <string> fact-revealed: "1.1.1";
+    in-out property <string> fact-note;
+    in-out property <string> fact-source;
+    in property <string> canon-error;
+    callback add-entity(name: string, kind: string);
+    callback save-fact();
+    callback edit-fact(id: string);
+    in property <bool> is-fix-it;
+    in property <string> reference-title;
+    in-out property <string> fork-path;
+    in-out property <string> fork-title;
+    callback fork-project(path: string, title: string);
+    in property <bool> divergence-loaded;
+    in property <[DivergenceRowView]> divergences;
+    in property <string> divergence-error;
+    in-out property <string> divergence-fact;
+    in-out property <string> divergence-reason;
+    callback compare-divergences();
+    callback decide-divergence(fact-id: string, intentional: bool, reason: string);
+
+    // ---- translator returns
+    in property <[ReturnNoteRow]> return-notes;
+    in property <int> return-pending;
+    in-out property <string> returns-path;
+    in-out property <string> return-selected;
+    in property <string> returns-message;
+    in property <string> returns-error;
+    callback import-returns(path: string);
+    callback browse-returns();
+    callback decide-return(id: string, resolve: bool);
+
+    // ---- kits
+    in-out property <string> kit-scope: "translator";
+    /// How the bound is given: "scene", "chapter" or "exact".
+    in-out property <string> kit-bound-mode: "scene";
+    in property <[SelectOption]> kit-scene-options;
+    in-out property <string> kit-bound-scene;
+    in-out property <string> kit-bound-chapter: "1";
+    in-out property <string> kit-upto;
+    /// What the export would contain, or why the bound cannot be used.
+    in property <string> kit-preview;
+    in property <bool> kit-preview-problem;
+    /// The bound inputs changed; Rust recomputes the preview.
+    callback kit-bound-changed();
+    in-out property <string> kit-out;
+    in-out property <string> publish-format: "markdown";
+    in-out property <string> publish-out;
+    in-out property <string> import-path;
+    in-out property <string> diff-a;
+    in-out property <string> diff-b;
+    in property <string> kit-message;
+    in property <string> kit-error;
+    in property <bool> diff-loaded;
+    in property <[string]> diff-entries;
+    /// Export with the bound currently entered (see `kit-bound-mode`).
+    callback export-kit(scope: string, mode: string, out: string);
+    callback publish(format: string, out: string);
+    callback import-kit(path: string, manuscript: bool);
+    callback diff-kits(a: string, b: string);
+    /// Fill one of the folder fields from a native picker: "kit-out",
+    /// "publish-out", "import-path", "diff-a" or "diff-b".
+    callback browse-into(field: string);
+
+    Rectangle {
+    VerticalLayout {
+        visible: !root.project-open;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: 520px;
+                spacing: 12px;
+                Label { text: "Open or create a project"; font-size: 18px; font-weight: 650; }
+                Label {
+                    text: "A Byron project is a folder. Choose an existing project folder to open it, or an empty folder to create one.";
+                    width: 520px;
+                    font-size: 12px;
+                    color: Theme.color.text-muted;
+                   
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField {
+                        horizontal-stretch: 1;
+                        label: "Project folder";
+                        placeholder: "C:\\Writing\\my-series.byron";
+                        text <=> root.launcher-path;
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-folder(); } }
+                    }
+                }
+                TextField {
+                    label: "Title (for a new project)";
+                    placeholder: "Series title";
+                    text <=> root.launcher-title;
+                }
+                Select {
+                    label: "Kind (for a new project)";
+                    value <=> root.launcher-kind;
+                    options: [
+                        { value: "original", label: "Original work" },
+                        { value: "fix_it", label: "Fix-it fiction" },
+                        { value: "reference", label: "Reference canon" },
+                    ];
+                }
+                if root.launcher-error != "": Label {
+                    text: root.launcher-error;
+                    color: Theme.color.danger;
+                    font-size: 12px;
+                   
+                    accessible-role: text;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button {
+                        text: "Open";
+                        variant: ButtonVariant.outline;
+                        enabled: root.launcher-path != "";
+                        clicked => { root.open-project(root.launcher-path); }
+                    }
+                    Button {
+                        text: "Create";
+                        enabled: root.launcher-path != "" && root.launcher-title != "";
+                        clicked => { root.create-project(root.launcher-path, root.launcher-title, root.launcher-kind); }
+                    }
+                }
+            }
+        }
+    }
+
+    workspace-keys := FocusScope { }
+    HorizontalLayout {
+        visible: root.project-open;
+        // Scenes, in reading order.
+        VerticalLayout {
+            width: 280px;
+            PaneTitle { text: "Scenes"; hint: root.scenes.length + (root.scenes.length == 1 ? " scene" : " scenes"); }
+            ListView {
+                vertical-stretch: 1;
+                accessible-label: "Scenes, " + root.scenes.length + " rows";
+                for row[index] in root.scenes: Rectangle {
+                    height: 40px;
+                    background: row.id == root.active-scene ? Theme.color.accent-subtle : touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.position + " " + row.title + ", " + row.words + " words";
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.id == root.active-scene;
+                    accessible-action-default => { root.select-scene(row.id); }
+                    touch := TouchArea { clicked => { root.select-scene(row.id); } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Label { width: 52px; text: row.position; font-size: 10px; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
+                        Label { horizontal-stretch: 1; text: row.title == "" ? "Untitled" : row.title; overflow: elide; vertical-alignment: center; accessible-role: none; }
+                        Label { text: row.words; font-size: 10px; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 10px;
+                spacing: 8px;
+                TextField { label: "New scene"; placeholder: "Scene title"; text <=> root.new-scene-title; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { label: "Chapter"; text <=> root.new-scene-chapter; input-type: InputType.number; }
+                    TextField { label: "Scene"; text <=> root.new-scene-number; input-type: InputType.number; }
+                }
+                if root.scene-error != "": Paragraph { text: root.scene-error; color: Theme.color.danger; font-size: 11px; }
+                Button {
+                    text: "Add scene";
+                    variant: ButtonVariant.outline;
+                    enabled: root.new-scene-title != "";
+                    clicked => { root.create-scene(root.new-scene-title, root.new-scene-chapter, root.new-scene-number); }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.color.border; }
+        // The main area shows one panel at a time.
+        Rectangle {
+        horizontal-stretch: 1;
+        // Canon, the fix-it fork and the divergence review.
+        VerticalLayout {
+            visible: root.view == "canon";
+            PaneTitle {
+                text: "Canon";
+                hint: root.facts.length + " facts" + (root.is-fix-it ? " · fix-it of " + root.reference-title : "") + " · Ctrl+1 back to the Desk";
+            }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "New entity"; placeholder: "Name"; text <=> root.entity-name; }
+                    Select {
+                        width: 150px;
+                        label: "Kind";
+                        value <=> root.entity-kind;
+                        options: [
+                            { value: "character", label: "Character" },
+                            { value: "place", label: "Place" },
+                            { value: "object", label: "Object" },
+                            { value: "faction", label: "Faction" },
+                            { value: "concept", label: "Concept" },
+                            { value: "rule", label: "Rule" },
+                        ];
+                    }
+                    VerticalLayout { alignment: end; Button { text: "Add entity"; variant: ButtonVariant.outline; enabled: root.entity-name != ""; clicked => { root.add-entity(root.entity-name, root.entity-kind); } } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select { width: 170px; label: root.fact-id == "" ? "New fact about" : "Editing a fact about"; value <=> root.fact-subject; options: root.entity-options; }
+                    TextField { width: 130px; label: "Predicate"; placeholder: "rank"; text <=> root.fact-predicate; }
+                    TextField { horizontal-stretch: 1; label: "Is"; placeholder: "cadet"; text <=> root.fact-object; }
+                    TextField { width: 90px; label: "True from"; text <=> root.fact-from; }
+                    TextField { width: 90px; label: "Revealed at"; text <=> root.fact-revealed; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Source citation or note (never leaves in a kit)"; text <=> root.fact-note; }
+                    TextField { width: 200px; label: "Imported from (optional)"; placeholder: "Book 1"; text <=> root.fact-source; }
+                    VerticalLayout {
+                        alignment: end;
+                        Button { text: root.fact-id == "" ? "Add fact" : "Save fact"; enabled: root.fact-subject != "" && root.fact-predicate != ""; clicked => { root.save-fact(); } }
+                    }
+                }
+                if root.canon-error != "": Paragraph { text: root.canon-error; font-size: 12px; color: Theme.color.danger; }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            ListView {
+                vertical-stretch: 1;
+                accessible-label: "Facts, " + root.facts.length + " rows";
+                for row[index] in root.facts: Rectangle {
+                    height: row.note == "" ? 40px : 56px;
+                    background: row.id == root.fact-id ? Theme.color.accent-subtle : fact-touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.statement + ". " + row.detail + (row.note == "" ? "" : ". Source: " + row.note);
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.id == root.fact-id;
+                    accessible-action-default => { root.edit-fact(row.id); }
+                    fact-touch := TouchArea { clicked => { root.edit-fact(row.id); } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: center;
+                        spacing: 2px;
+                        Label { text: row.statement; overflow: elide; accessible-role: none; }
+                        Label { text: row.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+                        if row.note != "": Label { text: "Source: " + row.note; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 8px;
+                if !root.is-fix-it: HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Fork this project as fix-it fiction into (a new folder)"; text <=> root.fork-path; }
+                    TextField { width: 220px; label: "Title of the fix-it"; text <=> root.fork-title; }
+                    VerticalLayout { alignment: end; Button { text: "Fork"; variant: ButtonVariant.outline; enabled: root.fork-path != "" && root.fork-title != ""; clicked => { root.fork-project(root.fork-path, root.fork-title); } } }
+                }
+                if !root.is-fix-it: Paragraph {
+                    text: "Only a fix-it fork is compared with a reference. The fork remembers this project as its source and never changes it.";
+                    font-size: 11px;
+                    color: Theme.color.text-muted;
+                }
+                if root.is-fix-it: HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Label { text: "Differences from the reference “" + root.reference-title + "”"; font-size: 13px; font-weight: 650; }
+                    }
+                    Button { text: "Compare with the reference"; variant: ButtonVariant.outline; clicked => { root.compare-divergences(); } }
+                }
+                if root.divergence-error != "": Paragraph { text: root.divergence-error; font-size: 12px; color: Theme.color.danger; }
+                if root.is-fix-it && root.divergence-fact != "": HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Why is the selected difference intentional, or not?"; text <=> root.divergence-reason; }
+                    VerticalLayout { alignment: end; Button { text: "Intentional"; clicked => { root.decide-divergence(root.divergence-fact, true, root.divergence-reason); } } }
+                    VerticalLayout { alignment: end; Button { text: "Not intentional"; variant: ButtonVariant.outline; clicked => { root.decide-divergence(root.divergence-fact, false, root.divergence-reason); } } }
+                }
+            }
+            if root.is-fix-it && root.divergence-loaded: ListView {
+                height: 190px;
+                accessible-label: "Differences from the reference, " + root.divergences.length + " rows";
+                for row[index] in root.divergences: Rectangle {
+                    height: 58px;
+                    background: row.fact-id == root.divergence-fact ? Theme.color.accent-subtle : dv-touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.kind + ". Reference: " + row.source + ". Fix-it: " + row.working + (row.decision == "" ? "" : ". " + row.decision);
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.fact-id == root.divergence-fact;
+                    accessible-action-default => { root.divergence-fact = row.fact-id; }
+                    dv-touch := TouchArea { clicked => { root.divergence-fact = row.fact-id; } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        Label { width: 76px; text: row.kind; font-size: 11px; font-weight: 600; color: row.kind == "Unchanged" ? Theme.color.text-muted : Theme.color.warning; vertical-alignment: center; accessible-role: none; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Label { text: "Reference: " + row.source + (row.source-note == "" ? "" : "  (" + row.source-note + ")"); font-size: 11px; overflow: elide; accessible-role: none; }
+                            Label { text: "Fix-it: " + row.working; font-size: 11px; overflow: elide; accessible-role: none; }
+                            if row.decision != "": Label { text: row.decision; font-size: 10px; color: row.stale ? Theme.color.warning : Theme.color.success; overflow: elide; accessible-role: none; }
+                        }
+                    }
+                }
+            }
+        }
+        // Translator returns.
+        VerticalLayout {
+            visible: root.view == "returns";
+            PaneTitle {
+                text: "Translator returns";
+                hint: root.return-pending + " pending of " + root.return-notes.length + " · Ctrl+1 back to the Desk";
+            }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 8px;
+                Paragraph {
+                    text: "Notes a translator sent back about a kit. Importing them changes no canon and no prose; each note waits here until you resolve or reject it.";
+                    font-size: 12px;
+                    color: Theme.color.text-muted;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Returns file (.jsonl)"; text <=> root.returns-path; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-returns(); } } }
+                    VerticalLayout { alignment: end; Button { text: "Import notes"; enabled: root.returns-path != ""; clicked => { root.import-returns(root.returns-path); } } }
+                }
+                if root.returns-message != "": Paragraph { text: root.returns-message; font-size: 12px; color: Theme.color.success; }
+                if root.returns-error != "": Paragraph { text: root.returns-error; font-size: 12px; color: Theme.color.danger; }
+                if root.return-selected != "": HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button { text: "Resolve the selected note"; clicked => { root.decide-return(root.return-selected, true); } }
+                    Button { text: "Reject it"; variant: ButtonVariant.outline; clicked => { root.decide-return(root.return-selected, false); } }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            ListView {
+                vertical-stretch: 1;
+                accessible-label: "Translator notes, " + root.return-notes.length + " rows";
+                for row[index] in root.return-notes: Rectangle {
+                    height: 58px;
+                    background: row.id == root.return-selected ? Theme.color.accent-subtle : rn-touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: (row.decision == "" ? "Pending" : row.decision) + ". " + row.target + ". " + row.status + ". " + row.note;
+                    accessible-item-index: index;
+                    accessible-item-selectable: row.decision == "";
+                    accessible-item-selected: row.id == root.return-selected;
+                    accessible-action-default => { if (row.decision == "") { root.return-selected = row.id; } }
+                    rn-touch := TouchArea { clicked => { if (row.decision == "") { root.return-selected = row.id; } } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        Label { width: 70px; text: row.decision == "" ? "Pending" : row.decision; font-size: 11px; font-weight: 600; color: row.decision == "" ? Theme.color.accent : Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Label { text: row.note; overflow: elide; accessible-role: none; }
+                            Label { text: row.target; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+                            Label { text: row.status; font-size: 10px; color: row.problem ? Theme.color.warning : Theme.color.success; overflow: elide; accessible-role: none; }
+                        }
+                    }
+                }
+            }
+        }
+        // Kits and publishing.
+        VerticalLayout {
+            visible: root.view == "kits";
+            PaneTitle { text: "Kits and publishing"; hint: "Unsaved prose is saved first · Ctrl+1 back to the Desk"; }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 10px;
+                Label { text: "Export a kit"; font-size: 13px; font-weight: 650; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select {
+                        width: 190px;
+                        label: "Scope";
+                        value <=> root.kit-scope;
+                        options: [
+                            { value: "translator", label: "Translator kit" },
+                            { value: "reader", label: "Reader kit" },
+                            { value: "author", label: "Author archive (everything)" },
+                        ];
+                    }
+                    Select {
+                        width: 170px;
+                        label: "Include";
+                        enabled: root.kit-scope != "author";
+                        value <=> root.kit-bound-mode;
+                        options: [
+                            { value: "scene", label: "Through a scene" },
+                            { value: "chapter", label: "Through a chapter" },
+                            { value: "exact", label: "Exact position (advanced)" },
+                        ];
+                        changed(value) => { root.kit-bound-changed(); }
+                    }
+                    if root.kit-bound-mode == "scene": Select {
+                        width: 220px;
+                        label: "Last scene included";
+                        enabled: root.kit-scope != "author";
+                        value <=> root.kit-bound-scene;
+                        options: root.kit-scene-options;
+                        changed(value) => { root.kit-bound-changed(); }
+                    }
+                    if root.kit-bound-mode == "chapter": TextField {
+                        width: 120px;
+                        label: "Last chapter";
+                        enabled: root.kit-scope != "author";
+                        input-type: InputType.number;
+                        text <=> root.kit-bound-chapter;
+                        edited(text) => { root.kit-bound-changed(); }
+                    }
+                    if root.kit-bound-mode == "exact": TextField {
+                        width: 170px;
+                        label: "Up to (b.c.s.p)";
+                        placeholder: "1.12.3.4";
+                        enabled: root.kit-scope != "author";
+                        text <=> root.kit-upto;
+                        edited(text) => { root.kit-bound-changed(); }
+                    }
+                    TextField { horizontal-stretch: 1; label: "Into (a new folder)"; text <=> root.kit-out; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("kit-out"); } } }
+                    VerticalLayout { alignment: end; Button { text: "Export"; enabled: root.kit-out != ""; clicked => { root.export-kit(root.kit-scope, root.kit-bound-mode, root.kit-out); } } }
+                }
+                if root.kit-scope != "author" && root.kit-preview != "": Paragraph {
+                    text: root.kit-preview;
+                    font-size: 12px;
+                    color: root.kit-preview-problem ? Theme.color.danger : Theme.color.text-muted;
+                }
+                Label { text: "Publish the manuscript"; font-size: 13px; font-weight: 650; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select {
+                        width: 190px;
+                        label: "Format";
+                        value <=> root.publish-format;
+                        options: [
+                            { value: "markdown", label: "Markdown" },
+                            { value: "html", label: "HTML" },
+                            { value: "docx", label: "Word (DOCX)" },
+                        ];
+                    }
+                    TextField { horizontal-stretch: 1; label: "Into (a new folder)"; text <=> root.publish-out; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("publish-out"); } } }
+                    VerticalLayout { alignment: end; Button { text: "Publish"; enabled: root.publish-out != ""; clicked => { root.publish(root.publish-format, root.publish-out); } } }
+                }
+                Label { text: "Import into this project"; font-size: 13px; font-weight: 650; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "From (a .byron folder, or a folder of Markdown)"; text <=> root.import-path; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("import-path"); } } }
+                    VerticalLayout { alignment: end; Button { text: "Import archive"; variant: ButtonVariant.outline; enabled: root.import-path != ""; clicked => { root.import-kit(root.import-path, false); } } }
+                    VerticalLayout { alignment: end; Button { text: "Import manuscript"; variant: ButtonVariant.outline; enabled: root.import-path != ""; clicked => { root.import-kit(root.import-path, true); } } }
+                }
+                Label { text: "Compare two kits"; font-size: 13px; font-weight: 650; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Earlier kit"; text <=> root.diff-a; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("diff-a"); } } }
+                    TextField { horizontal-stretch: 1; label: "Later kit"; text <=> root.diff-b; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("diff-b"); } } }
+                    VerticalLayout { alignment: end; Button { text: "Compare"; enabled: root.diff-a != "" && root.diff-b != ""; clicked => { root.diff-kits(root.diff-a, root.diff-b); } } }
+                }
+                if root.kit-message != "": Paragraph { text: root.kit-message; font-size: 12px; color: Theme.color.success; }
+                if root.kit-error != "": Paragraph { text: root.kit-error; font-size: 12px; color: Theme.color.danger; }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            if root.diff-loaded && root.diff-entries.length == 0: VerticalLayout {
+                padding: 12px;
+                Label { text: "The two kits are identical."; font-size: 12px; color: Theme.color.text-muted; }
+            }
+            ListView {
+                vertical-stretch: 1;
+                accessible-label: "Kit differences, " + root.diff-entries.length + " rows";
+                for entry[index] in root.diff-entries: Rectangle {
+                    height: 26px;
+                    accessible-role: list-item;
+                    accessible-label: entry;
+                    accessible-item-index: index;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        Label { text: entry; font-size: 11px; font-family: Theme.font-mono; vertical-alignment: center; accessible-role: none; }
+                    }
+                }
+            }
+        }
+        // Checkpoints.
+        VerticalLayout {
+            visible: root.view == "checkpoints";
+            PaneTitle {
+                text: "Checkpoints";
+                hint: root.checkpoints-empty ? "No checkpoint yet" : root.checkpoints.length + " recorded · Ctrl+1 back to the Desk";
+            }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 10px;
+                Paragraph {
+                    text: "A checkpoint records the saved state of the whole project. Restoring one makes a copy in a new folder; this project is never changed.";
+                    font-size: 12px;
+                    color: Theme.color.text-muted;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Checkpoint message"; placeholder: "What changed"; text <=> root.checkpoint-message; }
+                    VerticalLayout {
+                        alignment: end;
+                        Button { text: "Record checkpoint"; enabled: root.checkpoint-message != ""; clicked => { root.record-checkpoint(root.checkpoint-message); } }
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        Button { text: "Show pending changes"; variant: ButtonVariant.outline; clicked => { root.show-pending-changes(); } }
+                    }
+                }
+                if root.checkpoint-recorded != "": Label { text: root.checkpoint-recorded; font-size: 11px; color: Theme.color.success; }
+                if root.checkpoint-error != "": Paragraph { text: root.checkpoint-error; font-size: 12px; color: Theme.color.danger; }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            if root.checkpoints-empty: VerticalLayout {
+                padding: 12px;
+                Paragraph { text: "This project has no checkpoint yet. Record one to start its history."; font-size: 12px; color: Theme.color.text-muted; }
+            }
+            ListView {
+                vertical-stretch: 1;
+                accessible-label: "Checkpoints, " + root.checkpoints.length + " rows";
+                for row[index] in root.checkpoints: Rectangle {
+                    height: 40px;
+                    background: row.id == root.restore-id ? Theme.color.accent-subtle : cp-touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.message + ", " + row.when + ", " + row.short-id;
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.id == root.restore-id;
+                    accessible-action-default => { root.restore-id = row.id; }
+                    cp-touch := TouchArea { clicked => { root.restore-id = row.id; } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        Label { width: 64px; text: row.short-id; font-size: 10px; font-family: Theme.font-mono; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
+                        Label { horizontal-stretch: 1; text: row.message; overflow: elide; vertical-alignment: center; accessible-role: none; }
+                        Label { text: row.when; font-size: 10px; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
+                    }
+                }
+            }
+            if root.restore-id != "": VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Rectangle { height: 1px; background: Theme.color.border; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Restore the selected checkpoint into (an empty folder)"; text <=> root.restore-destination; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-restore-destination(); } } }
+                    VerticalLayout { alignment: end; Button { text: "Restore as a copy"; clicked => { root.restore-checkpoint(root.restore-id, root.restore-destination); } } }
+                }
+            }
+            if root.pending-loaded: VerticalLayout {
+                height: 220px;
+                Rectangle { height: 1px; background: Theme.color.border; }
+                PaneTitle { text: "Saved changes since the last checkpoint"; hint: root.pending-changes == "" ? "None" : ""; }
+                ProseEditor {
+                    label: "Pending changes";
+                    read-only: true;
+                    font-size: 12px;
+                    content-padding: 10px;
+                    measure: 4000px;
+                    text: root.pending-changes == "" ? "No saved changes since the last checkpoint." : root.pending-changes;
+                }
+            }
+        }
+        // The Desk.
+        VerticalLayout {
+            visible: root.view == "desk";
+            PaneTitle {
+                text: root.active-scene == "" ? "Desk" : root.active-title == "" ? "Untitled" : root.active-title;
+                hint: root.active-scene == "" ? "Choose a scene to write" : "Ctrl+S save";
+            }
+            if root.pending-navigation: Notice {
+                message: "This scene has unsaved changes.";
+                detail: "Switching to “" + root.pending-title + "” without saving discards them.";
+                primary: "Discard and switch";
+                secondary: "Keep editing";
+                danger: true;
+                primary-clicked => { root.confirm-navigation(); }
+                secondary-clicked => { root.cancel-navigation(); }
+            }
+            if root.desk-state == DeskState.error: Notice {
+                message: "The scene was not saved. Your text is kept.";
+                detail: root.save-error;
+                primary: "Try again";
+                secondary: "Dismiss";
+                danger: true;
+                primary-clicked => { root.save(); }
+                secondary-clicked => { root.dismiss-save-error(); }
+            }
+            if root.recovery-offered: Notice {
+                message: "An unsaved draft of this scene was recovered.";
+                detail: root.recovery-detail;
+                primary: "Restore draft";
+                secondary: "Discard draft";
+                primary-clicked => { root.restore-recovery(); }
+                secondary-clicked => { root.discard-recovery(); }
+            }
+            if root.journal-error != "": Notice {
+                message: "Draft recovery is unavailable. You can keep writing and saving.";
+                detail: root.journal-error;
+            }
+            editor := ProseEditor {
+                vertical-stretch: 1;
+                visible: root.active-scene != "";
+                label: "Scene text";
+                placeholder: "Write the scene";
+                edited(text) => { root.draft-edited(text); }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                Label {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    font-size: 11px;
+                    color: root.desk-state == DeskState.error ? Theme.color.danger : Theme.color.text-muted;
+                    text: root.active-scene == "" ? "" : root.desk-state == DeskState.clean ? "All changes saved" : root.desk-state == DeskState.dirty ? "Unsaved changes" : "Save failed";
+                }
+                Button {
+                    text: "Save";
+                    size: ControlSize.sm;
+                    enabled: root.active-scene != "" && root.desk-state != DeskState.clean;
+                    clicked => { root.save(); }
+                }
+            }
+        }
+        }
+    }
+    }
+}

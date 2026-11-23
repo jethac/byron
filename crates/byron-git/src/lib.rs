@@ -252,6 +252,11 @@ fn print_diff(diff: &Diff) -> anyhow::Result<String> {
         skip = delta.new_file().path().map(is_excluded).unwrap_or(false)
             || delta.old_file().path().map(is_excluded).unwrap_or(false);
         if !skip {
+            // libgit2 hands over the line without its marker; put it back,
+            // or added, removed and unchanged lines cannot be told apart.
+            if matches!(line.origin(), '+' | '-' | ' ') {
+                out.push(line.origin());
+            }
             let text = String::from_utf8_lossy(line.content());
             out.push_str(&text);
         }

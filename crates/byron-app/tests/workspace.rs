@@ -1,0 +1,1501 @@
+//! The Desk state machine, against the real backend (a project on disk and
+//! a real draft journal in a temporary directory).
+//!
+//! These are the behaviours of the React app's `editorStore` and Desk panel
+//! tests, ported. Each test names the frontend test it carries over. Tests
+//! about a save "in flight" have no port: calls are synchronous here, so
+//! the interleavings they exercised cannot occur (see the module docs of
+//! `byron_app::workspace`).
+
+use byron_app::recovery::{self, DraftJournalState};
+use byron_app::session;
+use byron_app::workspace::{FactInput, KitBound, SaveState, Workspace};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    ws: Workspace,
+    s1: String,
+    s2: String,
+}
+
+/// A project with two saved scenes: S1 at 1.1.1 and S2 at 1.1.2.
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = DraftJournalState::open(dir.path().join("journal"));
+    let mut ws = Workspace::new(journal);
+    ws.create_project(
+        dir.path().join("series.byron").to_str().unwrap(),
+        "Series",
+        "original",
+    )
+    .unwrap();
+    ws.create_scene("Two", 1, 2).unwrap();
+    ws.create_scene("One", 1, 1).unwrap();
+    let ids: Vec<String> = ws.scenes().iter().map(|s| s.id.clone()).collect();
+    let (s1, s2) = (ids[0].clone(), ids[1].clone());
+    assert!(ws.open_scene(&s1));
+    ws.edit("Saved one.");
+    assert!(ws.save());
+    assert!(ws.open_scene(&s2));
+    ws.edit("  Saved two — 東京 🌊\n\n  second paragraph  ");
+    assert!(ws.save());
+    assert!(ws.open_scene(&s1));
+    Fixture {
+        _dir: dir,
+        ws,
+        s1,
+        s2,
+    }
+}
+
+fn journal_entry(ws: &Workspace, scene: &str) -> Option<String> {
+    recovery::journal_read(
+        ws.project_path().unwrap().to_string(),
+        scene.to_string(),
+        ws.journal(),
+    )
+    .unwrap()
+    .map(|r| r.draft)
+}
+
+/// Make the next save fail: the backend has no open project any more.
+fn break_backend(ws: &Workspace) {
+    session::close_series(ws.studio()).unwrap();
+}
+
+fn mend_backend(ws: &Workspace) {
+    session::open_series(ws.project_path().unwrap().to_string(), ws.studio()).unwrap();
+}
+
+// ---- editorStore.test.ts ---------------------------------------------------
+
+/// "lists scenes in reading order and opens one on click" (DeskPanel) and
+/// "starts clean after openScene".
+#[test]
+fn scenes_are_in_reading_order_and_a_scene_opens_clean() {
+    let f = fixture();
+    let titles: Vec<&str> = f.ws.scenes().iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["One", "Two"]);
+    let desk = f.ws.desk();
+    assert_eq!(desk.active_scene.as_deref(), Some(f.s1.as_str()));
+    assert_eq!(desk.active_title, "One");
+    assert_eq!(desk.draft, "Saved one.");
+    assert_eq!(desk.saved_text, "Saved one.");
+    assert_eq!(desk.save_state, SaveState::Clean);
+    assert!(!f.ws.is_dirty());
+}
+
+/// "editing marks the draft dirty".
+#[test]
+fn editing_marks_the_draft_dirty() {
+    let mut f = fixture();
+    f.ws.edit("Saved one. More.");
+    assert_eq!(f.ws.desk().draft, "Saved one. More.");
+    assert_eq!(f.ws.desk().save_state, SaveState::Dirty);
+    assert_eq!(f.ws.desk().saved_text, "Saved one.");
+}
+
+/// "a failed save keeps the text and surfaces an error" and "a failed save
+/// also blocks navigation".
+#[test]
+fn a_failed_save_keeps_the_text_surfaces_the_error_and_blocks_navigation() {
+    let mut f = fixture();
+    f.ws.edit("Unsaved prose.");
+    break_backend(&f.ws);
+    assert!(!f.ws.save());
+    let desk = f.ws.desk();
+    assert_eq!(desk.draft, "Unsaved prose.");
+    assert_eq!(desk.save_state, SaveState::Error);
+    assert_eq!(desk.save_error.as_deref(), Some("No project open"));
+    assert!(f.ws.is_dirty());
+
+    let s2 = f.s2.clone();
+    assert!(!f.ws.try_navigate(&s2));
+    assert_eq!(f.ws.desk().pending_navigation.as_deref(), Some(s2.as_str()));
+    assert_eq!(f.ws.desk().draft, "Unsaved prose.");
+}
+
+/// "a failed save can be retried and then succeeds" and "a successful save
+/// clears the dirty state".
+#[test]
+fn a_failed_save_can_be_retried_and_then_succeeds() {
+    let mut f = fixture();
+    f.ws.edit("Second try.");
+    break_backend(&f.ws);
+    assert!(!f.ws.save());
+    mend_backend(&f.ws);
+    assert!(f.ws.save());
+    let desk = f.ws.desk();
+    assert_eq!(desk.save_state, SaveState::Clean);
+    assert_eq!(desk.save_error, None);
+    assert_eq!(desk.saved_text, "Second try.");
+}
+
+/// "installs the returned snapshot into the project store".
+#[test]
+fn a_save_installs_the_backend_snapshot() {
+    let mut f = fixture();
+    f.ws.edit("Snapshot text.");
+    assert!(f.ws.save());
+    let scene =
+        f.ws.snapshot()
+            .unwrap()
+            .scenes
+            .iter()
+            .find(|s| s.id == f.s1)
+            .unwrap();
+    assert_eq!(scene.text, "Snapshot text.");
+    // And it is really on disk: a fresh open reads the same text.
+    let reopened =
+        session::open_series(f.ws.project_path().unwrap().to_string(), f.ws.studio()).unwrap();
+    assert_eq!(
+        reopened.scenes.iter().find(|s| s.id == f.s1).unwrap().text,
+        "Snapshot text."
+    );
+}
+
+/// "blocks navigation while dirty and records the intent", "allows
+/// navigation when clean" and "openScene refuses to clobber unsaved work".
+#[test]
+fn navigation_is_blocked_while_dirty_and_allowed_when_clean() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    assert!(f.ws.try_navigate(&s2));
+    assert_eq!(f.ws.desk().pending_navigation, None);
+
+    f.ws.edit("Dirty.");
+    assert!(!f.ws.try_navigate(&s2));
+    assert_eq!(f.ws.desk().pending_navigation.as_deref(), Some(s2.as_str()));
+
+    f.ws.cancel_navigation();
+    assert!(!f.ws.open_scene(&s2));
+    assert_eq!(f.ws.desk().active_scene.as_deref(), Some(f.s1.as_str()));
+    assert_eq!(f.ws.desk().draft, "Dirty.");
+    assert_eq!(f.ws.desk().pending_navigation.as_deref(), Some(s2.as_str()));
+}
+
+/// "cancelNavigation keeps the current scene and draft" and "switching
+/// scenes with unsaved work asks for confirmation and can keep the draft".
+#[test]
+fn cancelling_a_blocked_navigation_keeps_the_scene_and_the_draft() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    f.ws.edit("Keep me.");
+    assert!(!f.ws.open_scene(&s2));
+    f.ws.cancel_navigation();
+    let desk = f.ws.desk();
+    assert_eq!(desk.pending_navigation, None);
+    assert_eq!(desk.active_scene.as_deref(), Some(f.s1.as_str()));
+    assert_eq!(desk.draft, "Keep me.");
+    assert_eq!(desk.save_state, SaveState::Dirty);
+}
+
+/// "confirmNavigation switches to the target scene and loads its saved text
+/// as the base", "confirming the navigation discards and switches",
+/// DeskPanel.discardSwitch "after Discard-and-switch the target editor
+/// shows the exact saved text and title", and editorStore.recovery
+/// "confirming an explicit navigation discard removes exactly that scene
+/// entry".
+#[test]
+fn confirming_a_blocked_navigation_loads_the_targets_exact_saved_text() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    f.ws.edit("Abandoned.");
+    f.ws.flush_journal();
+    assert_eq!(journal_entry(&f.ws, &f.s1).as_deref(), Some("Abandoned."));
+
+    assert!(!f.ws.open_scene(&s2));
+    assert!(f.ws.confirm_navigation());
+    let desk = f.ws.desk();
+    assert_eq!(desk.active_scene.as_deref(), Some(s2.as_str()));
+    assert_eq!(desk.active_title, "Two");
+    assert_eq!(desk.draft, "  Saved two — 東京 🌊\n\n  second paragraph  ");
+    assert_eq!(desk.saved_text, desk.draft);
+    assert_eq!(desk.save_state, SaveState::Clean);
+    assert_eq!(desk.pending_navigation, None);
+    // The abandoned draft is gone from the journal: the author decided.
+    assert_eq!(journal_entry(&f.ws, &f.s1), None);
+    // The origin scene's saved prose is untouched.
+    let s1 =
+        f.ws.snapshot()
+            .unwrap()
+            .scenes
+            .iter()
+            .find(|s| s.id == f.s1)
+            .unwrap();
+    assert_eq!(s1.text, "Saved one.");
+}
+
+/// DeskPanel.discardSwitch "typing after the discard switch saves the full
+/// target prose on the correct base".
+#[test]
+fn typing_after_a_discard_switch_saves_onto_the_targets_own_text() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    f.ws.edit("Abandoned.");
+    assert!(!f.ws.open_scene(&s2));
+    assert!(f.ws.confirm_navigation());
+    let typed = format!("{}!", f.ws.desk().draft);
+    f.ws.edit(&typed);
+    assert!(f.ws.save());
+    let scenes = &f.ws.snapshot().unwrap().scenes;
+    assert_eq!(
+        scenes.iter().find(|s| s.id == s2).unwrap().text,
+        "  Saved two — 東京 🌊\n\n  second paragraph  !"
+    );
+    assert_eq!(
+        scenes.iter().find(|s| s.id == f.s1).unwrap().text,
+        "Saved one."
+    );
+}
+
+/// "confirmNavigation without the target in the snapshot refuses and keeps
+/// the origin draft" and DeskPanel.discardSwitch "a target scene missing
+/// from the snapshot refuses the switch and keeps the origin draft".
+#[test]
+fn a_missing_navigation_target_refuses_and_keeps_the_origin_draft() {
+    let mut f = fixture();
+    f.ws.edit("Still here.");
+    f.ws.flush_journal();
+    assert!(!f.ws.try_navigate("no-such-scene"));
+    assert!(!f.ws.confirm_navigation());
+    let desk = f.ws.desk();
+    assert_eq!(desk.active_scene.as_deref(), Some(f.s1.as_str()));
+    assert_eq!(desk.draft, "Still here.");
+    assert_eq!(desk.save_state, SaveState::Dirty);
+    assert_eq!(desk.pending_navigation, None);
+    // Nothing was discarded.
+    assert_eq!(journal_entry(&f.ws, &f.s1).as_deref(), Some("Still here."));
+}
+
+/// App.test "asks before forking while the editor holds unsaved prose" and
+/// "asks before closing the project while the editor is dirty", as rules of
+/// the model; editorStore.recovery "markSaved (explicit adopt) discards via
+/// a synced generation" for the discard-and-continue path.
+#[test]
+fn project_transitions_are_refused_while_the_desk_is_dirty() {
+    let mut f = fixture();
+    let path = f.ws.project_path().unwrap().to_string();
+    f.ws.edit("Unsaved.");
+    f.ws.flush_journal();
+    assert!(f.ws.close_project().unwrap_err().contains("unsaved scene"));
+    assert!(f
+        .ws
+        .open_project(&path)
+        .unwrap_err()
+        .contains("unsaved scene"));
+    let fork = f._dir.path().join("fork.byron");
+    assert!(f
+        .ws
+        .fork_project(fork.to_str().unwrap(), "Fork")
+        .unwrap_err()
+        .contains("unsaved scene"));
+    assert!(!fork.exists());
+    assert_eq!(f.ws.desk().draft, "Unsaved.");
+
+    // "Discard and continue": an explicit decision, then the fork goes on.
+    f.ws.discard_draft();
+    assert_eq!(journal_entry(&f.ws, &f.s1), None);
+    assert_eq!(f.ws.desk().draft, "Saved one.");
+    assert!(!f.ws.is_dirty());
+    f.ws.fork_project(fork.to_str().unwrap(), "Fork").unwrap();
+    assert_ne!(f.ws.project_path().unwrap(), path);
+    assert_eq!(f.ws.desk().active_scene, None);
+}
+
+// ---- DeskPanel.test.tsx: scene creation ------------------------------------
+
+/// "refuses non-positive positions for writing scenes" and "creates a scene
+/// at explicitly typed positive numbers".
+#[test]
+fn scene_positions_start_at_one() {
+    let mut f = fixture();
+    assert_eq!(
+        f.ws.create_scene("Zero", 0, 1).unwrap_err(),
+        "Chapter and scene numbers start at 1"
+    );
+    assert_eq!(
+        f.ws.create_scene("Zero", 1, 0).unwrap_err(),
+        "Chapter and scene numbers start at 1"
+    );
+    assert_eq!(f.ws.scenes().len(), 2);
+    f.ws.create_scene("Later", 3, 2).unwrap();
+    let last = *f.ws.scenes().last().unwrap();
+    assert_eq!(
+        (last.title.as_str(), last.position.to_string()),
+        ("Later", "1.3.2".to_string())
+    );
+}
+
+// ---- editorStore.recovery.test.ts / DeskPanel.recovery.test.tsx -------------
+
+/// editorStore.recovery "journals the newest draft after the debounce window
+/// with a CAS generation" and "coalesces continued typing into one journaled
+/// newest draft"; editorStore.saveOrigin "typing and reverting to the saved
+/// base within one debounce journals nothing and keeps the crash entry".
+#[test]
+fn the_newest_draft_is_journaled_and_a_draft_equal_to_its_base_is_not() {
+    let mut f = fixture();
+    assert!(!f.ws.journal_due());
+    f.ws.edit("a");
+    f.ws.edit("ab — 東京");
+    assert!(f.ws.journal_due());
+    f.ws.flush_journal();
+    assert!(!f.ws.journal_due());
+    assert_eq!(journal_entry(&f.ws, &f.s1).as_deref(), Some("ab — 東京"));
+
+    // Typed back to the saved text: no clear-capable write is made, the
+    // earlier entry stays until a save or an explicit discard.
+    f.ws.edit("Saved one.");
+    f.ws.flush_journal();
+    assert_eq!(journal_entry(&f.ws, &f.s1).as_deref(), Some("ab — 東京"));
+}
+
+/// editorStore.recovery "a confirmed clean save clears the journal via its
+/// exact generation".
+#[test]
+fn a_clean_save_removes_the_journal_entry_for_the_saved_text() {
+    let mut f = fixture();
+    f.ws.edit("To be saved.");
+    f.ws.flush_journal();
+    assert!(journal_entry(&f.ws, &f.s1).is_some());
+    assert!(f.ws.save());
+    assert_eq!(journal_entry(&f.ws, &f.s1), None);
+    assert_eq!(f.ws.desk().journal_error, None);
+}
+
+/// editorStore.recovery "a failed save never clears the journal and
+/// re-journals the draft"; editorStore.saveOrigin "a same-origin failed save
+/// still surfaces the error and journals the newest draft".
+#[test]
+fn a_failed_save_journals_the_draft_at_once_and_clears_nothing() {
+    let mut f = fixture();
+    f.ws.edit("Not journaled yet.");
+    break_backend(&f.ws);
+    assert!(!f.ws.save());
+    // No timer has fired, and the draft is already durable.
+    assert_eq!(
+        journal_entry(&f.ws, &f.s1).as_deref(),
+        Some("Not journaled yet.")
+    );
+}
+
+/// editorStore.recovery "a failed save on a clean editor never issues a
+/// clear-capable journal write (I-J)".
+#[test]
+fn a_failed_save_on_a_clean_editor_leaves_an_offered_draft_alone() {
+    let mut f = fixture();
+    f.ws.edit("Crash draft.");
+    f.ws.flush_journal();
+    // Simulate the crash: a new session on the same project and journal.
+    let path = f.ws.project_path().unwrap().to_string();
+    let mut ws = Workspace::new(DraftJournalState::open(f._dir.path().join("journal")));
+    ws.open_project(&path).unwrap();
+    assert!(ws.open_scene(&f.s1));
+    assert_eq!(ws.desk().recovery.as_ref().unwrap().draft, "Crash draft.");
+    assert_eq!(ws.desk().save_state, SaveState::Clean);
+
+    break_backend(&ws);
+    assert!(!ws.save());
+    assert_eq!(journal_entry(&ws, &f.s1).as_deref(), Some("Crash draft."));
+    assert_eq!(ws.desk().recovery.as_ref().unwrap().draft, "Crash draft.");
+}
+
+/// DeskPanel.recovery "offers explicit restore and discard for a recovered
+/// draft on the active scene"; editorStore.recovery "restoreRecovery applies
+/// the recovered draft as dirty and clears the banner" and "openScene clears
+/// a previous scene recovery banner".
+#[test]
+fn a_recovered_draft_is_offered_and_restoring_it_stays_dirty_until_saved() {
+    let mut f = fixture();
+    f.ws.edit("  Recovered — 東京\n");
+    f.ws.flush_journal();
+    let path = f.ws.project_path().unwrap().to_string();
+    let mut ws = Workspace::new(DraftJournalState::open(f._dir.path().join("journal")));
+    ws.open_project(&path).unwrap();
+
+    // Not offered on another scene.
+    assert!(ws.open_scene(&f.s2));
+    assert!(ws.desk().recovery.is_none());
+
+    assert!(ws.open_scene(&f.s1));
+    let offer = ws.desk().recovery.clone().expect("offer");
+    assert_eq!(offer.draft, "  Recovered — 東京\n");
+    assert_eq!(offer.base_text, "Saved one.");
+    assert_eq!(ws.desk().draft, "Saved one.", "nothing is applied silently");
+
+    ws.restore_recovery();
+    assert_eq!(ws.desk().draft, "  Recovered — 東京\n");
+    assert_eq!(ws.desk().save_state, SaveState::Dirty);
+    assert!(ws.desk().recovery.is_none());
+    // Still durable until saved.
+    assert_eq!(
+        journal_entry(&ws, &f.s1).as_deref(),
+        Some("  Recovered — 東京\n")
+    );
+    assert!(ws.save());
+    assert_eq!(journal_entry(&ws, &f.s1), None);
+}
+
+/// DeskPanel.recovery "discarding from the banner removes exactly that
+/// entry".
+#[test]
+fn discarding_an_offered_draft_removes_exactly_that_entry() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    f.ws.edit("Draft one.");
+    f.ws.flush_journal();
+    assert!(!f.ws.open_scene(&s2));
+    f.ws.cancel_navigation();
+    // A second scene's entry, written directly.
+    recovery::journal_record(
+        f.ws.project_path().unwrap().to_string(),
+        s2.clone(),
+        "Draft two.".into(),
+        "base".into(),
+        0,
+        f.ws.journal(),
+    )
+    .unwrap();
+
+    let path = f.ws.project_path().unwrap().to_string();
+    let mut ws = Workspace::new(DraftJournalState::open(f._dir.path().join("journal")));
+    ws.open_project(&path).unwrap();
+    assert!(ws.open_scene(&f.s1));
+    assert!(ws.desk().recovery.is_some());
+    ws.discard_recovery();
+    assert!(ws.desk().recovery.is_none());
+    assert_eq!(ws.desk().draft, "Saved one.");
+    assert_eq!(journal_entry(&ws, &f.s1), None);
+    assert_eq!(journal_entry(&ws, &s2).as_deref(), Some("Draft two."));
+}
+
+/// DeskPanel.recovery "shows a persistent warning when the journal is
+/// unavailable and keeps editing"; editorStore.recovery "journal failures
+/// surface an explicit error and never block editing".
+#[test]
+fn an_unavailable_journal_is_reported_and_never_blocks_editing_or_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    // A journal root that cannot be a directory: a regular file.
+    let blocked = dir.path().join("journal");
+    std::fs::write(&blocked, b"not a directory").unwrap();
+    let mut ws = Workspace::new(DraftJournalState::open(blocked));
+    ws.create_project(
+        dir.path().join("series.byron").to_str().unwrap(),
+        "Series",
+        "original",
+    )
+    .unwrap();
+    ws.create_scene("One", 1, 1).unwrap();
+    let id = ws.scenes()[0].id.clone();
+    assert!(ws.open_scene(&id));
+    ws.edit("Typed with no journal.");
+    ws.flush_journal();
+    assert!(ws.desk().journal_error.is_some());
+    assert_eq!(ws.desk().draft, "Typed with no journal.");
+    assert!(ws.save());
+    assert_eq!(ws.desk().save_state, SaveState::Clean);
+    assert_eq!(ws.desk().saved_text, "Typed with no journal.");
+}
+
+/// editorStore.recovery "cleanup never touches an entry whose content is not
+/// the saved text" and "a successful clean save retains a differing crash
+/// entry and its token (I-J cleanup variant)".
+#[test]
+fn a_clean_save_keeps_a_journal_entry_that_holds_other_text() {
+    let mut f = fixture();
+    f.ws.edit("Crash draft.");
+    f.ws.flush_journal();
+    let path = f.ws.project_path().unwrap().to_string();
+    let mut ws = Workspace::new(DraftJournalState::open(f._dir.path().join("journal")));
+    ws.open_project(&path).unwrap();
+    assert!(ws.open_scene(&f.s1));
+    assert!(ws.desk().recovery.is_some());
+
+    // Ctrl+S on the untouched scene: a clean save of the saved text.
+    assert!(ws.save());
+    assert_eq!(ws.desk().save_state, SaveState::Clean);
+    assert_eq!(journal_entry(&ws, &f.s1).as_deref(), Some("Crash draft."));
+    assert_eq!(ws.desk().recovery.as_ref().unwrap().draft, "Crash draft.");
+}
+
+/// editorStore.saveOrigin "a save with no open project refuses without
+/// flagging".
+#[test]
+fn a_save_with_no_open_project_refuses_without_flagging() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::new(DraftJournalState::open(dir.path().join("journal")));
+    assert!(!ws.save());
+    assert_eq!(ws.desk().save_state, SaveState::Clean);
+    assert_eq!(ws.desk().save_error, None);
+    ws.edit("typed into nothing");
+    assert_eq!(ws.desk().draft, "");
+    assert!(!ws.is_dirty());
+}
+
+// ---- CheckpointHistory.identity.test.tsx / CheckpointHistory.restore.test.tsx
+
+/// CheckpointHistory.identity "presents no-checkpoint-yet (no git
+/// repository) as an ordinary empty state"; CheckpointHistory.restore
+/// "pending changes on a project without a first checkpoint is an ordinary
+/// empty state (M-C)".
+#[test]
+fn a_project_with_no_checkpoint_yet_is_an_empty_state_not_an_error() {
+    let mut f = fixture();
+    let cp = f.ws.checkpoints();
+    assert!(cp.history.is_empty() && !cp.has_history);
+    assert_eq!(cp.error, None);
+    f.ws.load_pending_changes();
+    assert_eq!(f.ws.checkpoints().pending.as_deref(), Some(""));
+    assert_eq!(f.ws.checkpoints().error, None);
+    // Asking for a diff created nothing in the project folder.
+    let root = std::path::Path::new(f.ws.project_path().unwrap()).to_path_buf();
+    assert!(!root.join(".git").exists() && !root.join("archive").exists());
+}
+
+/// KitsPanel "records a checkpoint and refreshes the history", "refuses an
+/// empty checkpoint message without invoking", "shows pending
+/// human-readable changes and the clean state" and "saves unsaved prose
+/// before showing pending changes".
+#[test]
+fn checkpoints_record_saved_state_and_list_newest_first() {
+    let mut f = fixture();
+    f.ws.checkpoint("first").unwrap();
+    assert!(f.ws.checkpoints().has_history);
+    assert_eq!(f.ws.checkpoints().history.len(), 1);
+    let first = f.ws.checkpoints().last.clone().unwrap();
+    assert_eq!(f.ws.checkpoints().history[0].id, first.id);
+    f.ws.load_pending_changes();
+    assert_eq!(f.ws.checkpoints().pending.as_deref(), Some(""));
+
+    // Unsaved prose is saved before the pending changes are computed.
+    f.ws.edit("Saved one, revised.");
+    f.ws.load_pending_changes();
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+    let patch = f.ws.checkpoints().pending.clone().unwrap();
+    assert!(patch.contains("+Saved one, revised."), "{patch}");
+    assert!(patch.contains("-Saved one."), "{patch}");
+
+    f.ws.checkpoint("second").unwrap();
+    let messages: Vec<&str> =
+        f.ws.checkpoints()
+            .history
+            .iter()
+            .map(|c| c.message.as_str())
+            .collect();
+    assert_eq!(messages, ["second", "first"]);
+    assert_eq!(
+        f.ws.checkpoints().pending,
+        None,
+        "a new checkpoint clears the shown diff"
+    );
+    assert_eq!(
+        f.ws.checkpoint("  ").unwrap_err(),
+        "Write a message for the checkpoint"
+    );
+    assert_eq!(f.ws.checkpoints().history.len(), 2);
+}
+
+/// CheckpointHistory.restore "restores a selected checkpoint into an empty
+/// destination and adopts the copy"; CheckpointHistory.identity "reloads the
+/// restored copy own history after a successful restore" and "clears the
+/// recorded report, diff and error state when the project changes".
+#[test]
+fn restoring_a_checkpoint_adopts_the_copy_and_leaves_the_original_alone() {
+    let mut f = fixture();
+    let original = f.ws.project_path().unwrap().to_string();
+    f.ws.checkpoint("before the rewrite").unwrap();
+    let old = f.ws.checkpoints().history[0].id.clone();
+    f.ws.edit("Rewritten.");
+    assert!(f.ws.save());
+    f.ws.checkpoint("after the rewrite").unwrap();
+    f.ws.load_pending_changes();
+
+    let dest = f._dir.path().join("restored.byron");
+    f.ws.restore_checkpoint(&old, dest.to_str().unwrap())
+        .unwrap();
+
+    assert_ne!(f.ws.project_path().unwrap(), original);
+    let texts: Vec<&str> = f.ws.scenes().iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(
+        texts[0], "Saved one.",
+        "the copy holds the checkpointed text"
+    );
+    assert_eq!(f.ws.desk().active_scene, None);
+    // The copy starts with its own state: nothing carried over.
+    let cp = f.ws.checkpoints();
+    assert!(cp.last.is_none() && cp.pending.is_none() && cp.error.is_none());
+
+    // The original still has the rewrite and both checkpoints.
+    f.ws.open_project(&original).unwrap();
+    assert_eq!(f.ws.scenes()[0].text, "Rewritten.");
+    assert_eq!(f.ws.checkpoints().history.len(), 2);
+}
+
+/// CheckpointHistory.restore "refuses to run without a destination and
+/// keeps the dialog open", "a failed restore keeps the current project and
+/// shows the error" and "an unsaved desk draft blocks the restore with the
+/// confirmed-save guard".
+#[test]
+fn a_restore_that_cannot_run_keeps_the_current_project() {
+    let mut f = fixture();
+    let original = f.ws.project_path().unwrap().to_string();
+    f.ws.checkpoint("only").unwrap();
+    let id = f.ws.checkpoints().history[0].id.clone();
+
+    assert_eq!(
+        f.ws.restore_checkpoint(&id, "  ").unwrap_err(),
+        "Choose an empty folder to restore the checkpoint into"
+    );
+
+    // A destination that is not empty is refused by the backend.
+    let occupied = f._dir.path().join("occupied");
+    std::fs::create_dir_all(&occupied).unwrap();
+    std::fs::write(occupied.join("keep.txt"), b"mine").unwrap();
+    let error =
+        f.ws.restore_checkpoint(&id, occupied.to_str().unwrap())
+            .unwrap_err();
+    assert_eq!(f.ws.checkpoints().error.as_deref(), Some(error.as_str()));
+    assert_eq!(f.ws.project_path().unwrap(), original);
+    assert_eq!(std::fs::read(occupied.join("keep.txt")).unwrap(), b"mine");
+
+    // An unsaved draft that cannot be saved blocks the restore.
+    f.ws.edit("Unsaved.");
+    let dest = f._dir.path().join("dest.byron");
+    break_backend(&f.ws);
+    let refused =
+        f.ws.restore_checkpoint(&id, dest.to_str().unwrap())
+            .unwrap_err();
+    assert_eq!(refused, "No project open");
+    assert!(!dest.exists());
+    assert_eq!(f.ws.desk().draft, "Unsaved.");
+    assert_eq!(f.ws.desk().save_state, SaveState::Error);
+    assert_eq!(f.ws.project_path().unwrap(), original);
+}
+
+/// KitsPanel "aborts the pending-changes view when the save fails, draft
+/// intact" and "surfaces checkpoint failures verbatim".
+#[test]
+fn a_failed_save_aborts_checkpoint_operations_and_keeps_the_draft() {
+    let mut f = fixture();
+    f.ws.checkpoint("first").unwrap();
+    f.ws.edit("Cannot be saved.");
+    break_backend(&f.ws);
+    f.ws.load_pending_changes();
+    assert_eq!(f.ws.checkpoints().pending, None);
+    assert_eq!(f.ws.checkpoints().error.as_deref(), Some("No project open"));
+    assert_eq!(f.ws.checkpoint("second").unwrap_err(), "No project open");
+    assert_eq!(f.ws.desk().draft, "Cannot be saved.");
+    mend_backend(&f.ws);
+    f.ws.checkpoint("second").unwrap();
+    assert_eq!(f.ws.checkpoints().history.len(), 2);
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+}
+
+// ---- KitsPanel.test.tsx ----------------------------------------------------
+
+/// KitsPanel "exports a kit with the chosen scope, bound and destination",
+/// "sends no bound for the author archive" and "shows backend export
+/// failures verbatim".
+#[test]
+fn kits_export_by_scope_and_report_failures_verbatim() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    let reader = dir.join("reader-kit");
+    f.ws.export_kit("reader", "1.1.1.99", reader.to_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        f.ws.kits().exported.as_ref().unwrap().path,
+        reader.to_str().unwrap()
+    );
+    assert!(reader.join("kit.json").is_file());
+    assert!(reader
+        .join("prose/book-01/ch-000001/scene-0001.md")
+        .is_file());
+    assert!(
+        !reader
+            .join("prose/book-01/ch-000001/scene-0002.md")
+            .exists(),
+        "the second scene is past the bound"
+    );
+
+    // The author archive takes no bound, even if one is still typed in.
+    let archive = dir.join("archive-out");
+    f.ws.export_kit("author", "1.1.1.99", archive.to_str().unwrap())
+        .unwrap();
+    assert!(!archive.join("kit.json").exists());
+    assert!(archive
+        .join("prose/book-01/ch-000001/scene-0002.md")
+        .is_file());
+
+    let error =
+        f.ws.export_kit("reader", "", dir.join("x").to_str().unwrap())
+            .unwrap_err();
+    assert_eq!(error, "reader export requires a upto position (b.c.s[.p])");
+    assert_eq!(f.ws.kits().error.as_deref(), Some(error.as_str()));
+}
+
+/// KitsPanel "publishes markdown by default through publish_markdown",
+/// "publishes HTML through the native publish_html command", "publishes
+/// DOCX through the native publish_docx command" and "surfaces HTML
+/// destination refusals verbatim".
+#[test]
+fn publishing_writes_markdown_html_and_docx() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    // Unsaved prose is saved first, so it is in what gets published.
+    f.ws.edit("Published one.");
+    let md = dir.join("md-out");
+    f.ws.publish("markdown", md.to_str().unwrap()).unwrap();
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+    let html = dir.join("html-out");
+    f.ws.publish("html", html.to_str().unwrap()).unwrap();
+    let docx = dir.join("docx-out");
+    f.ws.publish("docx", docx.to_str().unwrap()).unwrap();
+    assert_eq!(
+        f.ws.kits().published.as_deref(),
+        Some(docx.to_str().unwrap())
+    );
+    assert!(std::fs::read_to_string(html.join("manuscript.html"))
+        .unwrap()
+        .contains("Published one."));
+    assert_eq!(
+        &std::fs::read(docx.join("manuscript.docx")).unwrap()[..2],
+        b"PK"
+    );
+    assert!(md.is_dir());
+
+    // A destination that already holds files is refused, shown as given.
+    let error = f.ws.publish("html", html.to_str().unwrap()).unwrap_err();
+    assert_eq!(f.ws.kits().error.as_deref(), Some(error.as_str()));
+    assert!(f
+        .ws
+        .publish("pdf", dir.join("pdf-out").to_str().unwrap())
+        .is_err());
+}
+
+/// KitsPanel "shows by-id diff entries with change symbols" and "reports
+/// identical kits".
+#[test]
+fn kit_diff_lists_changes_by_id() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    let (a, b) = (dir.join("kit-a"), dir.join("kit-b"));
+    f.ws.export_kit("translator", "1.9.1", a.to_str().unwrap())
+        .unwrap();
+    f.ws.diff_kits(a.to_str().unwrap(), a.to_str().unwrap())
+        .unwrap();
+    assert_eq!(f.ws.kits().diff.as_ref().unwrap().len(), 0);
+
+    f.ws.edit("Saved one, changed.");
+    f.ws.export_kit("translator", "1.9.1", b.to_str().unwrap())
+        .unwrap();
+    f.ws.diff_kits(a.to_str().unwrap(), b.to_str().unwrap())
+        .unwrap();
+    let diff: Vec<String> =
+        f.ws.kits()
+            .diff
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|e| format!("{} {} {}", e.change, e.table, e.id))
+            .collect();
+    assert_eq!(diff, ["~ prose prose/book-01/ch-000001/scene-0001.md"]);
+}
+
+/// KitsPanel "saves unsaved prose before importing, then imports", "aborts
+/// the import when the save fails and keeps the draft", "re-syncs the clean
+/// editor after an import changed the active scene", "never reverts edited
+/// imported text with a later save" and "surfaces import failures verbatim
+/// without changing the snapshot".
+#[test]
+fn importing_saves_first_and_resyncs_the_clean_editor() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    // An archive of the project as it is, then change the scene in the
+    // archive so importing it changes the active scene.
+    let archive = dir.join("archive-in");
+    f.ws.export_kit("author", "", archive.to_str().unwrap())
+        .unwrap();
+    let scene_file = archive.join("prose/book-01/ch-000001/scene-0001.md");
+    let edited = std::fs::read_to_string(&scene_file)
+        .unwrap()
+        .replace("Saved one.", "Imported one.");
+    std::fs::write(&scene_file, edited).unwrap();
+
+    // A failed save aborts the import and keeps the draft.
+    f.ws.edit("Draft before import.");
+    break_backend(&f.ws);
+    assert_eq!(
+        f.ws.import(archive.to_str().unwrap(), false).unwrap_err(),
+        "No project open"
+    );
+    assert_eq!(f.ws.desk().draft, "Draft before import.");
+    assert!(f.ws.kits().imported.is_none());
+    mend_backend(&f.ws);
+
+    // A bad path fails verbatim and changes nothing.
+    f.ws.discard_draft();
+    let before = f.ws.scenes()[0].text.clone();
+    let error =
+        f.ws.import(dir.join("no-such-folder").to_str().unwrap(), false)
+            .unwrap_err();
+    assert_eq!(f.ws.kits().error.as_deref(), Some(error.as_str()));
+    assert_eq!(f.ws.scenes()[0].text, before);
+
+    // The import lands, and the clean editor shows the imported text.
+    f.ws.import(archive.to_str().unwrap(), false).unwrap();
+    assert!(f.ws.kits().imported.is_some());
+    assert_eq!(f.ws.desk().draft, "Imported one.");
+    assert_eq!(f.ws.desk().saved_text, "Imported one.");
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+
+    // Typing on top of it and saving keeps the imported text as the base.
+    f.ws.edit("Imported one. And more.");
+    assert!(f.ws.save());
+    assert_eq!(f.ws.scenes()[0].text, "Imported one. And more.");
+}
+
+// ---- kit bounds as the author means them -----------------------------------
+
+/// Every file of a folder, as one string, for "is this text anywhere in the
+/// kit" checks.
+fn folder_text(dir: &std::path::Path) -> String {
+    let mut out = String::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.push_str(&folder_text(&path));
+        } else {
+            out.push_str(&String::from_utf8_lossy(&std::fs::read(&path).unwrap()));
+        }
+    }
+    out
+}
+
+/// The trap this replaces: the scene's own number, typed as an exact bound,
+/// exports none of that scene, because `1.1.1` sorts before `1.1.1.1`.
+/// "Through scene 1.1.1" includes all of 1.1.1 and none of 1.1.2, and the
+/// preview says so before anything is written.
+#[test]
+fn a_kit_through_a_scene_includes_all_of_it_and_nothing_after() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    // Scene 1 gets a second chunk, so "all of it" means more than one.
+    let long = format!("{}\n\nSecond chunk of one.", "x".repeat(1700));
+    f.ws.edit(&long);
+    assert!(f.ws.save());
+
+    let exact = f.ws.preview_kit(&KitBound::Exact("1.1.1".into())).unwrap();
+    assert_eq!(
+        (exact.chunks, exact.scenes),
+        (0, 0),
+        "the trap, made visible"
+    );
+
+    let through = KitBound::ThroughScene(f.s1.clone());
+    let preview = f.ws.preview_kit(&through).unwrap();
+    assert_eq!(preview.upto, "1.1.1.4294967295");
+    assert_eq!(preview.description, "through scene 1.1.1 (One)");
+    assert_eq!((preview.scenes, preview.total_scenes), (1, 2));
+    assert_eq!((preview.chunks, preview.total_chunks), (2, 3));
+    assert_eq!(preview.last_scene.as_deref(), Some("1.1.1 One"));
+
+    let out = dir.join("through-scene");
+    f.ws.export_kit_through("translator", &through, out.to_str().unwrap())
+        .unwrap();
+    let kit = byron_formats::read_kit(&out).unwrap();
+    let positions: Vec<String> = kit.chunks().map(|c| c.position.to_string()).collect();
+    assert_eq!(
+        positions,
+        ["1.1.1.1", "1.1.1.2"],
+        "all of 1.1.1, in the kit as previewed"
+    );
+    assert_eq!(kit.scenes.len(), 1);
+    assert!(kit.chunks().any(|c| c.text == "Second chunk of one."));
+
+    // Nothing of scene 1.1.2 is anywhere in the folder: not its prose, not
+    // its file, not its id.
+    let text = folder_text(&out);
+    assert!(!text.contains("Saved two"), "prose past the bound leaked");
+    assert!(
+        !text.contains(&f.s2),
+        "the id of a scene past the bound leaked"
+    );
+    assert!(!out.join("prose/book-01/ch-000001/scene-0002.md").exists());
+
+    // The Reader scope takes the same bound.
+    let reader = dir.join("through-scene-reader");
+    f.ws.export_kit_through("reader", &through, reader.to_str().unwrap())
+        .unwrap();
+    assert!(!folder_text(&reader).contains("Saved two"));
+}
+
+/// "Through chapter N" includes every scene of the chapter and none of the
+/// next. The preview counts the unsaved draft, because the export saves it.
+#[test]
+fn a_kit_through_a_chapter_stops_at_the_chapter_end() {
+    let mut f = fixture();
+    let dir = f._dir.path().to_path_buf();
+    f.ws.create_scene("Three", 2, 1).unwrap();
+    let s3 = f.ws.scenes()[2].id.clone();
+    assert!(f.ws.open_scene(&s3));
+    f.ws.edit("Chapter two, not for the translator yet.");
+
+    let bound = KitBound::ThroughChapter(1);
+    let preview = f.ws.preview_kit(&bound).unwrap();
+    assert_eq!(preview.description, "through chapter 1");
+    assert_eq!((preview.scenes, preview.total_scenes), (2, 3));
+    assert_eq!(
+        (preview.chunks, preview.total_chunks),
+        (2, 3),
+        "the draft counts as a chunk outside the bound"
+    );
+    assert_eq!(preview.last_scene.as_deref(), Some("1.1.2 Two"));
+
+    let out = dir.join("through-chapter");
+    f.ws.export_kit_through("translator", &bound, out.to_str().unwrap())
+        .unwrap();
+    assert_eq!(
+        f.ws.desk().save_state,
+        SaveState::Clean,
+        "the export saved the draft first"
+    );
+    let kit = byron_formats::read_kit(&out).unwrap();
+    let scenes: Vec<String> = kit.scenes.iter().map(|s| s.position.to_string()).collect();
+    assert_eq!(scenes, ["1.1.1", "1.1.2"]);
+    assert_eq!(kit.chunks().count(), preview.chunks);
+    let text = folder_text(&out);
+    assert!(
+        !text.contains("Chapter two"),
+        "prose of the next chapter leaked"
+    );
+    assert!(!text.contains(&s3));
+
+    assert_eq!(
+        f.ws.preview_kit(&KitBound::ThroughChapter(0)).unwrap_err(),
+        "Chapter numbers start at 1"
+    );
+    assert_eq!(
+        f.ws.preview_kit(&KitBound::ThroughScene("gone".into()))
+            .unwrap_err(),
+        "Choose the last scene the kit should include"
+    );
+    assert!(f
+        .ws
+        .preview_kit(&KitBound::Exact("not a position".into()))
+        .is_err());
+}
+
+// ---- CanonPanel.test.tsx, DivergenceReview.test.tsx, divergenceStore.test.ts -
+
+/// A reference-canon project with one character, a ship, and two cited
+/// facts (one with an entity object).
+fn reference_project() -> (tempfile::TempDir, Workspace, String, String, String) {
+    use byron_studio::EntityKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::new(DraftJournalState::open(dir.path().join("journal")));
+    ws.create_project(
+        dir.path().join("canon.byron").to_str().unwrap(),
+        "The Source",
+        "reference",
+    )
+    .unwrap();
+    let mira = ws
+        .save_entity(None, EntityKind::Character, "Mira", "")
+        .unwrap();
+    let ship = ws
+        .save_entity(None, EntityKind::Object, "Halcyon", "")
+        .unwrap();
+    let rank = ws
+        .save_fact(&FactInput {
+            subject: mira.clone(),
+            predicate: "rank".into(),
+            object: "cadet".into(),
+            true_from: "1.1.1".into(),
+            revealed_at: "1.1.1".into(),
+            note: "Book 1, ch. 1, p. 12: \"Cadet Mira reporting.\"".into(),
+            imported_from: Some("Book 1".into()),
+            ..FactInput::default()
+        })
+        .unwrap();
+    ws.save_fact(&FactInput {
+        subject: mira.clone(),
+        predicate: "serves_on".into(),
+        object: ship,
+        object_is_entity: true,
+        true_from: "1.1.1".into(),
+        revealed_at: "1.1.1".into(),
+        note: "Book 1, ch. 1, p. 3".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+    (
+        dir,
+        ws,
+        mira,
+        rank,
+        "Book 1, ch. 1, p. 12: \"Cadet Mira reporting.\"".to_string(),
+    )
+}
+
+/// CanonPanel "adding an entity calls upsert_entity with a generated ULID",
+/// "adding a fact calls upsert_fact with position windows and note",
+/// "records a fact whose object is another entity", "records imported
+/// provenance with a manual source citation", "defaults to authored
+/// provenance", "accepts duplicate canonical names as valid author data"
+/// and "reports a failed upsert without dropping the form input".
+#[test]
+fn canon_records_entities_and_cited_facts() {
+    use byron_studio::{EntityKind, FactObject, Provenance};
+    let (_dir, mut ws, mira, rank, citation) = reference_project();
+    let snapshot = ws.snapshot().unwrap();
+    assert_eq!(snapshot.entities.len(), 2);
+    assert_eq!(mira.len(), 26, "a generated ULID");
+    let fact = snapshot
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap();
+    assert_eq!(fact.note, citation, "the citation is kept exactly");
+    assert_eq!(fact.true_from.to_string(), "1.1.1");
+    assert!(matches!(&fact.provenance, Provenance::Imported { source } if source == "Book 1"));
+    let serves = snapshot
+        .facts
+        .iter()
+        .find(|f| f.predicate == "serves_on")
+        .unwrap();
+    assert!(matches!(&serves.object, FactObject::Entity(_)));
+    assert!(matches!(serves.provenance, Provenance::Author));
+
+    // A second entity with the same name is the author's business.
+    ws.save_entity(None, EntityKind::Character, "Mira", "the other one")
+        .unwrap();
+    assert_eq!(ws.snapshot().unwrap().entities.len(), 3);
+
+    // A bad position is refused and nothing is written.
+    let before = ws.snapshot().unwrap().facts.len();
+    let error = ws
+        .save_fact(&FactInput {
+            subject: mira,
+            predicate: "age".into(),
+            object: "19".into(),
+            true_from: "chapter one".into(),
+            revealed_at: "1.1.1".into(),
+            ..FactInput::default()
+        })
+        .unwrap_err();
+    assert!(error.starts_with("True from:"), "{error}");
+    assert_eq!(ws.snapshot().unwrap().facts.len(), before);
+}
+
+/// CanonPanel "edits an existing fact with its retained id and object
+/// entity", "keeps every unedited field verbatim when only the note
+/// changes", "records a fact window with true_until" and "adding an alias
+/// requires known_from and calls upsert_alias".
+#[test]
+fn editing_a_fact_keeps_its_id_and_what_was_not_edited() {
+    let (_dir, mut ws, mira, rank, _) = reference_project();
+    let original = ws
+        .snapshot()
+        .unwrap()
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap()
+        .clone();
+    let id = ws
+        .save_fact(&FactInput {
+            id: Some(rank.clone()),
+            subject: mira.clone(),
+            predicate: "rank".into(),
+            object: "cadet".into(),
+            true_from: "1.1.1".into(),
+            true_until: "1.2.1".into(),
+            revealed_at: "1.1.1".into(),
+            note: "p. 12, corrected".into(),
+            ..FactInput::default()
+        })
+        .unwrap();
+    assert_eq!(id, rank);
+    let edited = ws
+        .snapshot()
+        .unwrap()
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap()
+        .clone();
+    assert_eq!(edited.note, "p. 12, corrected");
+    assert_eq!(edited.true_until.unwrap().to_string(), "1.2.1");
+    assert_eq!(
+        serde_json::to_value(&edited.provenance).unwrap(),
+        serde_json::to_value(&original.provenance).unwrap(),
+        "provenance is kept unless explicitly changed"
+    );
+    assert_eq!(edited.confidence, original.confidence);
+    assert_eq!(ws.snapshot().unwrap().facts.len(), 2);
+
+    assert_eq!(
+        ws.save_alias(None, &mira, "Cadet Kanzaki", "", "", "formal")
+            .unwrap_err(),
+        "Known from needs a position (b.c.s)"
+    );
+    ws.save_alias(None, &mira, "Cadet Kanzaki", "1.1.1", "1.2.1", "formal")
+        .unwrap();
+    let alias = &ws.snapshot().unwrap().aliases[0];
+    assert_eq!(
+        (alias.name.as_str(), alias.known_until.unwrap().to_string()),
+        ("Cadet Kanzaki", "1.2.1".to_string())
+    );
+}
+
+/// The #92 workflow from canon to divergence review, and
+/// DivergenceReview "explains that only fix-it forks track a reference
+/// source", "compares through compare_divergences and labels reference vs
+/// fix-it sides", "records an intentional decision with the exact row
+/// versions and compared identities", "refuses to record without a written
+/// reason", "shows a recorded decision as stale when the compared versions
+/// drifted", "refreshes the comparison after manual canon fact changes" and
+/// "identifies each compared subject and entity object by its own names and
+/// exposes exact citation notes"; divergenceStore "starts idle with no
+/// report", "compare moves idle→ready and stores the report", "record
+/// replaces the report with the fresh one", "a failed compare keeps the
+/// previous report and surfaces the error".
+#[test]
+fn a_fix_it_fork_keeps_its_source_and_reviews_its_divergences() {
+    use byron_studio::DivergenceKind;
+    let (dir, mut ws, mira, rank, citation) = reference_project();
+    let source = ws.project_path().unwrap().to_string();
+
+    // A reference project has nothing to compare with.
+    assert!(!ws.is_fix_it());
+    assert!(ws.divergences().report.is_none());
+    assert!(ws.compare_divergences().is_err());
+    assert!(ws.divergences().report.is_none());
+
+    // Fork it. The fork is a fix-it project that remembers its source, and
+    // the source is left exactly as it was.
+    let fork = dir.path().join("fix.byron");
+    ws.fork_project(fork.to_str().unwrap(), "The Fix").unwrap();
+    assert!(ws.is_fix_it());
+    let info = &ws.snapshot().unwrap().project;
+    assert_eq!(
+        (info.kind.as_str(), info.source_path.as_deref()),
+        ("fix_it", Some(source.as_str()))
+    );
+    assert!(
+        ws.divergences().report.is_none(),
+        "a new project starts with no report"
+    );
+
+    ws.compare_divergences().unwrap();
+    let report = ws.divergences().report.clone().unwrap();
+    assert_eq!(report.source_path, source);
+    assert_eq!(report.source_title, "The Source");
+    assert_eq!(report.rows.len(), 2);
+    assert!(report
+        .rows
+        .iter()
+        .all(|r| matches!(r.kind, DivergenceKind::Unchanged)));
+
+    // The fix: Mira is no cadet here. The review shows it against the
+    // source, with names (not ids) and the source's citation.
+    ws.save_fact(&FactInput {
+        id: Some(rank.clone()),
+        subject: mira.clone(),
+        predicate: "rank".into(),
+        object: "captain".into(),
+        true_from: "1.1.1".into(),
+        revealed_at: "1.1.1".into(),
+        note: "my change: she is promoted before the story starts".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+    ws.compare_divergences().unwrap();
+    let report = ws.divergences().report.clone().unwrap();
+    let row = report.rows.iter().find(|r| r.fact_id == rank).unwrap();
+    assert!(matches!(row.kind, DivergenceKind::Changed));
+    assert_eq!(row.source_labels.as_ref().unwrap().subject, "Mira");
+    assert_eq!(row.source.as_ref().unwrap().note, citation);
+    assert!(row.decision.is_none());
+    let ship_row = report.rows.iter().find(|r| r.fact_id != rank).unwrap();
+    assert!(matches!(ship_row.kind, DivergenceKind::Unchanged));
+    assert_eq!(
+        ship_row
+            .source_labels
+            .as_ref()
+            .unwrap()
+            .object_entity
+            .as_deref(),
+        Some("Halcyon")
+    );
+
+    // A decision needs a reason, and records the versions it was taken on.
+    assert_eq!(
+        ws.decide_divergence(&rank, true, "   ").unwrap_err(),
+        "Write why this difference is or is not intentional"
+    );
+    assert!(ws
+        .divergences()
+        .report
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .all(|r| r.decision.is_none()));
+    ws.decide_divergence(&rank, true, "The premise of the fix-it.")
+        .unwrap();
+    let decided = ws.divergences().report.clone().unwrap();
+    let decision = decided
+        .rows
+        .iter()
+        .find(|r| r.fact_id == rank)
+        .unwrap()
+        .decision
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (decision.status.as_str(), decision.stale),
+        ("accepted", false)
+    );
+    assert_eq!(decision.reason, "The premise of the fix-it.");
+    assert_eq!(decision.source_path, source);
+    assert_eq!(decision.working_version, row.working_version);
+
+    // The canon was not changed by deciding.
+    let fact = ws
+        .snapshot()
+        .unwrap()
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap()
+        .clone();
+    assert!(matches!(&fact.object, byron_studio::FactObject::Literal(o) if o == "captain"));
+
+    // Change the fact again: the old decision is shown as stale.
+    ws.save_fact(&FactInput {
+        id: Some(rank.clone()),
+        subject: mira,
+        predicate: "rank".into(),
+        object: "admiral".into(),
+        true_from: "1.1.1".into(),
+        revealed_at: "1.1.1".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+    ws.compare_divergences().unwrap();
+    let stale = ws.divergences().report.clone().unwrap();
+    let decision = stale
+        .rows
+        .iter()
+        .find(|r| r.fact_id == rank)
+        .unwrap()
+        .decision
+        .clone()
+        .unwrap();
+    assert!(decision.stale);
+    assert_eq!(
+        decision.reason, "The premise of the fix-it.",
+        "its history is kept"
+    );
+
+    // The source project still says cadet.
+    ws.open_project(&source).unwrap();
+    let fact = ws
+        .snapshot()
+        .unwrap()
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap()
+        .clone();
+    assert!(matches!(&fact.object, byron_studio::FactObject::Literal(o) if o == "cadet"));
+    assert!(
+        ws.divergences().report.is_none(),
+        "the report belonged to the fork"
+    );
+}
+
+// ---- translatorReturnStore.test.ts, TranslatorReturnPanel.test.tsx ----------
+
+/// The Housecat round trip on the author side, through the model: export a
+/// kit, a translator-side producer writes a returns file from it, the
+/// author imports and decides.
+///
+/// translatorReturnStore "loads the typed list bound to the open project",
+/// "imports through the bound command, hydrates the snapshot and refreshes
+/// statuses", "decides through the bound command and refreshes the list",
+/// "keeps a failed import visible with working reset", "surfaces a failed
+/// decision and keeps working reset", "a successful mutation clears the
+/// error (store-level M4)" and "drops the old project list at the store
+/// level without React cleanup"; TranslatorReturnPanel "lists pending notes
+/// with their text, target and derived status", "keeps decided notes
+/// visible as history, separated from pending", "resolves a pending note
+/// through the bound typed command", "imports through the typed command
+/// with the project binding and shows the report", "saves unsaved prose
+/// before importing (confirmed-save guard)", "shows a failed import as a
+/// visible error and keeps the typed path" and "clears an old import error
+/// after a successful decision".
+#[test]
+fn translator_returns_are_imported_reviewed_and_decided() {
+    use byron_formats::returns::{write_translator_notes, TranslatorNoteRow};
+    use byron_studio::translator_returns::TranslatorTargetStatus;
+    let (dir, mut ws, _mira, rank, _) = reference_project();
+    ws.create_scene("Arrival", 1, 1).unwrap();
+    let scene = ws.scenes()[0].id.clone();
+    assert!(ws.open_scene(&scene));
+    ws.edit("Cadet Mira reported aboard the Halcyon.");
+    assert!(ws.save());
+    assert!(ws.translator_returns().notes.is_empty());
+
+    // The translator's side: nothing but the kit folder.
+    let kit_dir = dir.path().join("kit");
+    ws.export_kit_through(
+        "translator",
+        &KitBound::ThroughChapter(1),
+        kit_dir.to_str().unwrap(),
+    )
+    .unwrap();
+    let kit = byron_formats::read_kit(&kit_dir).unwrap();
+    let returns = dir.path().join("returns.jsonl");
+    write_translator_notes(
+        &returns,
+        &[
+            TranslatorNoteRow::for_fact(
+                "hc-1",
+                kit.fact(&rank).unwrap(),
+                "Rank, or job title? 階級?",
+            ),
+            TranslatorNoteRow::for_chunk(
+                "hc-2",
+                &kit.chunks().next().unwrap().id,
+                "Which ship is this?",
+            ),
+        ],
+    )
+    .unwrap();
+
+    // A bad file is refused, shown, and imports nothing.
+    let bad = dir.path().join("bad.jsonl");
+    std::fs::write(&bad, "not json\n").unwrap();
+    let error = ws
+        .import_translator_notes(bad.to_str().unwrap())
+        .unwrap_err();
+    assert_eq!(
+        ws.translator_returns().error.as_deref(),
+        Some(error.as_str())
+    );
+    assert!(ws.translator_returns().notes.is_empty());
+
+    // Unsaved prose is saved before the import; the import clears the error.
+    ws.edit("Cadet Mira reported aboard the Halcyon. She was early.");
+    ws.import_translator_notes(returns.to_str().unwrap())
+        .unwrap();
+    assert_eq!(ws.desk().save_state, SaveState::Clean);
+    let state = ws.translator_returns().clone();
+    assert_eq!(state.error, None);
+    let report = state.imported.unwrap();
+    assert_eq!(
+        (report.total, report.imported, report.duplicates),
+        (2, 2, 0)
+    );
+    assert_eq!(state.notes.len(), 2);
+    assert!(
+        state.notes.iter().all(|n| n.decision.is_none()),
+        "notes arrive pending"
+    );
+    let fact_note = state
+        .notes
+        .iter()
+        .find(|n| n.record.note_id == "hc-1")
+        .unwrap();
+    assert_eq!(fact_note.record.note, "Rank, or job title? 階級?");
+    assert_eq!(fact_note.target_status, TranslatorTargetStatus::Verified);
+    // The chunk the note points at was edited by the save above, so the
+    // note keeps its target but it no longer resolves.
+    let chunk_note = state
+        .notes
+        .iter()
+        .find(|n| n.record.note_id == "hc-2")
+        .unwrap();
+    assert_eq!(chunk_note.target_status, TranslatorTargetStatus::Missing);
+    // Importing wrote no canon.
+    assert_eq!(ws.snapshot().unwrap().facts.len(), 2);
+
+    // Replaying the file imports nothing new.
+    ws.import_translator_notes(returns.to_str().unwrap())
+        .unwrap();
+    let report = ws.translator_returns().imported.unwrap();
+    assert_eq!((report.imported, report.duplicates), (0, 2));
+    assert_eq!(ws.translator_returns().notes.len(), 2);
+
+    // Decide one: it stays visible as history, the other stays pending.
+    let id = fact_note.proposal_id.clone();
+    ws.decide_translator_note(&id, true).unwrap();
+    let notes = &ws.translator_returns().notes;
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        notes.iter().find(|n| n.proposal_id == id).unwrap().decision,
+        Some("accepted")
+    );
+    assert_eq!(notes.iter().filter(|n| n.decision.is_none()).count(), 1);
+
+    // Deciding it again is refused and shown; a later success clears that.
+    let refused = ws.decide_translator_note(&id, false).unwrap_err();
+    assert_eq!(
+        ws.translator_returns().error.as_deref(),
+        Some(refused.as_str())
+    );
+    let other = chunk_note.proposal_id.clone();
+    ws.decide_translator_note(&other, false).unwrap();
+    assert_eq!(ws.translator_returns().error, None);
+    assert_eq!(
+        ws.translator_returns()
+            .notes
+            .iter()
+            .find(|n| n.proposal_id == other)
+            .unwrap()
+            .decision,
+        Some("rejected")
+    );
+
+    // The fact is edited afterwards: the decided note shows that too.
+    ws.save_fact(&FactInput {
+        id: Some(rank.clone()),
+        subject: ws
+            .snapshot()
+            .unwrap()
+            .facts
+            .iter()
+            .find(|f| f.id.as_str() == rank)
+            .unwrap()
+            .subject
+            .as_str()
+            .to_string(),
+        predicate: "rank".into(),
+        object: "ensign".into(),
+        true_from: "1.1.1".into(),
+        revealed_at: "1.1.1".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+    ws.refresh_translator_notes();
+    assert_eq!(
+        ws.translator_returns()
+            .notes
+            .iter()
+            .find(|n| n.proposal_id == id)
+            .unwrap()
+            .target_status,
+        TranslatorTargetStatus::Edited
+    );
+
+    // Notes belong to their project.
+    let other_project = dir.path().join("other.byron");
+    ws.create_project(other_project.to_str().unwrap(), "Other", "original")
+        .unwrap();
+    assert!(ws.translator_returns().notes.is_empty());
+    assert!(ws.translator_returns().imported.is_none());
+}

@@ -1,0 +1,238 @@
+# Porting Byron from Tauri and React to the Slint shell
+
+GOAL step 2. This file is the checklist: what is built, what each of the
+435 frontend tests maps to, and what the Slint shell does not give us.
+`docs/goal-status.md` has the dated evidence.
+
+## Shape of the port
+
+```
+crates/byron-core, byron-formats, byron-studio, …   domain (unchanged)
+crates/byron-app                                    application services and UI state, no shell
+    session, provider, recovery, translator_returns, divergences   moved out of src-tauri
+    workspace                                       the snapshot and the Desk state machine
+src-tauri                                           50 one-line adapters over byron-app (to be deleted)
+app/                                                the Slint app; its own Cargo workspace
+    ui/app.slint                                    layout and bindings only
+    src/main.rs                                     callbacks call the workspace, then sync the window
+    src/selftest.rs                                 --selftest: drives the real window
+```
+
+Three rules hold it together.
+
+1. **State lives in Rust, in `byron-app`.** A Slint file declares
+   properties and callbacks and decides nothing. That keeps the behaviour
+   testable with `cargo test` in the root workspace, without building
+   Slint, Skia or wgpu.
+2. **`app/` is a separate Cargo workspace.** The jethaForge shell requires
+   it of itself for the same reason: the library crates and their gates do
+   not pull in the UI stack. Build it with
+   `cargo build --manifest-path app/Cargo.toml`.
+3. **The Tauri crate stays until parity.** Its 66 integration tests now run
+   against `byron-app` through the adapters, so they keep pinning the
+   services while the UI is rebuilt.
+
+Pins: jethaForge `b5d03a5` (branch `slint/text-tools`, jethaForge PR #66,
+not merged yet) and the `jethac/slint` fork at `f40541c`. Both are in
+`app/Cargo.toml`; the Slint revision and feature list must match the ones
+in jethaForge's `crates/tools-frontend-slint/Cargo.toml`.
+
+## Calls are synchronous, and what that removes
+
+The React stores and panels spent much of their code, and 51 of their tests, on one
+problem: a backend call is asynchronous, so its reply can arrive after the
+author has typed more, switched scene, or closed the project. In the Slint
+app a call into `byron-app` is a function call on the UI thread. A save has
+finished by the time the next key is handled. So there is no save in
+flight, nothing to coalesce, no late completion, and no session epoch.
+
+Those 51 tests are marked "does not apply" below, with the reason. They are
+not dropped silently, and the rule each one protected still holds for a
+simpler reason. If a call is ever moved off the UI thread (a slow publish,
+a kit export), the same care comes back for that call.
+
+The provider calls are the exception: they are network calls and stay
+asynchronous, with their request identity and cancellation, in
+`byron_app::provider`.
+
+## Status by area
+
+| Area | React | Slint app | Model in `byron-app` |
+|---|---|---|---|
+| Launcher: create, open | `App.tsx` | Built | `workspace` |
+| Fork, close | `App.tsx` | Built (fork is in the Canon panel) | `workspace` |
+| Desk: scenes, editor, save, guards | `DeskPanel`, `editorStore` | Built | `workspace` |
+| Draft recovery on the active scene | `DeskPanel`, `editorStore` | Built | `workspace` |
+| Recovered drafts of other scenes | `DeskPanel` | Not started | Not started |
+| Markers from a selection | `DeskPanel`, `MarkerLinkFields` | Not started | Services only |
+| Plan context on the Desk | `PlanContext` | Not started | Not started |
+| Canon | `CanonPanel`, `lib/canon` | Entities and facts built; aliases, entity editing and the Reader preview not | `workspace` (same extent) |
+| Ledger | `LedgerPanel`, `lib/threadLifecycle` | Not started | Services only |
+| Map (plan, phases) | `MapPanel`, `PlanLinkEditor` | Not started | Services only |
+| Divergence review | `DivergenceReview`, `divergenceStore` | Built | `workspace` |
+| Translator returns | `TranslatorReturnPanel`, `translatorReturnStore` | Built | `workspace` |
+| Queue (findings, proposals) | `QueuePanel` | Not started | Services only |
+| Kits and publishing | `KitsPanel` | Built | `workspace` |
+| Checkpoints and restore | `CheckpointHistory` | Built | `workspace` |
+| Providers (assistance) | `ProvidersPanel`, `providerStore` | Not started | Services only |
+| Docked panels, saved layouts | `registry`, jethaForge React | Not started (one fixed layout) | — |
+
+"Services only" means the backend functions exist in `byron-app` and are
+tested through `src-tauri/tests`, but the view state the React store held
+(selection, form state, filters) has no Rust model yet.
+
+## The 435 frontend tests
+
+"Ported" means a Rust test asserts the same behaviour and names the
+frontend test in its doc comment. Counts are per `it(...)`.
+
+| File | Tests | Ported | Does not apply | Left |
+|---|---|---|---|---|
+| `stores/editorStore.test.ts` | 17 | 13 | 4 | 0 |
+| `stores/editorStore.recovery.test.ts` | 25 | 12 | 7 | 6 |
+| `stores/editorStore.saveOrigin.test.ts` | 12 | 3 | 8 | 1 |
+| `panels/DeskPanel.discardSwitch.test.tsx` | 3 | 3 | 0 | 0 |
+| `panels/DeskPanel.test.tsx` | 16 | 5 | 0 | 11 |
+| `panels/DeskPanel.recovery.test.tsx` | 7 | 3 | 0 | 4 |
+| `App.test.tsx` | 13 | 2 | 0 | 11 |
+| `panels/CheckpointHistory.restore.test.tsx` | 13 | 5 | 8 | 0 |
+| `panels/CheckpointHistory.identity.test.tsx` | 5 | 3 | 0 | 2 |
+| `panels/KitsPanel.test.tsx` | 27 | 20 | 3 | 4 |
+| `panels/CanonPanel.test.tsx` | 24 | 11 | 0 | 13 |
+| `panels/DivergenceReview.test.tsx` | 13 | 7 | 3 | 3 |
+| `stores/divergenceStore.test.ts` | 14 | 4 | 7 | 3 |
+| `stores/translatorReturnStore.test.ts` | 21 | 7 | 9 | 5 |
+| `panels/TranslatorReturnPanel.test.tsx` | 11 | 7 | 2 | 2 |
+| All 26 other files | 214 | 0 | 0 | 214 |
+| **Total** | **435** | **105** | **51** | **279** |
+
+All 105 are in `crates/byron-app/tests/workspace.rs` (36 Rust tests; several
+carry more than one frontend test). They run against a real project and a
+real journal on disk, where the frontend tests ran against a fake IPC.
+
+### Does not apply (51)
+
+| File | Tests | Why |
+|---|---|---|
+| `editorStore.test.ts` | "keeps a newer draft dirty when the save resolves after more typing"; "does not let a stale save result cross into another open project"; "coalesces a second save during flight and persists the newest draft"; "blocks the navigation guards while a save is in flight" | A save cannot be in flight. |
+| `editorStore.recovery.test.ts` | "newer typing during an in-flight save is journaled immediately after it"; "a queued post-save write never targets another scene after navigation"; "a journal completion after reset lands the entry but cannot leak its token into a fresh session"; "a late journal failure after reset and same-scope reopen cannot flip the new session (M-A)"; "a late successful discard for a previous scene cannot hide the current scene offer (M-B)"; "a refused late discard for a previous scene cannot replace the current scene offer (M-B)"; "a late successful discard after reset and same-scope reopen cannot hide the reopened offer (M-B/M-A)" | Journal writes are not queued and cannot complete late. |
+| `editorStore.saveOrigin.test.ts` | The eight "a late save failure…" and "a late SUCCESSFUL save…" tests | A save reply cannot arrive after a navigation, a project switch, a close or a reopen. |
+| `CheckpointHistory.restore.test.tsx` | The eight tests about a delayed or stale restore, checkpoint or pending-changes reply after a project switch | A restore, a checkpoint and a diff have finished before the project can change. |
+| `KitsPanel.test.tsx` | "does not run the operation when a newer draft outlives the awaited save"; "aborts the operation when the project switches during the save"; "aborts the operation when the scene switches during the save" | The save before an operation has finished before anything else can happen. |
+| `DivergenceReview.test.tsx`, `divergenceStore.test.ts` | The ten tests about a pending comparison or a delayed record reply: unmounting, switching project, replies out of order, a dropped reply | A comparison and a decision have finished before the project can change. |
+| `translatorReturnStore.test.ts`, `TranslatorReturnPanel.test.tsx` | The eleven tests about an import, decision or list reply that arrives after a project switch, out of order, or overtaking another request | An import, a decision and a list have finished before anything else can happen. |
+
+### Left in the files already started (65)
+
+- `editorStore.recovery.test.ts` (6): the compare-and-swap retry after a
+  stale generation; `reset` leaving journal entries in place; a discard
+  after an earlier write moved the generation; the token after a cleanup
+  (M1); re-recording a moved base (M2); refusing to restore another scene's
+  record. The code paths for the first, third and last exist in
+  `workspace.rs` without a dedicated test; M1 and M2 concern the cached
+  generation token, which the model does not keep (it reads the generation
+  before every write).
+- `editorStore.saveOrigin.test.ts` (1): "the cleanup-resynced token variant
+  also skips the clean enqueue".
+- `DeskPanel.test.tsx` (11): the default scene numbers; "typing marks the
+  draft dirty", "Ctrl+S saves the scene explicitly" and the accessible save
+  error, which the self-test exercises on the real window but no
+  `cargo test` does; and the seven marker-annotation tests.
+- `DeskPanel.recovery.test.tsx` (4): the conflict notice when the saved
+  scene changed (the text is shown, untested), and the three tests about
+  other scenes' recovered drafts.
+- `CanonPanel.test.tsx` (13): the entity list and per-entity fact view; the
+  Reader-position preview (2), which must use the Rust scope predicate;
+  pre-story positions; alias windows and alias editing (3); entity
+  editing; extracted provenance shown as preserved; reclassifying
+  provenance; in-world date, confidence and known-by; canon editing beside
+  the review.
+- `DivergenceReview.test.tsx` (3) and `divergenceStore.test.ts` (3): a
+  copied decision against a different reference; a failed comparison
+  keeping the earlier report; keeping the reason after a refusal (done in
+  the app, untested in `cargo test`); a failed record; clearing; refusing
+  rows of another project (the check exists, untested).
+- `translatorReturnStore.test.ts` (5) and `TranslatorReturnPanel.test.tsx`
+  (2): refusing to refresh or import with no project open; a failed list
+  keeping the earlier notes; a read after a failed change keeping the
+  error; the same-path close and reopen; separating notes from other
+  queue content (there is no Queue panel yet); a refused decision as a
+  visible alert (shown in the app, untested in `cargo test`).
+- `KitsPanel.test.tsx` (4): the format selector as a control; importing a
+  manuscript (the call exists, untested); publishing Markdown to a fresh
+  destination as its own case; loading the history when the panel opens.
+- `CheckpointHistory.identity.test.tsx` (2): reloading history when the
+  open project changes (it happens in `adopt_project`; no dedicated test),
+  and surfacing a real history failure as an error.
+- `App.test.tsx` (11): create and open by kind, fork, close and its
+  failure, restore on boot, the panel registry, notebook capture, the
+  status line.
+
+## Running the app
+
+```
+cargo build --manifest-path app/Cargo.toml
+cargo run   --manifest-path app/Cargo.toml -- --selftest <empty dir>
+```
+
+`--selftest` opens the real window, creates a scratch project in the given
+directory, and drives it: create scenes, type with real key events, check
+the journal, the unsaved-work prompt, Ctrl+S, a Unicode save / close /
+reopen, discard-and-switch, the checkpoint workflow (record, pending changes,
+restore as a copy), scoped kit export and diff, and publishing. It writes `report.txt` and a screenshot per
+step, and exits non-zero if a step fails. It keeps its journal in the
+scratch directory and never touches the author's.
+
+Jetha's rule for this goal (2026-11-23): nothing is left as "needs a
+person". Each check a person would have done becomes an automated test:
+
+- The synthetic author workflow from #92 becomes further `--selftest`
+  steps, driven through the real window, as the panels it needs are built.
+- Japanese IME input and what a screen reader reads from the Desk are
+  tested with the shared harness the jethaForge lane is building (it
+  drives the real IME and NVDA against an app window). The Desk joins it
+  when the harness exists.
+- The Linux build and self-test run in CI.
+
+Today the self-test has 20 steps. Its last step is the author's half of
+the Housecat round trip: it exports a kit, plays the translator with the
+shared reader and writer, imports the returns file through the panel and
+decides the note. The steps cover every step of the #92 workflow on the
+real window: canon with citations, the source-preserving
+fix-it fork, Unicode prose save and reopen, the divergence review, scoped
+kit export and kit diff, Markdown, HTML and DOCX publishing, and checkpoint
+restore. It runs on Windows only so far, on a debug build.
+
+## Changes to behaviour made during the port
+
+- **Kit bounds are given as the author means them.** A Reader or Translator
+  kit is bounded by a position, and prose is compared by chunk position
+  (`b.c.s.p`), so the scene's own number (`1.1.1`) as a bound exported none
+  of that scene. The Kits panel now asks for "through a scene" or "through
+  a chapter", resolves it to the bound just after the last possible chunk,
+  and shows the resolved bound with a scene and chunk count before
+  exporting. An exact position is still available as the advanced choice,
+  and a bound that would contain no prose is flagged. Position ordering
+  and the scope predicates are unchanged. Tests:
+  `a_kit_through_a_scene_includes_all_of_it_and_nothing_after` and
+  `a_kit_through_a_chapter_stops_at_the_chapter_end`.
+- **Pending changes show which lines were added and removed.** The patch
+  had lost its `+` and `-` markers.
+- **Shortcuts keep working after a project opens.** The control that had
+  the focus (a launcher field or button) disappears when the project
+  opens, and a window with no focused item receives no keys. The app now
+  moves the focus to the workspace. Found by the self-test, when Ctrl+4
+  did nothing after creating a project.
+
+## What the Slint shell does not give us
+
+From the jethaForge spike (`docs/slint-text-tools.md` there). Each one is a
+decision for Byron, not something to patch in jethaForge from here.
+
+| Gap | Effect on Byron | Plan |
+|---|---|---|
+| Typing cost grows with scene length: about 9 ms per key at 2,000 words, 17 at 4,000, 25 to 45 at 6,000, 95 at 12,000 | Long scenes will feel slow | Accept for now. If it bites before the fork is fixed, split the editor by scene section. |
+| Setting an editor's text from code clears its undo history | Restoring a recovered draft, or accepting a suggestion, cannot be undone with Ctrl+Z | `App::sync` only sets the text when it differs. Restore keeps the previous text in the journal and the saved scene; an explicit Undo for model-made edits is still to do. |
+| No click or hover on a mark inside an editor | Marker links are followed from the keyboard (`mark_at`) or from a list beside the editor | Design the marker UI around a list. |
+| No spell check, no find and replace, no editor context menu | The webview gave these for free | Ask jethaForge; not blocking. |
+| The real IME and a screen reader have not been exercised; Linux was not run | Byron needs Linux and Windows | Automated: the jethaForge IME and NVDA harness for the Desk, and a Linux build with the self-test in CI. |
