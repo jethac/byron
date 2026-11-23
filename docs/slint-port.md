@@ -145,9 +145,18 @@ reopen, and discard-and-switch. It writes `report.txt` and a screenshot per
 step, and exits non-zero if a step fails. It keeps its journal in the
 scratch directory and never touches the author's.
 
-It is a machine driving the window. It is not the "launched and used by a
-person" that GOAL asks for, and it is not the synthetic author workflow
-from #92, most of which needs panels that are not ported.
+Jetha's rule for this goal (2026-11-23): nothing is left as "needs a
+person". Each check a person would have done becomes an automated test:
+
+- The synthetic author workflow from #92 becomes further `--selftest`
+  steps, driven through the real window, as the panels it needs are built.
+- Japanese IME input and what a screen reader reads from the Desk are
+  tested with the shared harness the jethaForge lane is building (it
+  drives the real IME and NVDA against an app window). The Desk joins it
+  when the harness exists.
+- The Linux build and self-test run in CI.
+
+Today the self-test covers the launcher and the Desk only.
 
 ## What the Slint shell does not give us
 
@@ -160,4 +169,4 @@ decision for Byron, not something to patch in jethaForge from here.
 | Setting an editor's text from code clears its undo history | Restoring a recovered draft, or accepting a suggestion, cannot be undone with Ctrl+Z | `App::sync` only sets the text when it differs. Restore keeps the previous text in the journal and the saved scene; an explicit Undo for model-made edits is still to do. |
 | No click or hover on a mark inside an editor | Marker links are followed from the keyboard (`mark_at`) or from a list beside the editor | Design the marker UI around a list. |
 | No spell check, no find and replace, no editor context menu | The webview gave these for free | Ask jethaForge; not blocking. |
-| Real IME and a screen reader were not tried by a person; Linux was not run | Byron needs Linux and Windows | Needs a person, and a Linux build. |
+| The real IME and a screen reader have not been exercised; Linux was not run | Byron needs Linux and Windows | Automated: the jethaForge IME and NVDA harness for the Desk, and a Linux build with the self-test in CI. |
