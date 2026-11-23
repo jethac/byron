@@ -1,0 +1,483 @@
+//! The Desk state machine, against the real backend (a project on disk and
+//! a real draft journal in a temporary directory).
+//!
+//! These are the behaviours of the React app's `editorStore` and Desk panel
+//! tests, ported. Each test names the frontend test it carries over. Tests
+//! about a save "in flight" have no port: calls are synchronous here, so
+//! the interleavings they exercised cannot occur (see the module docs of
+//! `byron_app::workspace`).
+
+use byron_app::recovery::{self, DraftJournalState};
+use byron_app::session;
+use byron_app::workspace::{SaveState, Workspace};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    ws: Workspace,
+    s1: String,
+    s2: String,
+}
+
+/// A project with two saved scenes: S1 at 1.1.1 and S2 at 1.1.2.
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = DraftJournalState::open(dir.path().join("journal"));
+    let mut ws = Workspace::new(journal);
+    ws.create_project(
+        dir.path().join("series.byron").to_str().unwrap(),
+        "Series",
+        "original",
+    )
+    .unwrap();
+    ws.create_scene("Two", 1, 2).unwrap();
+    ws.create_scene("One", 1, 1).unwrap();
+    let ids: Vec<String> = ws.scenes().iter().map(|s| s.id.clone()).collect();
+    let (s1, s2) = (ids[0].clone(), ids[1].clone());
+    assert!(ws.open_scene(&s1));
+    ws.edit("Saved one.");
+    assert!(ws.save());
+    assert!(ws.open_scene(&s2));
+    ws.edit("  Saved two — 東京 🌊\n\n  second paragraph  ");
+    assert!(ws.save());
+    assert!(ws.open_scene(&s1));
+    Fixture {
+        _dir: dir,
+        ws,
+        s1,
+        s2,
+    }
+}
+
+fn journal_entry(ws: &Workspace, scene: &str) -> Option<String> {
+    recovery::journal_read(
+        ws.project_path().unwrap().to_string(),
+        scene.to_string(),
+        ws.journal(),
+    )
+    .unwrap()
+    .map(|r| r.draft)
+}
+
+/// Make the next save fail: the backend has no open project any more.
+fn break_backend(ws: &Workspace) {
+    session::close_series(ws.studio()).unwrap();
+}
+
+fn mend_backend(ws: &Workspace) {
+    session::open_series(ws.project_path().unwrap().to_string(), ws.studio()).unwrap();
+}
+
+// ---- editorStore.test.ts ---------------------------------------------------
+
+/// "lists scenes in reading order and opens one on click" (DeskPanel) and
+/// "starts clean after openScene".
+#[test]
+fn scenes_are_in_reading_order_and_a_scene_opens_clean() {
+    let f = fixture();
+    let titles: Vec<&str> = f.ws.scenes().iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["One", "Two"]);
+    let desk = f.ws.desk();
+    assert_eq!(desk.active_scene.as_deref(), Some(f.s1.as_str()));
+    assert_eq!(desk.active_title, "One");
+    assert_eq!(desk.draft, "Saved one.");
+    assert_eq!(desk.saved_text, "Saved one.");
+    assert_eq!(desk.save_state, SaveState::Clean);
+    assert!(!f.ws.is_dirty());
+}
+
+/// "editing marks the draft dirty".
+#[test]
+fn editing_marks_the_draft_dirty() {
+    let mut f = fixture();
+    f.ws.edit("Saved one. More.");
+    assert_eq!(f.ws.desk().draft, "Saved one. More.");
+    assert_eq!(f.ws.desk().save_state, SaveState::Dirty);
+    assert_eq!(f.ws.desk().saved_text, "Saved one.");
+}
+
+/// "a failed save keeps the text and surfaces an error" and "a failed save
+/// also blocks navigation".
+#[test]
+fn a_failed_save_keeps_the_text_surfaces_the_error_and_blocks_navigation() {
+    let mut f = fixture();
+    f.ws.edit("Unsaved prose.");
+    break_backend(&f.ws);
+    assert!(!f.ws.save());
+    let desk = f.ws.desk();
+    assert_eq!(desk.draft, "Unsaved prose.");
+    assert_eq!(desk.save_state, SaveState::Error);
+    assert_eq!(desk.save_error.as_deref(), Some("No project open"));
+    assert!(f.ws.is_dirty());
+
+    let s2 = f.s2.clone();
+    assert!(!f.ws.try_navigate(&s2));
+    assert_eq!(f.ws.desk().pending_navigation.as_deref(), Some(s2.as_str()));
+    assert_eq!(f.ws.desk().draft, "Unsaved prose.");
+}
+
+/// "a failed save can be retried and then succeeds" and "a successful save
+/// clears the dirty state".
+#[test]
+fn a_failed_save_can_be_retried_and_then_succeeds() {
+    let mut f = fixture();
+    f.ws.edit("Second try.");
+    break_backend(&f.ws);
+    assert!(!f.ws.save());
+    mend_backend(&f.ws);
+    assert!(f.ws.save());
+    let desk = f.ws.desk();
+    assert_eq!(desk.save_state, SaveState::Clean);
+    assert_eq!(desk.save_error, None);
+    assert_eq!(desk.saved_text, "Second try.");
+}
+
+/// "installs the returned snapshot into the project store".
+#[test]
+fn a_save_installs_the_backend_snapshot() {
+    let mut f = fixture();
+    f.ws.edit("Snapshot text.");
+    assert!(f.ws.save());
+    let scene =
+        f.ws.snapshot()
+            .unwrap()
+            .scenes
+            .iter()
+            .find(|s| s.id == f.s1)
+            .unwrap();
+    assert_eq!(scene.text, "Snapshot text.");
+    // And it is really on disk: a fresh open reads the same text.
+    let reopened =
+        session::open_series(f.ws.project_path().unwrap().to_string(), f.ws.studio()).unwrap();
+    assert_eq!(
+        reopened.scenes.iter().find(|s| s.id == f.s1).unwrap().text,
+        "Snapshot text."
+    );
+}
+
+/// "blocks navigation while dirty and records the intent", "allows
+/// navigation when clean" and "openScene refuses to clobber unsaved work".
+#[test]
+fn navigation_is_blocked_while_dirty_and_allowed_when_clean() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    assert!(f.ws.try_navigate(&s2));
+    assert_eq!(f.ws.desk().pending_navigation, None);
+
+    f.ws.edit("Dirty.");
+    assert!(!f.ws.try_navigate(&s2));
+    assert_eq!(f.ws.desk().pending_navigation.as_deref(), Some(s2.as_str()));
+
+    f.ws.cancel_navigation();
+    assert!(!f.ws.open_scene(&s2));
+    assert_eq!(f.ws.desk().active_scene.as_deref(), Some(f.s1.as_str()));
+    assert_eq!(f.ws.desk().draft, "Dirty.");
+    assert_eq!(f.ws.desk().pending_navigation.as_deref(), Some(s2.as_str()));
+}
+
+/// "cancelNavigation keeps the current scene and draft" and "switching
+/// scenes with unsaved work asks for confirmation and can keep the draft".
+#[test]
+fn cancelling_a_blocked_navigation_keeps_the_scene_and_the_draft() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    f.ws.edit("Keep me.");
+    assert!(!f.ws.open_scene(&s2));
+    f.ws.cancel_navigation();
+    let desk = f.ws.desk();
+    assert_eq!(desk.pending_navigation, None);
+    assert_eq!(desk.active_scene.as_deref(), Some(f.s1.as_str()));
+    assert_eq!(desk.draft, "Keep me.");
+    assert_eq!(desk.save_state, SaveState::Dirty);
+}
+
+/// "confirmNavigation switches to the target scene and loads its saved text
+/// as the base", "confirming the navigation discards and switches", and
+/// DeskPanel.discardSwitch "after Discard-and-switch the target editor
+/// shows the exact saved text and title".
+#[test]
+fn confirming_a_blocked_navigation_loads_the_targets_exact_saved_text() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    f.ws.edit("Abandoned.");
+    f.ws.flush_journal();
+    assert_eq!(journal_entry(&f.ws, &f.s1).as_deref(), Some("Abandoned."));
+
+    assert!(!f.ws.open_scene(&s2));
+    assert!(f.ws.confirm_navigation());
+    let desk = f.ws.desk();
+    assert_eq!(desk.active_scene.as_deref(), Some(s2.as_str()));
+    assert_eq!(desk.active_title, "Two");
+    assert_eq!(desk.draft, "  Saved two — 東京 🌊\n\n  second paragraph  ");
+    assert_eq!(desk.saved_text, desk.draft);
+    assert_eq!(desk.save_state, SaveState::Clean);
+    assert_eq!(desk.pending_navigation, None);
+    // The abandoned draft is gone from the journal: the author decided.
+    assert_eq!(journal_entry(&f.ws, &f.s1), None);
+    // The origin scene's saved prose is untouched.
+    let s1 =
+        f.ws.snapshot()
+            .unwrap()
+            .scenes
+            .iter()
+            .find(|s| s.id == f.s1)
+            .unwrap();
+    assert_eq!(s1.text, "Saved one.");
+}
+
+/// DeskPanel.discardSwitch "typing after the discard switch saves the full
+/// target prose on the correct base".
+#[test]
+fn typing_after_a_discard_switch_saves_onto_the_targets_own_text() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    f.ws.edit("Abandoned.");
+    assert!(!f.ws.open_scene(&s2));
+    assert!(f.ws.confirm_navigation());
+    let typed = format!("{}!", f.ws.desk().draft);
+    f.ws.edit(&typed);
+    assert!(f.ws.save());
+    let scenes = &f.ws.snapshot().unwrap().scenes;
+    assert_eq!(
+        scenes.iter().find(|s| s.id == s2).unwrap().text,
+        "  Saved two — 東京 🌊\n\n  second paragraph  !"
+    );
+    assert_eq!(
+        scenes.iter().find(|s| s.id == f.s1).unwrap().text,
+        "Saved one."
+    );
+}
+
+/// "confirmNavigation without the target in the snapshot refuses and keeps
+/// the origin draft" and DeskPanel.discardSwitch "a target scene missing
+/// from the snapshot refuses the switch and keeps the origin draft".
+#[test]
+fn a_missing_navigation_target_refuses_and_keeps_the_origin_draft() {
+    let mut f = fixture();
+    f.ws.edit("Still here.");
+    f.ws.flush_journal();
+    assert!(!f.ws.try_navigate("no-such-scene"));
+    assert!(!f.ws.confirm_navigation());
+    let desk = f.ws.desk();
+    assert_eq!(desk.active_scene.as_deref(), Some(f.s1.as_str()));
+    assert_eq!(desk.draft, "Still here.");
+    assert_eq!(desk.save_state, SaveState::Dirty);
+    assert_eq!(desk.pending_navigation, None);
+    // Nothing was discarded.
+    assert_eq!(journal_entry(&f.ws, &f.s1).as_deref(), Some("Still here."));
+}
+
+/// The guards App.tsx applied before fork, close and opening another
+/// project ("asks before forking while the editor holds unsaved prose").
+#[test]
+fn project_transitions_are_refused_while_the_desk_is_dirty() {
+    let mut f = fixture();
+    let path = f.ws.project_path().unwrap().to_string();
+    f.ws.edit("Unsaved.");
+    assert!(f.ws.close_project().unwrap_err().contains("unsaved scene"));
+    assert!(f
+        .ws
+        .open_project(&path)
+        .unwrap_err()
+        .contains("unsaved scene"));
+    let fork = f._dir.path().join("fork.byron");
+    assert!(f
+        .ws
+        .fork_project(fork.to_str().unwrap(), "Fork")
+        .unwrap_err()
+        .contains("unsaved scene"));
+    assert!(!fork.exists());
+    assert_eq!(f.ws.desk().draft, "Unsaved.");
+
+    // "Discard and continue": an explicit decision, then the fork goes on.
+    f.ws.discard_draft();
+    assert_eq!(f.ws.desk().draft, "Saved one.");
+    assert!(!f.ws.is_dirty());
+    f.ws.fork_project(fork.to_str().unwrap(), "Fork").unwrap();
+    assert_ne!(f.ws.project_path().unwrap(), path);
+    assert_eq!(f.ws.desk().active_scene, None);
+}
+
+// ---- DeskPanel.test.tsx: scene creation ------------------------------------
+
+/// "refuses non-positive positions for writing scenes" and "creates a scene
+/// at explicitly typed positive numbers".
+#[test]
+fn scene_positions_start_at_one() {
+    let mut f = fixture();
+    assert_eq!(
+        f.ws.create_scene("Zero", 0, 1).unwrap_err(),
+        "Chapter and scene numbers start at 1"
+    );
+    assert_eq!(
+        f.ws.create_scene("Zero", 1, 0).unwrap_err(),
+        "Chapter and scene numbers start at 1"
+    );
+    assert_eq!(f.ws.scenes().len(), 2);
+    f.ws.create_scene("Later", 3, 2).unwrap();
+    let last = *f.ws.scenes().last().unwrap();
+    assert_eq!(
+        (last.title.as_str(), last.position.to_string()),
+        ("Later", "1.3.2".to_string())
+    );
+}
+
+// ---- editorStore.recovery.test.ts / DeskPanel.recovery.test.tsx -------------
+
+/// "journals the newest draft" and "an editor back at its base journals
+/// nothing".
+#[test]
+fn the_newest_draft_is_journaled_and_a_draft_equal_to_its_base_is_not() {
+    let mut f = fixture();
+    assert!(!f.ws.journal_due());
+    f.ws.edit("a");
+    f.ws.edit("ab — 東京");
+    assert!(f.ws.journal_due());
+    f.ws.flush_journal();
+    assert!(!f.ws.journal_due());
+    assert_eq!(journal_entry(&f.ws, &f.s1).as_deref(), Some("ab — 東京"));
+
+    // Typed back to the saved text: no clear-capable write is made, the
+    // earlier entry stays until a save or an explicit discard.
+    f.ws.edit("Saved one.");
+    f.ws.flush_journal();
+    assert_eq!(journal_entry(&f.ws, &f.s1).as_deref(), Some("ab — 東京"));
+}
+
+/// "a confirmed save clears exactly the confirmed version".
+#[test]
+fn a_clean_save_removes_the_journal_entry_for_the_saved_text() {
+    let mut f = fixture();
+    f.ws.edit("To be saved.");
+    f.ws.flush_journal();
+    assert!(journal_entry(&f.ws, &f.s1).is_some());
+    assert!(f.ws.save());
+    assert_eq!(journal_entry(&f.ws, &f.s1), None);
+    assert_eq!(f.ws.desk().journal_error, None);
+}
+
+/// "a failed save never clears the journal and journals the newest draft".
+#[test]
+fn a_failed_save_journals_the_draft_at_once_and_clears_nothing() {
+    let mut f = fixture();
+    f.ws.edit("Not journaled yet.");
+    break_backend(&f.ws);
+    assert!(!f.ws.save());
+    // No timer has fired, and the draft is already durable.
+    assert_eq!(
+        journal_entry(&f.ws, &f.s1).as_deref(),
+        Some("Not journaled yet.")
+    );
+}
+
+/// "a failed save on a clean editor never erases an undecided crash draft".
+#[test]
+fn a_failed_save_on_a_clean_editor_leaves_an_offered_draft_alone() {
+    let mut f = fixture();
+    f.ws.edit("Crash draft.");
+    f.ws.flush_journal();
+    // Simulate the crash: a new session on the same project and journal.
+    let path = f.ws.project_path().unwrap().to_string();
+    let mut ws = Workspace::new(DraftJournalState::open(f._dir.path().join("journal")));
+    ws.open_project(&path).unwrap();
+    assert!(ws.open_scene(&f.s1));
+    assert_eq!(ws.desk().recovery.as_ref().unwrap().draft, "Crash draft.");
+    assert_eq!(ws.desk().save_state, SaveState::Clean);
+
+    break_backend(&ws);
+    assert!(!ws.save());
+    assert_eq!(journal_entry(&ws, &f.s1).as_deref(), Some("Crash draft."));
+    assert_eq!(ws.desk().recovery.as_ref().unwrap().draft, "Crash draft.");
+}
+
+/// "offers explicit restore and discard for a recovered draft on the active
+/// scene", "restoreRecovery applies the draft and stays dirty".
+#[test]
+fn a_recovered_draft_is_offered_and_restoring_it_stays_dirty_until_saved() {
+    let mut f = fixture();
+    f.ws.edit("  Recovered — 東京\n");
+    f.ws.flush_journal();
+    let path = f.ws.project_path().unwrap().to_string();
+    let mut ws = Workspace::new(DraftJournalState::open(f._dir.path().join("journal")));
+    ws.open_project(&path).unwrap();
+
+    // Not offered on another scene.
+    assert!(ws.open_scene(&f.s2));
+    assert!(ws.desk().recovery.is_none());
+
+    assert!(ws.open_scene(&f.s1));
+    let offer = ws.desk().recovery.clone().expect("offer");
+    assert_eq!(offer.draft, "  Recovered — 東京\n");
+    assert_eq!(offer.base_text, "Saved one.");
+    assert_eq!(ws.desk().draft, "Saved one.", "nothing is applied silently");
+
+    ws.restore_recovery();
+    assert_eq!(ws.desk().draft, "  Recovered — 東京\n");
+    assert_eq!(ws.desk().save_state, SaveState::Dirty);
+    assert!(ws.desk().recovery.is_none());
+    // Still durable until saved.
+    assert_eq!(
+        journal_entry(&ws, &f.s1).as_deref(),
+        Some("  Recovered — 東京\n")
+    );
+    assert!(ws.save());
+    assert_eq!(journal_entry(&ws, &f.s1), None);
+}
+
+/// "discarding from the banner removes exactly that entry".
+#[test]
+fn discarding_an_offered_draft_removes_exactly_that_entry() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    f.ws.edit("Draft one.");
+    f.ws.flush_journal();
+    assert!(!f.ws.open_scene(&s2));
+    f.ws.cancel_navigation();
+    // A second scene's entry, written directly.
+    recovery::journal_record(
+        f.ws.project_path().unwrap().to_string(),
+        s2.clone(),
+        "Draft two.".into(),
+        "base".into(),
+        0,
+        f.ws.journal(),
+    )
+    .unwrap();
+
+    let path = f.ws.project_path().unwrap().to_string();
+    let mut ws = Workspace::new(DraftJournalState::open(f._dir.path().join("journal")));
+    ws.open_project(&path).unwrap();
+    assert!(ws.open_scene(&f.s1));
+    assert!(ws.desk().recovery.is_some());
+    ws.discard_recovery();
+    assert!(ws.desk().recovery.is_none());
+    assert_eq!(ws.desk().draft, "Saved one.");
+    assert_eq!(journal_entry(&ws, &f.s1), None);
+    assert_eq!(journal_entry(&ws, &s2).as_deref(), Some("Draft two."));
+}
+
+/// "shows a persistent warning when the journal is unavailable and keeps
+/// editing".
+#[test]
+fn an_unavailable_journal_is_reported_and_never_blocks_editing_or_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    // A journal root that cannot be a directory: a regular file.
+    let blocked = dir.path().join("journal");
+    std::fs::write(&blocked, b"not a directory").unwrap();
+    let mut ws = Workspace::new(DraftJournalState::open(blocked));
+    ws.create_project(
+        dir.path().join("series.byron").to_str().unwrap(),
+        "Series",
+        "original",
+    )
+    .unwrap();
+    ws.create_scene("One", 1, 1).unwrap();
+    let id = ws.scenes()[0].id.clone();
+    assert!(ws.open_scene(&id));
+    ws.edit("Typed with no journal.");
+    ws.flush_journal();
+    assert!(ws.desk().journal_error.is_some());
+    assert_eq!(ws.desk().draft, "Typed with no journal.");
+    assert!(ws.save());
+    assert_eq!(ws.desk().save_state, SaveState::Clean);
+    assert_eq!(ws.desk().saved_text, "Typed with no journal.");
+}

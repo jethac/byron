@@ -5,6 +5,8 @@
 //! provider service ([`provider`]), the unsaved-draft journal and
 //! checkpoint restore ([`recovery`]), translator returns
 //! ([`translator_returns`]) and fix-it divergences ([`divergences`]).
+//! [`workspace`] is the UI state on top of them: the snapshot and the Desk's
+//! editor state machine, which a shell binds its widgets to.
 //!
 //! A shell is an adapter. It owns one [`session::StudioState`], one
 //! [`provider::ProviderState`] and one [`recovery::DraftJournalState`], and
@@ -18,3 +20,4 @@ pub mod recovery;
 pub mod runtime;
 pub mod session;
 pub mod translator_returns;
+pub mod workspace;
