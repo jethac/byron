@@ -24,6 +24,15 @@ jobs:
       RUSTUP_HOME: ${{ github.workspace }}/../rustup-home
     steps:
       - uses: actions/checkout@v4
+      # Checked first, so a missing package fails in seconds and not after
+      # the build.
+      - name: The runner has dbus and gnome-keyring for the keychain tests
+        run: |
+          missing=0
+          for tool in dbus-run-session gnome-keyring-daemon; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is not installed on the runner (packages: dbus, gnome-keyring)"; missing=1; }
+          done
+          exit $missing
       - name: Authenticate private shared-stack dependency
         shell: bash
         env:
@@ -47,7 +56,15 @@ jobs:
       # build in a target dir outside the checkout instead.
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --locked
+      # The keychain suite tests the real Secret Service and fails, on
+      # purpose, when there is none. A headless runner has no session bus,
+      # so give the tests a private one with an unlocked keyring.
+      - name: cargo test --workspace --locked (with a Secret Service)
+        run: |
+          dbus-run-session -- bash -c '
+            printf "%s" ci-keyring | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            cargo test --workspace --locked
+          '
 
   frontend:
     runs-on: [self-hosted, Linux, X64]
