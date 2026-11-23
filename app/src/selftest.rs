@@ -1,0 +1,391 @@
+//! `--selftest <dir>`: the real window, driven through a short author
+//! workflow against a scratch project.
+//!
+//! It is not a substitute for a person using the app. It proves that the
+//! built binary starts, that the window's callbacks reach the workspace,
+//! that keys typed into the editor arrive as text, and that what the window
+//! shows afterwards is what is on disk. Steps run on a timer so the window
+//! renders between them; each writes a line to `report.txt`, and
+//! screenshots are saved beside it.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use byron_app::recovery;
+use slint::platform::WindowEvent;
+use slint::{ComponentHandle, Model, SharedString, Timer, TimerMode};
+
+use crate::{App, DeskState};
+
+/// Prose with the things that have gone wrong before: leading and trailing
+/// whitespace, a blank line, CJK, an emoji outside the BMP.
+const UNICODE_SCENE: &str = "  The harbour — 東京の港 🌊\n\nSecond paragraph.  ";
+
+type Step = (&'static str, fn(&App, &Path) -> Result<String, String>);
+
+fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
+    if condition { Ok(()) } else { Err(what.into()) }
+}
+
+fn type_text(app: &App, text: &str) {
+    for ch in text.chars() {
+        let text: SharedString = ch.to_string().into();
+        app.window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        app.window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+}
+
+fn press(app: &App, key: slint::platform::Key, then: Option<char>) {
+    let key: SharedString = key.into();
+    app.window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+    if let Some(ch) = then {
+        let text: SharedString = ch.to_string().into();
+        app.window
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        app.window
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+    app.window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text: key });
+}
+
+fn scene_id(app: &App, title: &str) -> Result<SharedString, String> {
+    app.window
+        .get_scenes()
+        .iter()
+        .find(|row| row.title == title)
+        .map(|row| row.id)
+        .ok_or_else(|| format!("no scene titled {title} in the list"))
+}
+
+fn project_dir(dir: &Path) -> PathBuf {
+    dir.join("selftest.byron")
+}
+
+fn journal_draft(app: &App, scene: &str) -> Result<Option<String>, String> {
+    let ws = app.workspace.borrow();
+    let path = ws.project_path().ok_or("no project open")?.to_string();
+    Ok(recovery::journal_read(path, scene.to_string(), ws.journal())?.map(|record| record.draft))
+}
+
+const STEPS: &[Step] = &[
+    ("launcher is shown with no project", |app, _| {
+        check(!app.window.get_project_open(), "a project is open at start")?;
+        Ok("no project open".into())
+    }),
+    ("create a project from the launcher", |app, dir| {
+        let path = project_dir(dir);
+        app.window
+            .set_launcher_path(path.to_string_lossy().as_ref().into());
+        app.window.set_launcher_title("Self-test series".into());
+        app.window.invoke_create_project(
+            app.window.get_launcher_path(),
+            app.window.get_launcher_title(),
+            "fix_it".into(),
+        );
+        check(
+            app.window.get_project_open(),
+            format!("project did not open: {}", app.window.get_launcher_error()),
+        )?;
+        check(
+            path.join("byron.json").is_file(),
+            "byron.json was not written",
+        )?;
+        Ok(format!(
+            "{} ({})",
+            app.window.get_project_title(),
+            app.window.get_project_kind()
+        ))
+    }),
+    ("a scene at position zero is refused", |app, _| {
+        app.window
+            .invoke_create_scene("Zero".into(), "0".into(), "1".into());
+        check(
+            app.window.get_scene_error() == "Chapter and scene numbers start at 1",
+            format!("unexpected message: {}", app.window.get_scene_error()),
+        )?;
+        check(
+            app.window.get_scenes().row_count() == 0,
+            "a scene was created at chapter 0",
+        )?;
+        Ok(app.window.get_scene_error().to_string())
+    }),
+    ("add two scenes; the list is in reading order", |app, _| {
+        app.window
+            .invoke_create_scene("Harbour".into(), "1".into(), "2".into());
+        app.window
+            .invoke_create_scene("Arrival".into(), "1".into(), "1".into());
+        let titles: Vec<String> = app
+            .window
+            .get_scenes()
+            .iter()
+            .map(|row| format!("{} {}", row.position, row.title))
+            .collect();
+        check(
+            titles == ["1.1.1 Arrival", "1.1.2 Harbour"],
+            format!("scene list is {titles:?}"),
+        )?;
+        Ok(titles.join(", "))
+    }),
+    (
+        "open a scene and type into the editor with real key events",
+        |app, _| {
+            let id = scene_id(app, "Arrival")?;
+            app.window.invoke_select_scene(id.clone());
+            check(
+                app.window.get_active_scene() == id,
+                "the scene did not open",
+            )?;
+            check(
+                app.window.get_desk_state() == DeskState::Clean,
+                "a freshly opened scene is not clean",
+            )?;
+            app.window.invoke_focus_editor();
+            type_text(app, "She came in on the tide. 東京");
+            let shown = app.window.get_draft_text();
+            check(
+                shown == "She came in on the tide. 東京",
+                format!("editor shows {shown:?}"),
+            )?;
+            check(
+                app.workspace.borrow().desk().draft == shown.as_str(),
+                "the workspace draft differs from the editor",
+            )?;
+            check(
+                app.window.get_desk_state() == DeskState::Dirty,
+                "typing did not mark the scene dirty",
+            )?;
+            Ok(format!("{} words typed", app.window.get_draft_words()))
+        },
+    ),
+    (
+        "the unsaved draft reaches the journal after the debounce",
+        |app, _| {
+            let id = app.window.get_active_scene();
+            let journaled = journal_draft(app, &id)?;
+            check(
+                journaled.as_deref() == Some("She came in on the tide. 東京"),
+                format!("journal holds {journaled:?}"),
+            )?;
+            Ok("journaled".into())
+        },
+    ),
+    (
+        "switching scenes with unsaved work asks first; Keep editing keeps the draft",
+        |app, _| {
+            let other = scene_id(app, "Harbour")?;
+            let origin = app.window.get_active_scene();
+            app.window.invoke_select_scene(other);
+            check(
+                app.window.get_pending_navigation(),
+                "no confirmation was requested",
+            )?;
+            check(
+                app.window.get_pending_title() == "Harbour",
+                "the confirmation names the wrong scene",
+            )?;
+            check(
+                app.window.get_active_scene() == origin,
+                "the desk switched without a decision",
+            )?;
+            app.window.invoke_cancel_navigation();
+            check(
+                !app.window.get_pending_navigation(),
+                "the confirmation did not close",
+            )?;
+            check(
+                app.window.get_draft_text() == "She came in on the tide. 東京",
+                "the draft changed",
+            )?;
+            Ok("asked, kept".into())
+        },
+    ),
+    ("Ctrl+S saves through the shell's shortcut", |app, _| {
+        app.window.invoke_focus_editor();
+        press(app, slint::platform::Key::Control, Some('s'));
+        check(
+            app.window.get_desk_state() == DeskState::Clean,
+            format!("still {:?} after Ctrl+S", app.window.get_desk_state()),
+        )?;
+        let id = app.window.get_active_scene();
+        check(
+            journal_draft(app, &id)?.is_none(),
+            "the journal entry survived a clean save",
+        )?;
+        Ok("saved".into())
+    }),
+    (
+        "Unicode and whitespace survive save, close and reopen exactly",
+        |app, dir| {
+            let id = scene_id(app, "Harbour")?;
+            app.window.invoke_select_scene(id.clone());
+            check(
+                app.window.get_active_scene() == id,
+                "could not open the second scene",
+            )?;
+            app.window.set_draft_text(UNICODE_SCENE.into());
+            app.window.invoke_draft_edited(UNICODE_SCENE.into());
+            app.window.invoke_save();
+            check(
+                app.window.get_desk_state() == DeskState::Clean,
+                format!("save failed: {}", app.window.get_save_error()),
+            )?;
+            app.workspace.borrow_mut().close_project()?;
+            app.sync();
+            check(!app.window.get_project_open(), "the project did not close")?;
+            app.window
+                .invoke_open_project(project_dir(dir).to_string_lossy().as_ref().into());
+            check(
+                app.window.get_project_open(),
+                format!("reopen failed: {}", app.window.get_launcher_error()),
+            )?;
+            app.window.invoke_select_scene(id);
+            let shown = app.window.get_draft_text();
+            check(
+                shown == UNICODE_SCENE,
+                format!("after reopen the editor shows {shown:?}"),
+            )?;
+            let first = scene_id(app, "Arrival")?;
+            let saved = app
+                .workspace
+                .borrow()
+                .scenes()
+                .into_iter()
+                .find(|s| s.id == first.as_str())
+                .map(|s| s.text.clone());
+            check(
+                saved.as_deref() == Some("She came in on the tide. 東京"),
+                format!("first scene on disk is {saved:?}"),
+            )?;
+            Ok(format!("{} bytes round-tripped", UNICODE_SCENE.len()))
+        },
+    ),
+    (
+        "Discard and switch lands on the target's saved text",
+        |app, _| {
+            app.window.invoke_focus_editor();
+            type_text(app, "x");
+            check(
+                app.window.get_desk_state() == DeskState::Dirty,
+                "typing did not dirty the scene",
+            )?;
+            let target = scene_id(app, "Arrival")?;
+            app.window.invoke_select_scene(target.clone());
+            check(
+                app.window.get_pending_navigation(),
+                "no confirmation was requested",
+            )?;
+            app.window.invoke_confirm_navigation();
+            check(
+                app.window.get_active_scene() == target,
+                "the desk did not switch",
+            )?;
+            check(
+                app.window.get_draft_text() == "She came in on the tide. 東京",
+                format!("target shows {:?}", app.window.get_draft_text()),
+            )?;
+            check(
+                app.window.get_desk_state() == DeskState::Clean,
+                "the target is not clean",
+            )?;
+            let harbour = scene_id(app, "Harbour")?;
+            let saved = app
+                .workspace
+                .borrow()
+                .scenes()
+                .into_iter()
+                .find(|s| s.id == harbour.as_str())
+                .map(|s| s.text.clone());
+            check(
+                saved.as_deref() == Some(UNICODE_SCENE),
+                "the abandoned scene's saved text changed",
+            )?;
+            Ok("switched; abandoned scene untouched".into())
+        },
+    ),
+];
+
+fn screenshot(app: &App, dir: &Path, name: &str) -> Result<(), String> {
+    let snapshot = app
+        .window
+        .window()
+        .take_snapshot()
+        .map_err(|error| error.to_string())?;
+    let file = std::fs::File::create(dir.join(format!("{name}.png")))
+        .map_err(|error| error.to_string())?;
+    let mut encoder = png::Encoder::new(
+        std::io::BufWriter::new(file),
+        snapshot.width(),
+        snapshot.height(),
+    );
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(snapshot.as_bytes()))
+        .map_err(|error| error.to_string())
+}
+
+pub fn run(app: Rc<App>, dir: String, outcome: Rc<RefCell<Option<bool>>>) {
+    let dir = PathBuf::from(dir);
+    if project_dir(&dir).exists() {
+        let _ = std::fs::remove_dir_all(project_dir(&dir));
+    }
+    let _ = std::fs::remove_dir_all(dir.join("journal"));
+    std::fs::create_dir_all(&dir).expect("create the self-test directory");
+
+    let lines = Rc::new(RefCell::new(vec![format!(
+        "byron-studio self-test, {} steps",
+        STEPS.len()
+    )]));
+    let next = Rc::new(RefCell::new(0usize));
+    let failed = Rc::new(RefCell::new(0usize));
+    let timer = Rc::new(Timer::default());
+    let handle = timer.clone();
+    // Longer than the journal debounce, so a step sees the previous step's
+    // journal write.
+    timer.start(TimerMode::Repeated, Duration::from_millis(450), move || {
+        let index = *next.borrow();
+        if index < STEPS.len() {
+            let (name, step) = STEPS[index];
+            let line = match step(&app, &dir) {
+                Ok(detail) => format!("ok    {:>2}. {name}: {detail}", index + 1),
+                Err(error) => {
+                    *failed.borrow_mut() += 1;
+                    format!("FAIL  {:>2}. {name}: {error}", index + 1)
+                }
+            };
+            println!("{line}");
+            lines.borrow_mut().push(line);
+            if let Err(error) = screenshot(&app, &dir, &format!("{:02}", index + 1)) {
+                lines
+                    .borrow_mut()
+                    .push(format!("      screenshot failed: {error}"));
+            }
+            *next.borrow_mut() += 1;
+            return;
+        }
+        handle.stop();
+        let failures = *failed.borrow();
+        lines.borrow_mut().push(format!(
+            "{} of {} steps passed",
+            STEPS.len() - failures,
+            STEPS.len()
+        ));
+        let _ = std::fs::write(dir.join("report.txt"), lines.borrow().join("\n") + "\n");
+        *outcome.borrow_mut() = Some(failures == 0);
+        // Nothing is left unsaved by the last step, so the window may close.
+        let _ = slint::quit_event_loop();
+    });
+}

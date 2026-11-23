@@ -1,0 +1,321 @@
+// Byron on the jethaForge Slint shell.
+//
+// This file is layout and bindings only. Every piece of state shown here is
+// owned by `byron_app::workspace::Workspace` in Rust and pushed into the
+// properties below after each callback; nothing is decided in Slint.
+import { ListView } from "std-widgets.slint";
+import { Theme, WorkspaceShell, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption, ProseEditor } from "@jethaforge";
+// The globals and structs the Rust side drives.
+export { Theme, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame } from "@jethaforge";
+
+export struct SceneRow {
+    id: string,
+    title: string,
+    position: string,
+    words: int,
+}
+
+/// What the Desk shows about the draft. Mirrors `workspace::SaveState`.
+export enum DeskState { clean, dirty, error }
+
+component PaneTitle inherits Rectangle {
+    in property <string> text;
+    in property <string> hint;
+    height: 26px;
+    background: Theme.color.surface;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Label { text: root.text; font-size: 11px; font-weight: 650; }
+        Label { text: root.hint; font-size: 10px; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; horizontal-alignment: right; }
+    }
+}
+
+/// A full-width notice with up to two decisions. Used for the choices that
+/// must be explicit: a blocked scene switch, a recovered draft, a failed save.
+component Notice inherits Rectangle {
+    in property <string> message;
+    in property <string> detail;
+    in property <string> primary;
+    in property <string> secondary;
+    in property <bool> danger;
+    callback primary-clicked();
+    callback secondary-clicked();
+    background: Theme.color.surface-raised;
+    accessible-role: groupbox;
+    accessible-label: root.message;
+    Rectangle { x: 0; width: 3px; height: parent.height; background: root.danger ? Theme.color.danger : Theme.color.accent; }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Paragraph { text: root.message; font-size: 12px; font-weight: 600; }
+            if root.detail != "": Paragraph { text: root.detail; font-size: 11px; color: Theme.color.text-muted; }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+                if root.secondary != "": Button { text: root.secondary; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.secondary-clicked(); } }
+                if root.primary != "": Button { text: root.primary; variant: root.danger ? ButtonVariant.danger : ButtonVariant.primary; size: ControlSize.sm; clicked => { root.primary-clicked(); } }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits WorkspaceShell {
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    title-text: root.project-open ? "Byron — " + root.project-title : "Byron";
+    status: root.project-open ? [
+        root.project-kind,
+        root.active-scene == "" ? "No scene open" : root.active-title + ": " + root.draft-words + " words",
+        root.active-scene == "" ? "" : root.desk-state == DeskState.clean ? "Saved" : root.desk-state == DeskState.dirty ? "Unsaved changes" : "Save failed",
+        root.journal-error != "" ? "Draft recovery unavailable" : "",
+    ] : ["No project open"];
+
+    // ---- project
+    in property <bool> project-open;
+    in property <string> project-title;
+    in property <string> project-kind;
+    in property <string> project-path;
+    /// Launcher form.
+    in-out property <string> launcher-path;
+    in-out property <string> launcher-title;
+    in-out property <string> launcher-kind: "original";
+    in property <string> launcher-error;
+    callback browse-folder();
+    callback create-project(path: string, title: string, kind: string);
+    callback open-project(path: string);
+
+    // ---- scenes
+    in property <[SceneRow]> scenes;
+    in-out property <string> new-scene-title;
+    in-out property <string> new-scene-chapter: "1";
+    in-out property <string> new-scene-number: "1";
+    in property <string> scene-error;
+    callback select-scene(id: string);
+    callback create-scene(title: string, chapter: string, number: string);
+
+    // ---- desk
+    in property <string> active-scene;
+    in property <string> active-title;
+    in property <DeskState> desk-state;
+    in property <string> save-error;
+    in property <int> draft-words;
+    /// Title of the scene a blocked switch is waiting for; empty when none.
+    in property <string> pending-title;
+    in property <bool> pending-navigation;
+    /// A recovered draft is offered for the active scene.
+    in property <bool> recovery-offered;
+    in property <string> recovery-detail;
+    in property <string> journal-error;
+    in-out property <string> draft-text <=> editor.text;
+    callback draft-edited(text: string);
+    callback save();
+    callback confirm-navigation();
+    callback cancel-navigation();
+    callback restore-recovery();
+    callback discard-recovery();
+    callback dismiss-save-error();
+
+    public function focus-editor() { editor.focus-input(); }
+
+    Rectangle {
+    VerticalLayout {
+        visible: !root.project-open;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: 520px;
+                spacing: 12px;
+                Label { text: "Open or create a project"; font-size: 18px; font-weight: 650; }
+                Label {
+                    text: "A Byron project is a folder. Choose an existing project folder to open it, or an empty folder to create one.";
+                    width: 520px;
+                    font-size: 12px;
+                    color: Theme.color.text-muted;
+                   
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField {
+                        horizontal-stretch: 1;
+                        label: "Project folder";
+                        placeholder: "C:\\Writing\\my-series.byron";
+                        text <=> root.launcher-path;
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-folder(); } }
+                    }
+                }
+                TextField {
+                    label: "Title (for a new project)";
+                    placeholder: "Series title";
+                    text <=> root.launcher-title;
+                }
+                Select {
+                    label: "Kind (for a new project)";
+                    value <=> root.launcher-kind;
+                    options: [
+                        { value: "original", label: "Original work" },
+                        { value: "fix_it", label: "Fix-it fiction" },
+                        { value: "reference", label: "Reference canon" },
+                    ];
+                }
+                if root.launcher-error != "": Label {
+                    text: root.launcher-error;
+                    color: Theme.color.danger;
+                    font-size: 12px;
+                   
+                    accessible-role: text;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button {
+                        text: "Open";
+                        variant: ButtonVariant.outline;
+                        enabled: root.launcher-path != "";
+                        clicked => { root.open-project(root.launcher-path); }
+                    }
+                    Button {
+                        text: "Create";
+                        enabled: root.launcher-path != "" && root.launcher-title != "";
+                        clicked => { root.create-project(root.launcher-path, root.launcher-title, root.launcher-kind); }
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        visible: root.project-open;
+        // Scenes, in reading order.
+        VerticalLayout {
+            width: 280px;
+            PaneTitle { text: "Scenes"; hint: root.scenes.length + (root.scenes.length == 1 ? " scene" : " scenes"); }
+            ListView {
+                vertical-stretch: 1;
+                accessible-label: "Scenes, " + root.scenes.length + " rows";
+                for row[index] in root.scenes: Rectangle {
+                    height: 40px;
+                    background: row.id == root.active-scene ? Theme.color.accent-subtle : touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.position + " " + row.title + ", " + row.words + " words";
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.id == root.active-scene;
+                    accessible-action-default => { root.select-scene(row.id); }
+                    touch := TouchArea { clicked => { root.select-scene(row.id); } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Label { width: 52px; text: row.position; font-size: 10px; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
+                        Label { horizontal-stretch: 1; text: row.title == "" ? "Untitled" : row.title; overflow: elide; vertical-alignment: center; accessible-role: none; }
+                        Label { text: row.words; font-size: 10px; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 10px;
+                spacing: 8px;
+                TextField { label: "New scene"; placeholder: "Scene title"; text <=> root.new-scene-title; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { label: "Chapter"; text <=> root.new-scene-chapter; input-type: InputType.number; }
+                    TextField { label: "Scene"; text <=> root.new-scene-number; input-type: InputType.number; }
+                }
+                if root.scene-error != "": Paragraph { text: root.scene-error; color: Theme.color.danger; font-size: 11px; }
+                Button {
+                    text: "Add scene";
+                    variant: ButtonVariant.outline;
+                    enabled: root.new-scene-title != "";
+                    clicked => { root.create-scene(root.new-scene-title, root.new-scene-chapter, root.new-scene-number); }
+                }
+            }
+        }
+        Rectangle { width: 1px; background: Theme.color.border; }
+        // The Desk.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            PaneTitle {
+                text: root.active-scene == "" ? "Desk" : root.active-title == "" ? "Untitled" : root.active-title;
+                hint: root.active-scene == "" ? "Choose a scene to write" : "Ctrl+S save";
+            }
+            if root.pending-navigation: Notice {
+                message: "This scene has unsaved changes.";
+                detail: "Switching to “" + root.pending-title + "” without saving discards them.";
+                primary: "Discard and switch";
+                secondary: "Keep editing";
+                danger: true;
+                primary-clicked => { root.confirm-navigation(); }
+                secondary-clicked => { root.cancel-navigation(); }
+            }
+            if root.desk-state == DeskState.error: Notice {
+                message: "The scene was not saved. Your text is kept.";
+                detail: root.save-error;
+                primary: "Try again";
+                secondary: "Dismiss";
+                danger: true;
+                primary-clicked => { root.save(); }
+                secondary-clicked => { root.dismiss-save-error(); }
+            }
+            if root.recovery-offered: Notice {
+                message: "An unsaved draft of this scene was recovered.";
+                detail: root.recovery-detail;
+                primary: "Restore draft";
+                secondary: "Discard draft";
+                primary-clicked => { root.restore-recovery(); }
+                secondary-clicked => { root.discard-recovery(); }
+            }
+            if root.journal-error != "": Notice {
+                message: "Draft recovery is unavailable. You can keep writing and saving.";
+                detail: root.journal-error;
+            }
+            editor := ProseEditor {
+                vertical-stretch: 1;
+                visible: root.active-scene != "";
+                label: "Scene text";
+                placeholder: "Write the scene";
+                edited(text) => { root.draft-edited(text); }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                Label {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    font-size: 11px;
+                    color: root.desk-state == DeskState.error ? Theme.color.danger : Theme.color.text-muted;
+                    text: root.active-scene == "" ? "" : root.desk-state == DeskState.clean ? "All changes saved" : root.desk-state == DeskState.dirty ? "Unsaved changes" : "Save failed";
+                }
+                Button {
+                    text: "Save";
+                    size: ControlSize.sm;
+                    enabled: root.active-scene != "" && root.desk-state != DeskState.clean;
+                    clicked => { root.save(); }
+                }
+            }
+        }
+    }
+    }
+}

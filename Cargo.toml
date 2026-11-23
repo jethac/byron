@@ -11,6 +11,8 @@ members = [
     "crates/byron-app",
     "src-tauri",
 ]
+# The Slint desktop app is its own workspace (see app/Cargo.toml).
+exclude = ["app"]
 
 [workspace.package]
 edition = "2021"

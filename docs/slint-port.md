@@ -1,0 +1,163 @@
+# Porting Byron from Tauri and React to the Slint shell
+
+GOAL step 2. This file is the checklist: what is built, what each of the
+435 frontend tests maps to, and what the Slint shell does not give us.
+`docs/goal-status.md` has the dated evidence.
+
+## Shape of the port
+
+```
+crates/byron-core, byron-formats, byron-studio, …   domain (unchanged)
+crates/byron-app                                    application services and UI state, no shell
+    session, provider, recovery, translator_returns, divergences   moved out of src-tauri
+    workspace                                       the snapshot and the Desk state machine
+src-tauri                                           50 one-line adapters over byron-app (to be deleted)
+app/                                                the Slint app; its own Cargo workspace
+    ui/app.slint                                    layout and bindings only
+    src/main.rs                                     callbacks call the workspace, then sync the window
+    src/selftest.rs                                 --selftest: drives the real window
+```
+
+Three rules hold it together.
+
+1. **State lives in Rust, in `byron-app`.** A Slint file declares
+   properties and callbacks and decides nothing. That keeps the behaviour
+   testable with `cargo test` in the root workspace, without building
+   Slint, Skia or wgpu.
+2. **`app/` is a separate Cargo workspace.** The jethaForge shell requires
+   it of itself for the same reason: the library crates and their gates do
+   not pull in the UI stack. Build it with
+   `cargo build --manifest-path app/Cargo.toml`.
+3. **The Tauri crate stays until parity.** Its 66 integration tests now run
+   against `byron-app` through the adapters, so they keep pinning the
+   services while the UI is rebuilt.
+
+Pins: jethaForge `b5d03a5` (branch `slint/text-tools`, jethaForge PR #66,
+not merged yet) and the `jethac/slint` fork at `f40541c`. Both are in
+`app/Cargo.toml`; the Slint revision and feature list must match the ones
+in jethaForge's `crates/tools-frontend-slint/Cargo.toml`.
+
+## Calls are synchronous, and what that removes
+
+The React stores spent much of their code, and 19 of their tests, on one
+problem: a backend call is asynchronous, so its reply can arrive after the
+author has typed more, switched scene, or closed the project. In the Slint
+app a call into `byron-app` is a function call on the UI thread. A save has
+finished by the time the next key is handled. So there is no save in
+flight, nothing to coalesce, no late completion, and no session epoch.
+
+Those 19 tests are marked "does not apply" below, with the reason. They are
+not dropped silently, and the rule each one protected still holds for a
+simpler reason. If a call is ever moved off the UI thread (a slow publish,
+a kit export), the same care comes back for that call.
+
+The provider calls are the exception: they are network calls and stay
+asynchronous, with their request identity and cancellation, in
+`byron_app::provider`.
+
+## Status by area
+
+| Area | React | Slint app | Model in `byron-app` |
+|---|---|---|---|
+| Launcher: create, open | `App.tsx` | Built | `workspace` |
+| Fork, close | `App.tsx` | Close is an action; fork has no UI yet | `workspace` |
+| Desk: scenes, editor, save, guards | `DeskPanel`, `editorStore` | Built | `workspace` |
+| Draft recovery on the active scene | `DeskPanel`, `editorStore` | Built | `workspace` |
+| Recovered drafts of other scenes | `DeskPanel` | Not started | Not started |
+| Markers from a selection | `DeskPanel`, `MarkerLinkFields` | Not started | Services only |
+| Plan context on the Desk | `PlanContext` | Not started | Not started |
+| Canon | `CanonPanel`, `lib/canon` | Not started | Services only |
+| Ledger | `LedgerPanel`, `lib/threadLifecycle` | Not started | Services only |
+| Map (plan, phases) | `MapPanel`, `PlanLinkEditor` | Not started | Services only |
+| Queue, translator returns, divergences | `QueuePanel`, `TranslatorReturnPanel`, `DivergenceReview` | Not started | Services only |
+| Kits and publishing | `KitsPanel` | Not started | Services only |
+| Checkpoints and restore | `CheckpointHistory` | Not started | Services only |
+| Providers (assistance) | `ProvidersPanel`, `providerStore` | Not started | Services only |
+| Docked panels, saved layouts | `registry`, jethaForge React | Not started (one fixed layout) | — |
+
+"Services only" means the backend functions exist in `byron-app` and are
+tested through `src-tauri/tests`, but the view state the React store held
+(selection, form state, filters) has no Rust model yet.
+
+## The 435 frontend tests
+
+"Ported" means a Rust test asserts the same behaviour and names the
+frontend test in its doc comment. Counts are per `it(...)`.
+
+| File | Tests | Ported | Does not apply | Left |
+|---|---|---|---|---|
+| `stores/editorStore.test.ts` | 17 | 13 | 4 | 0 |
+| `stores/editorStore.recovery.test.ts` | 25 | 12 | 7 | 6 |
+| `stores/editorStore.saveOrigin.test.ts` | 12 | 3 | 8 | 1 |
+| `panels/DeskPanel.discardSwitch.test.tsx` | 3 | 3 | 0 | 0 |
+| `panels/DeskPanel.test.tsx` | 16 | 5 | 0 | 11 |
+| `panels/DeskPanel.recovery.test.tsx` | 7 | 3 | 0 | 4 |
+| `App.test.tsx` | 13 | 2 | 0 | 11 |
+| All 34 other files | 342 | 0 | 0 | 342 |
+| **Total** | **435** | **41** | **19** | **375** |
+
+All 41 are in `crates/byron-app/tests/workspace.rs` (21 Rust tests; several
+carry more than one frontend test). They run against a real project and a
+real journal on disk, where the frontend tests ran against a fake IPC.
+
+### Does not apply (19)
+
+| File | Tests | Why |
+|---|---|---|
+| `editorStore.test.ts` | "keeps a newer draft dirty when the save resolves after more typing"; "does not let a stale save result cross into another open project"; "coalesces a second save during flight and persists the newest draft"; "blocks the navigation guards while a save is in flight" | A save cannot be in flight. |
+| `editorStore.recovery.test.ts` | "newer typing during an in-flight save is journaled immediately after it"; "a queued post-save write never targets another scene after navigation"; "a journal completion after reset lands the entry but cannot leak its token into a fresh session"; "a late journal failure after reset and same-scope reopen cannot flip the new session (M-A)"; "a late successful discard for a previous scene cannot hide the current scene offer (M-B)"; "a refused late discard for a previous scene cannot replace the current scene offer (M-B)"; "a late successful discard after reset and same-scope reopen cannot hide the reopened offer (M-B/M-A)" | Journal writes are not queued and cannot complete late. |
+| `editorStore.saveOrigin.test.ts` | The eight "a late save failure…" and "a late SUCCESSFUL save…" tests | A save reply cannot arrive after a navigation, a project switch, a close or a reopen. |
+
+### Left in the files already started (33)
+
+- `editorStore.recovery.test.ts` (6): the compare-and-swap retry after a
+  stale generation; `reset` leaving journal entries in place; a discard
+  after an earlier write moved the generation; the token after a cleanup
+  (M1); re-recording a moved base (M2); refusing to restore another scene's
+  record. The code paths for the first, third and last exist in
+  `workspace.rs` without a dedicated test; M1 and M2 concern the cached
+  generation token, which the model does not keep (it reads the generation
+  before every write).
+- `editorStore.saveOrigin.test.ts` (1): "the cleanup-resynced token variant
+  also skips the clean enqueue".
+- `DeskPanel.test.tsx` (11): the default scene numbers; "typing marks the
+  draft dirty", "Ctrl+S saves the scene explicitly" and the accessible save
+  error, which the self-test exercises on the real window but no
+  `cargo test` does; and the seven marker-annotation tests.
+- `DeskPanel.recovery.test.tsx` (4): the conflict notice when the saved
+  scene changed (the text is shown, untested), and the three tests about
+  other scenes' recovered drafts.
+- `App.test.tsx` (11): create and open by kind, fork, close and its
+  failure, restore on boot, the panel registry, notebook capture, the
+  status line.
+
+## Running the app
+
+```
+cargo build --manifest-path app/Cargo.toml
+cargo run   --manifest-path app/Cargo.toml -- --selftest <empty dir>
+```
+
+`--selftest` opens the real window, creates a scratch project in the given
+directory, and drives it: create scenes, type with real key events, check
+the journal, the unsaved-work prompt, Ctrl+S, a Unicode save / close /
+reopen, and discard-and-switch. It writes `report.txt` and a screenshot per
+step, and exits non-zero if a step fails. It keeps its journal in the
+scratch directory and never touches the author's.
+
+It is a machine driving the window. It is not the "launched and used by a
+person" that GOAL asks for, and it is not the synthetic author workflow
+from #92, most of which needs panels that are not ported.
+
+## What the Slint shell does not give us
+
+From the jethaForge spike (`docs/slint-text-tools.md` there). Each one is a
+decision for Byron, not something to patch in jethaForge from here.
+
+| Gap | Effect on Byron | Plan |
+|---|---|---|
+| Typing cost grows with scene length: about 9 ms per key at 2,000 words, 17 at 4,000, 25 to 45 at 6,000, 95 at 12,000 | Long scenes will feel slow | Accept for now. If it bites before the fork is fixed, split the editor by scene section. |
+| Setting an editor's text from code clears its undo history | Restoring a recovered draft, or accepting a suggestion, cannot be undone with Ctrl+Z | `App::sync` only sets the text when it differs. Restore keeps the previous text in the journal and the saved scene; an explicit Undo for model-made edits is still to do. |
+| No click or hover on a mark inside an editor | Marker links are followed from the keyboard (`mark_at`) or from a list beside the editor | Design the marker UI around a list. |
+| No spell check, no find and replace, no editor context menu | The webview gave these for free | Ask jethaForge; not blocking. |
+| Real IME and a screen reader were not tried by a person; Linux was not run | Byron needs Linux and Windows | Needs a person, and a Linux build. |
