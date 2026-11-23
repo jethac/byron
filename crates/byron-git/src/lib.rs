@@ -15,6 +15,14 @@
 //! - Working data is sacred: checkpoints stage and commit, they never
 //!   reset, restore, force or delete anything.
 
+// Vendored libgit2 calls advapi32 (registry and file-owner lookups) on
+// Windows, but libgit2-sys 0.17 does not ask the linker for it. Binaries
+// that happen to pull advapi32 in through another crate link anyway; this
+// crate's own test binaries do not, so declare the dependency here.
+#[cfg(windows)]
+#[link(name = "advapi32")]
+extern "C" {}
+
 use std::path::Path;
 
 use git2::{Diff, DiffFormat, DiffOptions, IndexAddOption, Oid, Repository, Signature, Sort, Tree};
@@ -99,11 +107,40 @@ fn open_or_init(path: &Path) -> anyhow::Result<Repository> {
         "project path {} is not a directory",
         path.display()
     );
-    if path.join(".git").exists() {
-        Ok(Repository::open(path)?)
+    let repo = if path.join(".git").exists() {
+        Repository::open(path)?
     } else {
-        Ok(Repository::init(path)?)
+        Repository::init(path)?
+    };
+    keep_bytes_exact(&repo)?;
+    Ok(repo)
+}
+
+/// Make sure a checkpoint stores exactly the bytes on disk.
+///
+/// Git can rewrite line endings on the way into a commit: a user's global
+/// `core.autocrlf=true` (the Git for Windows default) turns CRLF into LF,
+/// and a global attributes file can do the same on any platform. A
+/// checkpoint is the author's prose, restored byte for byte, so both are
+/// switched off for this repository only: `core.autocrlf` is set to `false`
+/// in the repository's own config, and `.git/info/attributes`, which
+/// outranks every other attributes source, marks all paths as `-text`.
+/// Neither setting touches anything outside the project's `.git`.
+fn keep_bytes_exact(repo: &Repository) -> anyhow::Result<()> {
+    const ATTRIBUTES: &str =
+        "# Written by Byron: checkpoints store files byte for byte.\n* -text\n";
+
+    let mut config = repo.config()?.open_level(git2::ConfigLevel::Local)?;
+    if config.get_bool("core.autocrlf").ok() != Some(false) {
+        config.set_bool("core.autocrlf", false)?;
     }
+    let info = repo.path().join("info");
+    let attributes = info.join("attributes");
+    if std::fs::read_to_string(&attributes).ok().as_deref() != Some(ATTRIBUTES) {
+        std::fs::create_dir_all(&info)?;
+        std::fs::write(&attributes, ATTRIBUTES)?;
+    }
+    Ok(())
 }
 
 fn open_existing(path: &Path) -> anyhow::Result<Repository> {

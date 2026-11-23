@@ -79,6 +79,41 @@ Positions are the kit's `b.c.s[.p]` strings — the same encoding
 author-side fingerprints are byte-identical. A producer needs nothing
 but the kit file: no author store, no private fields.
 
+## Producing a return file (translator side)
+
+The format is defined once, in `byron_formats::returns`, and both sides use
+it: Byron's importer parses with `parse_translator_notes`, and a producer
+such as Housecat builds rows and writes them with `write_translator_notes`.
+A producer needs only the kit folder.
+
+```rust
+use byron_formats::kit::read_kit;
+use byron_formats::returns::{write_translator_notes, TranslatorNoteRow};
+
+let kit = read_kit(kit_dir)?;                       // read-only, no store
+let fact = kit.fact(fact_id).expect("fact in kit"); // a facts.jsonl row
+let chunk = kit.chunks().next().expect("a chunk");  // ids come from the reader
+
+write_translator_notes(out_path, &[
+    TranslatorNoteRow::for_fact("hc-1", fact, "Rank or job title?")
+        .with_source(serde_json::json!({"kit": "book-1-kit", "tool": "housecat"})),
+    TranslatorNoteRow::for_chunk("hc-2", &chunk.id, "Which boat is this?"),
+])?;
+```
+
+* `for_fact` attaches `expect.fact_fingerprint`, computed by
+  `fact_fingerprint_from_wire` from the kit row. That is the recipe below,
+  so nobody re-implements it.
+* `for_chunk` attaches no evidence. The chunk id must be the one
+  `read_kit` returned (chunk ids are derived, not stored in the kit; see
+  TDD §5.2).
+* The writer validates every row with the importer's rules, refuses a note
+  id used twice, and writes UTF-8 without a BOM, one compact JSON object per
+  line, `\n` line endings, through a temporary file renamed into place.
+* A note id is stable for the life of the note. Re-exporting the same notes
+  is a no-op on import. A note whose text or target changed needs a new id:
+  the same id with different content rejects the whole file.
+
 ## Import semantics
 
 * **Validation first, then one atomic transaction.** The whole file is

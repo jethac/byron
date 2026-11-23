@@ -1062,7 +1062,14 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
                     cmd: command.into(),
                     callback: CallbackFn(0),
                     error: CallbackFn(1),
-                    url: "tauri://localhost".parse().unwrap(),
+                    // The app origin a local webview reports: Windows serves it over http.
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
                     body: InvokeBody::Json(body),
                     headers: Default::default(),
                     invoke_key: INVOKE_KEY.into(),
@@ -1137,13 +1144,17 @@ fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
     // Assistance runs inside a project: origin identity is required and
     // verified against the actually open project.
     let project_dir = tempfile::tempdir().unwrap();
-    let project_path = project_dir.path().join("origin.byron");
-    invoke(
+    let created = invoke(
         &view,
         "create_series",
-        json!({ "path": project_path, "title": "Origin", "kind": "original" }),
+        json!({ "path": project_dir.path().join("origin.byron"), "title": "Origin", "kind": "original" }),
     )
     .unwrap();
+    // The origin a client echoes back is the path the snapshot reports (the
+    // canonical one), which is not always the path it asked to create: on
+    // Windows it gains a `\\?\` prefix, on macOS `/var` becomes `/private/var`.
+    let project_path =
+        std::path::PathBuf::from(created["project"]["path"].as_str().expect("project path"));
 
     let response = invoke(
         &view,
@@ -1256,7 +1267,14 @@ mod bound {
                     cmd: command.into(),
                     callback: CallbackFn(0),
                     error: CallbackFn(1),
-                    url: "tauri://localhost".parse().unwrap(),
+                    // The app origin a local webview reports: Windows serves it over http.
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
                     body: InvokeBody::Json(body),
                     headers: Default::default(),
                     invoke_key: INVOKE_KEY.into(),
@@ -1957,7 +1975,14 @@ fn delayed_response_cannot_be_captured_after_open_or_fork() {
                 cmd: "provider_execute".into(),
                 callback: CallbackFn(0),
                 error: CallbackFn(1),
-                url: "tauri://localhost".parse().unwrap(),
+                // The app origin a local webview reports: Windows serves it over http.
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
                 body: InvokeBody::Json(json!({ "request": request })),
                 headers: Default::default(),
                 invoke_key: INVOKE_KEY.into(),
@@ -2461,7 +2486,14 @@ fn duplicate_request_id_cannot_overwrite_an_active_request() {
                 cmd: "provider_execute".into(),
                 callback: CallbackFn(0),
                 error: CallbackFn(1),
-                url: "tauri://localhost".parse().unwrap(),
+                // The app origin a local webview reports: Windows serves it over http.
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
                 body: InvokeBody::Json(json!({ "request": request_for_thread })),
                 headers: Default::default(),
                 invoke_key: INVOKE_KEY.into(),
@@ -2623,7 +2655,14 @@ fn cancelled_identity_reuse_race_keeps_the_new_reservation_cancellable() {
                     cmd: "provider_execute".into(),
                     callback: CallbackFn(0),
                     error: CallbackFn(1),
-                    url: "tauri://localhost".parse().unwrap(),
+                    // The app origin a local webview reports: Windows serves it over http.
+                    url: if cfg!(windows) {
+                        "http://tauri.localhost"
+                    } else {
+                        "tauri://localhost"
+                    }
+                    .parse()
+                    .unwrap(),
                     body: InvokeBody::Json(json!({ "request": body })),
                     headers: Default::default(),
                     invoke_key: INVOKE_KEY.into(),

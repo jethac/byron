@@ -328,6 +328,8 @@ fn front_matter_position_rules_against_existing_store() {
     assert_eq!(scenes[0].text, "Revised.");
 }
 
+// Creating symlinks needs elevated rights on Windows; exercised on Unix.
+#[cfg(unix)]
 #[test]
 fn markdown_import_rejects_symlinked_files_and_directories() {
     let store = Store::open_memory().unwrap();
@@ -360,7 +362,9 @@ fn markdown_import_rejects_oversized_files_before_reading() {
     let ms = tmp.path().join("ms");
     let big = ms.join("big.md");
     write_file(&big, "# Big\n");
-    let f = std::fs::OpenOptions::new().append(true).open(&big).unwrap();
+    // `write`, not `append`: Windows refuses to resize through an
+    // append-only handle.
+    let f = std::fs::OpenOptions::new().write(true).open(&big).unwrap();
     f.set_len(byron_formats::import::MAX_FILE_BYTES + 1)
         .unwrap();
     drop(f);

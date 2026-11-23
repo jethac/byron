@@ -13,10 +13,26 @@ env:
 jobs:
   rust:
     runs-on: [self-hosted, Linux, X64]
+    # A hung step must not hold the only runner.
+    timeout-minutes: 60
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/../cargo-target
+      # A toolchain directory of this repository's own, kept beside the
+      # checkout like the target dir. The runner's shared ~/.rustup is used
+      # by other projects, and a half-removed target there
+      # (rust-std-thumbv6m-none-eabi) made every toolchain install fail.
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup-home
     steps:
       - uses: actions/checkout@v4
+      # Checked first, so a missing package fails in seconds and not after
+      # the build.
+      - name: The runner has dbus and gnome-keyring for the keychain tests
+        run: |
+          missing=0
+          for tool in dbus-run-session gnome-keyring-daemon; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is not installed on the runner (packages: dbus, gnome-keyring)"; missing=1; }
+          done
+          exit $missing
       - name: Authenticate private shared-stack dependency
         shell: bash
         env:
@@ -24,9 +40,10 @@ jobs:
           BYRON_SHARED_STACK_DEPLOY_KEY: ${{ secrets.BYRON_SHARED_STACK_DEPLOY_KEY }}
         run: bash scripts/configure-shared-stack-auth.sh
       - uses: actions/setup-node@v4
+        # No `cache: npm`: its post-job save to GitHub's cache service hung
+        # and held the only runner. The self-hosted runner keeps ~/.npm.
         with:
           node-version: 24
-          cache: npm
       # The desktop is part of the workspace. Tauri embeds these assets when
       # compiling its default custom-protocol feature, including clippy/tests.
       - run: npm ci
@@ -39,10 +56,19 @@ jobs:
       # build in a target dir outside the checkout instead.
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace --locked
+      # The keychain suite tests the real Secret Service and fails, on
+      # purpose, when there is none. A headless runner has no session bus,
+      # so give the tests a private one with an unlocked keyring.
+      - name: cargo test --workspace --locked (with a Secret Service)
+        run: |
+          dbus-run-session -- bash -c '
+            printf "%s" ci-keyring | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            cargo test --workspace --locked
+          '
 
   frontend:
     runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Authenticate private shared-stack dependency
@@ -52,9 +78,10 @@ jobs:
           BYRON_SHARED_STACK_DEPLOY_KEY: ${{ secrets.BYRON_SHARED_STACK_DEPLOY_KEY }}
         run: bash scripts/configure-shared-stack-auth.sh
       - uses: actions/setup-node@v4
+        # No `cache: npm`: its post-job save to GitHub's cache service hung
+        # and held the only runner. The self-hosted runner keeps ~/.npm.
         with:
           node-version: 24
-          cache: npm
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck

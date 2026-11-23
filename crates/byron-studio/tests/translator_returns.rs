@@ -1067,3 +1067,74 @@ fn entities_note_privacy_is_not_used_for_note_import() {
         "entity private notes never enter translator note payloads"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Producer boundary: the shared kit reader and returns writer (Housecat's
+// code path) against this importer
+// ---------------------------------------------------------------------------
+
+#[test]
+fn returns_written_from_a_kit_by_the_shared_producer_import_as_verified() {
+    use byron_formats::returns::{write_translator_notes, TranslatorNoteRow};
+
+    let (store, fact, chunk_id, _scene) = world();
+    let dir = tempfile::tempdir().unwrap();
+    let kit_dir = dir.path().join("translator-kit");
+    byron_formats::export_series(
+        &store,
+        &Scope::Translator {
+            upto: byron_studio::Position::end_of_chapter(1, 40),
+            redact: Default::default(),
+        },
+        &kit_dir,
+    )
+    .unwrap();
+
+    // Translator side: nothing but the kit folder. Chunk ids come from the
+    // store-free reader and must be the author store's ids.
+    let kit = byron_formats::read_kit(&kit_dir).unwrap();
+    let wire_fact = kit.fact(&fact.id.0).expect("fact in kit");
+    let kit_chunk = kit
+        .chunks()
+        .find(|c| c.id == chunk_id)
+        .expect("the reader derives the author-side chunk id");
+    let returns = dir.path().join("returns.jsonl");
+    write_translator_notes(
+        &returns,
+        &[
+            TranslatorNoteRow::for_fact("hc-fact", wire_fact, "Is this her rank or her job?")
+                .with_source(serde_json::json!({"kit": "translator-kit", "tool": "housecat"})),
+            TranslatorNoteRow::for_chunk("hc-chunk", &kit_chunk.id, "「boat」: 船 or 小舟?"),
+        ],
+    )
+    .unwrap();
+
+    // Author side.
+    let report = translator_returns::import_translator_notes(&store, &returns).unwrap();
+    assert_eq!(
+        (report.total, report.imported, report.duplicates),
+        (2, 2, 0)
+    );
+    for id in ["translator_note:hc-fact", "translator_note:hc-chunk"] {
+        assert_eq!(
+            view_by_id(&store, id).target_status,
+            TranslatorTargetStatus::Verified,
+            "{id}"
+        );
+    }
+    assert_eq!(
+        view_by_id(&store, "translator_note:hc-chunk").record.note,
+        "「boat」: 船 or 小舟?"
+    );
+
+    // Replay is a no-op; an author-side edit under the fact id is detected.
+    let replay = translator_returns::import_translator_notes(&store, &returns).unwrap();
+    assert_eq!((replay.imported, replay.duplicates), (0, 2));
+    let mut edited = fact.clone();
+    edited.object = byron_core::FactObject::Literal("boatswain".into());
+    store.insert_fact(&edited).unwrap();
+    assert_eq!(
+        view_by_id(&store, "translator_note:hc-fact").target_status,
+        TranslatorTargetStatus::Edited
+    );
+}
