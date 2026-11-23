@@ -169,6 +169,16 @@ impl App {
                 .unwrap_or_default()
                 .into(),
         );
+        let kits = ws.kits();
+        w.set_kit_error(kits.error.as_deref().unwrap_or_default().into());
+        w.set_diff_loaded(kits.diff.is_some());
+        let entries: Vec<SharedString> = kits
+            .diff
+            .iter()
+            .flatten()
+            .map(|e| format!("{} {}  {}", e.change, e.table, e.id).into())
+            .collect();
+        w.set_diff_entries(ModelRc::new(VecModel::from(entries)));
         w.set_pending_loaded(cp.pending.is_some());
         w.set_pending_changes(cp.pending.as_deref().unwrap_or_default().into());
         if !cp
@@ -213,6 +223,17 @@ impl App {
         self.journal_timer.stop();
         self.journal_timer
             .start(TimerMode::SingleShot, JOURNAL_DEBOUNCE, flush_callback());
+    }
+
+    /// Show what a Kits action did: the message on success, nothing on
+    /// failure (the error is in the model and shown beside it).
+    fn kit_done(&self, result: Result<(), String>, message: String) {
+        self.window.set_kit_message(if result.is_ok() {
+            message.into()
+        } else {
+            SharedString::default()
+        });
+        self.sync();
     }
 
     pub fn flush_journal(&self) {
@@ -305,6 +326,13 @@ fn commands() -> Rc<Commands> {
                 app.window.set_view("checkpoints".into());
             },
         ),
+        action(
+            "go.kits",
+            "Show Kits and publishing",
+            Some("Ctrl 3"),
+            "Go",
+            |app| app.window.set_view("kits".into()),
+        ),
     ];
     Rc::new(Commands::new(
         actions,
@@ -321,6 +349,7 @@ fn commands() -> Rc<Commands> {
                 vec![
                     MenuItem::of("go.desk"),
                     MenuItem::of("go.checkpoints"),
+                    MenuItem::of("go.kits"),
                     MenuItem::of("go.editor"),
                 ],
             ),
@@ -400,6 +429,74 @@ fn wire(app: &Rc<App>) {
     w.on_restore_recovery(|| with_app(|app| app.act(|ws| ws.restore_recovery())));
     w.on_discard_recovery(|| with_app(|app| app.act(|ws| ws.discard_recovery())));
     w.on_dismiss_save_error(|| with_app(|app| app.act(|ws| ws.clear_error())));
+
+    w.on_export_kit(|scope, upto, out| {
+        with_app(|app| {
+            let result = app
+                .workspace
+                .borrow_mut()
+                .export_kit(&scope, &upto, out.trim());
+            app.kit_done(result, format!("Exported to {}", out.trim()));
+        })
+    });
+    w.on_publish(|format, out| {
+        with_app(|app| {
+            let result = app.workspace.borrow_mut().publish(&format, out.trim());
+            app.kit_done(result, format!("Published to {}", out.trim()));
+        })
+    });
+    w.on_import_kit(|path, manuscript| {
+        with_app(|app| {
+            let result = app.workspace.borrow_mut().import(path.trim(), manuscript);
+            let summary = app
+                .workspace
+                .borrow()
+                .kits()
+                .imported
+                .as_ref()
+                .map(|r| {
+                    format!(
+                        "Imported {} scenes, {} facts, {} entities",
+                        r.scenes, r.facts, r.entities
+                    )
+                })
+                .unwrap_or_default();
+            app.kit_done(result, summary);
+        })
+    });
+    w.on_diff_kits(|a, b| {
+        with_app(|app| {
+            let result = app.workspace.borrow_mut().diff_kits(a.trim(), b.trim());
+            let count = app
+                .workspace
+                .borrow()
+                .kits()
+                .diff
+                .as_ref()
+                .map(Vec::len)
+                .unwrap_or(0);
+            app.kit_done(result, format!("{count} differences"));
+        })
+    });
+    w.on_browse_into(|field| {
+        with_app(|app| {
+            let Some(folder) = rfd::FileDialog::new()
+                .set_title("Choose a folder")
+                .pick_folder()
+            else {
+                return;
+            };
+            let folder: SharedString = folder.to_string_lossy().as_ref().into();
+            match field.as_str() {
+                "kit-out" => app.window.set_kit_out(folder),
+                "publish-out" => app.window.set_publish_out(folder),
+                "import-path" => app.window.set_import_path(folder),
+                "diff-a" => app.window.set_diff_a(folder),
+                "diff-b" => app.window.set_diff_b(folder),
+                _ => {}
+            }
+        })
+    });
 
     w.on_record_checkpoint(|message| {
         with_app(|app| {

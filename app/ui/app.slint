@@ -154,6 +154,27 @@ export component AppWindow inherits WorkspaceShell {
     callback browse-restore-destination();
     callback restore-checkpoint(id: string, destination: string);
 
+    // ---- kits
+    in-out property <string> kit-scope: "translator";
+    in-out property <string> kit-upto;
+    in-out property <string> kit-out;
+    in-out property <string> publish-format: "markdown";
+    in-out property <string> publish-out;
+    in-out property <string> import-path;
+    in-out property <string> diff-a;
+    in-out property <string> diff-b;
+    in property <string> kit-message;
+    in property <string> kit-error;
+    in property <bool> diff-loaded;
+    in property <[string]> diff-entries;
+    callback export-kit(scope: string, upto: string, out: string);
+    callback publish(format: string, out: string);
+    callback import-kit(path: string, manuscript: bool);
+    callback diff-kits(a: string, b: string);
+    /// Fill one of the folder fields from a native picker: "kit-out",
+    /// "publish-out", "import-path", "diff-a" or "diff-b".
+    callback browse-into(field: string);
+
     Rectangle {
     VerticalLayout {
         visible: !root.project-open;
@@ -279,6 +300,96 @@ export component AppWindow inherits WorkspaceShell {
         // The main area shows one panel at a time.
         Rectangle {
         horizontal-stretch: 1;
+        // Kits and publishing.
+        VerticalLayout {
+            visible: root.view == "kits";
+            PaneTitle { text: "Kits and publishing"; hint: "Unsaved prose is saved first · Ctrl+1 back to the Desk"; }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 10px;
+                Label { text: "Export a kit"; font-size: 13px; font-weight: 650; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select {
+                        width: 190px;
+                        label: "Scope";
+                        value <=> root.kit-scope;
+                        options: [
+                            { value: "translator", label: "Translator kit" },
+                            { value: "reader", label: "Reader kit" },
+                            { value: "author", label: "Author archive (everything)" },
+                        ];
+                    }
+                    TextField {
+                        width: 170px;
+                        label: "Up to (b.c.s.p)";
+                        placeholder: "1.12.3.9999";
+                        enabled: root.kit-scope != "author";
+                        text <=> root.kit-upto;
+                    }
+                    TextField { horizontal-stretch: 1; label: "Into (a new folder)"; text <=> root.kit-out; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("kit-out"); } } }
+                    VerticalLayout { alignment: end; Button { text: "Export"; enabled: root.kit-out != ""; clicked => { root.export-kit(root.kit-scope, root.kit-upto, root.kit-out); } } }
+                }
+                Label { text: "Publish the manuscript"; font-size: 13px; font-weight: 650; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select {
+                        width: 190px;
+                        label: "Format";
+                        value <=> root.publish-format;
+                        options: [
+                            { value: "markdown", label: "Markdown" },
+                            { value: "html", label: "HTML" },
+                            { value: "docx", label: "Word (DOCX)" },
+                        ];
+                    }
+                    TextField { horizontal-stretch: 1; label: "Into (a new folder)"; text <=> root.publish-out; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("publish-out"); } } }
+                    VerticalLayout { alignment: end; Button { text: "Publish"; enabled: root.publish-out != ""; clicked => { root.publish(root.publish-format, root.publish-out); } } }
+                }
+                Label { text: "Import into this project"; font-size: 13px; font-weight: 650; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "From (a .byron folder, or a folder of Markdown)"; text <=> root.import-path; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("import-path"); } } }
+                    VerticalLayout { alignment: end; Button { text: "Import archive"; variant: ButtonVariant.outline; enabled: root.import-path != ""; clicked => { root.import-kit(root.import-path, false); } } }
+                    VerticalLayout { alignment: end; Button { text: "Import manuscript"; variant: ButtonVariant.outline; enabled: root.import-path != ""; clicked => { root.import-kit(root.import-path, true); } } }
+                }
+                Label { text: "Compare two kits"; font-size: 13px; font-weight: 650; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Earlier kit"; text <=> root.diff-a; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("diff-a"); } } }
+                    TextField { horizontal-stretch: 1; label: "Later kit"; text <=> root.diff-b; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("diff-b"); } } }
+                    VerticalLayout { alignment: end; Button { text: "Compare"; enabled: root.diff-a != "" && root.diff-b != ""; clicked => { root.diff-kits(root.diff-a, root.diff-b); } } }
+                }
+                if root.kit-message != "": Paragraph { text: root.kit-message; font-size: 12px; color: Theme.color.success; }
+                if root.kit-error != "": Paragraph { text: root.kit-error; font-size: 12px; color: Theme.color.danger; }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            if root.diff-loaded && root.diff-entries.length == 0: VerticalLayout {
+                padding: 12px;
+                Label { text: "The two kits are identical."; font-size: 12px; color: Theme.color.text-muted; }
+            }
+            ListView {
+                vertical-stretch: 1;
+                accessible-label: "Kit differences, " + root.diff-entries.length + " rows";
+                for entry[index] in root.diff-entries: Rectangle {
+                    height: 26px;
+                    accessible-role: list-item;
+                    accessible-label: entry;
+                    accessible-item-index: index;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        Label { text: entry; font-size: 11px; font-family: Theme.font-mono; vertical-alignment: center; accessible-role: none; }
+                    }
+                }
+            }
+        }
         // Checkpoints.
         VerticalLayout {
             visible: root.view == "checkpoints";

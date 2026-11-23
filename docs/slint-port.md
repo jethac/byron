@@ -39,14 +39,14 @@ in jethaForge's `crates/tools-frontend-slint/Cargo.toml`.
 
 ## Calls are synchronous, and what that removes
 
-The React stores and panels spent much of their code, and 27 of their tests, on one
+The React stores and panels spent much of their code, and 30 of their tests, on one
 problem: a backend call is asynchronous, so its reply can arrive after the
 author has typed more, switched scene, or closed the project. In the Slint
 app a call into `byron-app` is a function call on the UI thread. A save has
 finished by the time the next key is handled. So there is no save in
 flight, nothing to coalesce, no late completion, and no session epoch.
 
-Those 27 tests are marked "does not apply" below, with the reason. They are
+Those 30 tests are marked "does not apply" below, with the reason. They are
 not dropped silently, and the rule each one protected still holds for a
 simpler reason. If a call is ever moved off the UI thread (a slow publish,
 a kit export), the same care comes back for that call.
@@ -70,7 +70,7 @@ asynchronous, with their request identity and cancellation, in
 | Ledger | `LedgerPanel`, `lib/threadLifecycle` | Not started | Services only |
 | Map (plan, phases) | `MapPanel`, `PlanLinkEditor` | Not started | Services only |
 | Queue, translator returns, divergences | `QueuePanel`, `TranslatorReturnPanel`, `DivergenceReview` | Not started | Services only |
-| Kits and publishing | `KitsPanel` | Not started | Services only |
+| Kits and publishing | `KitsPanel` | Built | `workspace` |
 | Checkpoints and restore | `CheckpointHistory` | Built | `workspace` |
 | Providers (assistance) | `ProvidersPanel`, `providerStore` | Not started | Services only |
 | Docked panels, saved layouts | `registry`, jethaForge React | Not started (one fixed layout) | — |
@@ -95,14 +95,15 @@ frontend test in its doc comment. Counts are per `it(...)`.
 | `App.test.tsx` | 13 | 2 | 0 | 11 |
 | `panels/CheckpointHistory.restore.test.tsx` | 13 | 5 | 8 | 0 |
 | `panels/CheckpointHistory.identity.test.tsx` | 5 | 3 | 0 | 2 |
-| All 32 other files | 324 | 0 | 0 | 324 |
-| **Total** | **435** | **49** | **27** | **359** |
+| `panels/KitsPanel.test.tsx` | 27 | 20 | 3 | 4 |
+| All 31 other files | 297 | 0 | 0 | 297 |
+| **Total** | **435** | **69** | **30** | **336** |
 
-All 49 are in `crates/byron-app/tests/workspace.rs` (25 Rust tests; several
+All 69 are in `crates/byron-app/tests/workspace.rs` (30 Rust tests; several
 carry more than one frontend test). They run against a real project and a
 real journal on disk, where the frontend tests ran against a fake IPC.
 
-### Does not apply (27)
+### Does not apply (30)
 
 | File | Tests | Why |
 |---|---|---|
@@ -110,8 +111,9 @@ real journal on disk, where the frontend tests ran against a fake IPC.
 | `editorStore.recovery.test.ts` | "newer typing during an in-flight save is journaled immediately after it"; "a queued post-save write never targets another scene after navigation"; "a journal completion after reset lands the entry but cannot leak its token into a fresh session"; "a late journal failure after reset and same-scope reopen cannot flip the new session (M-A)"; "a late successful discard for a previous scene cannot hide the current scene offer (M-B)"; "a refused late discard for a previous scene cannot replace the current scene offer (M-B)"; "a late successful discard after reset and same-scope reopen cannot hide the reopened offer (M-B/M-A)" | Journal writes are not queued and cannot complete late. |
 | `editorStore.saveOrigin.test.ts` | The eight "a late save failure…" and "a late SUCCESSFUL save…" tests | A save reply cannot arrive after a navigation, a project switch, a close or a reopen. |
 | `CheckpointHistory.restore.test.tsx` | The eight tests about a delayed or stale restore, checkpoint or pending-changes reply after a project switch | A restore, a checkpoint and a diff have finished before the project can change. |
+| `KitsPanel.test.tsx` | "does not run the operation when a newer draft outlives the awaited save"; "aborts the operation when the project switches during the save"; "aborts the operation when the scene switches during the save" | The save before an operation has finished before anything else can happen. |
 
-### Left in the files already started (35)
+### Left in the files already started (39)
 
 - `editorStore.recovery.test.ts` (6): the compare-and-swap retry after a
   stale generation; `reset` leaving journal entries in place; a discard
@@ -130,6 +132,9 @@ real journal on disk, where the frontend tests ran against a fake IPC.
 - `DeskPanel.recovery.test.tsx` (4): the conflict notice when the saved
   scene changed (the text is shown, untested), and the three tests about
   other scenes' recovered drafts.
+- `KitsPanel.test.tsx` (4): the format selector as a control; importing a
+  manuscript (the call exists, untested); publishing Markdown to a fresh
+  destination as its own case; loading the history when the panel opens.
 - `CheckpointHistory.identity.test.tsx` (2): reloading history when the
   open project changes (it happens in `adopt_project`; no dedicated test),
   and surfacing a real history failure as an error.
@@ -147,8 +152,8 @@ cargo run   --manifest-path app/Cargo.toml -- --selftest <empty dir>
 `--selftest` opens the real window, creates a scratch project in the given
 directory, and drives it: create scenes, type with real key events, check
 the journal, the unsaved-work prompt, Ctrl+S, a Unicode save / close /
-reopen, discard-and-switch, and the checkpoint workflow (record, pending
-changes, restore as a copy). It writes `report.txt` and a screenshot per
+reopen, discard-and-switch, the checkpoint workflow (record, pending changes,
+restore as a copy), scoped kit export and diff, and publishing. It writes `report.txt` and a screenshot per
 step, and exits non-zero if a step fails. It keeps its journal in the
 scratch directory and never touches the author's.
 
@@ -163,10 +168,11 @@ person". Each check a person would have done becomes an automated test:
   when the harness exists.
 - The Linux build and self-test run in CI.
 
-Today the self-test covers the launcher, the Desk and Checkpoints (13
-steps). Of the #92 workflow that is Unicode save and reopen, and
-checkpoint restore; canon with citations, the fix-it fork, divergence
-review, kit export and diff, and publishing are still to come.
+Today the self-test covers the launcher, the Desk, Checkpoints, and Kits
+and publishing (16 steps). Of the #92 workflow that is Unicode save and
+reopen, checkpoint restore, scoped kit export and kit diff, and Markdown,
+HTML and DOCX publishing. Canon with citations, the fix-it fork and
+divergence review are still to come.
 
 ## What the Slint shell does not give us
 

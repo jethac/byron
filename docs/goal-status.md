@@ -393,10 +393,11 @@ merged) and the `jethac/slint` fork at `f40541c`.
 | What | Evidence |
 |---|---|
 | The five Tauri command modules moved into a shell-free crate, `crates/byron-app`. The code is moved, not rewritten; `src-tauri` keeps its 50 commands as generated one-line adapters. | After the move, on Windows: `cargo test --workspace --locked` 402 passed, 0 failed, 1 ignored; the 66 `src-tauri` integration tests run unchanged against `byron-app`; clippy clean. |
-| `byron_app::workspace`: the snapshot and the Desk editor state machine in Rust (save and retry, unsaved-work guards, discard-and-switch, draft journal, recovery offers). | `cargo test -p byron-app --test workspace --locked`: 25 passed. They carry 49 of the frontend tests, each named in a doc comment. |
+| `byron_app::workspace`: the snapshot and the Desk editor state machine in Rust (save and retry, unsaved-work guards, discard-and-switch, draft journal, recovery offers). | `cargo test -p byron-app --test workspace --locked`: 30 passed. They carry 69 of the frontend tests, each named in a doc comment. |
+| Kits and publishing: scoped export, kit diff, Markdown / HTML / DOCX, import; a panel on Ctrl+3. File operations save unsaved prose first, as the React guard did. | Six of those 30 tests; self-test steps 14 to 16. |
 | Checkpoints: history, record, pending changes, restore as a copy, in the model and as a panel (Ctrl+2). | Four of those 25 tests; self-test steps 11 to 13. |
 | Found while porting: the pending-changes patch had no `+`/`-` markers, so added and removed lines looked the same. `byron-git` puts them back. | `checkpoints_record_saved_state_and_list_newest_first` asserts both. |
-| `app/`: the Slint application (own Cargo workspace). Launcher (create, open), scene list, add scene, `ProseEditor`, save by button and Ctrl+S, the three notices, close guard. | `cargo build --manifest-path app/Cargo.toml` and `cargo clippy` clean on Windows. `byron-studio.exe --selftest <dir>`: 13 of 13 steps pass, driving the real window with real key events. Pinned to jethaForge main `f32c66f` since PR 66 merged. |
+| `app/`: the Slint application (own Cargo workspace). Launcher (create, open), scene list, add scene, `ProseEditor`, save by button and Ctrl+S, the three notices, close guard. | `cargo build --manifest-path app/Cargo.toml` and `cargo clippy` clean on Windows. `byron-studio.exe --selftest <dir>`: 16 of 16 steps pass, driving the real window with real key events. Pinned to jethaForge main `f32c66f` since PR 66 merged. |
 
 The self-test's ten steps: launcher shown; create a fix-it project; a scene
 at chapter 0 refused; two scenes listed in reading order; typing (including
@@ -409,11 +410,11 @@ target's saved text and leaves the abandoned scene's saved text alone.
 
 ### Not done
 
-- **359 of the 435 frontend tests are not ported** (49 ported; 27 do not
+- **336 of the 435 frontend tests are not ported** (69 ported; 30 do not
   apply, because calls are synchronous now; the table and the reasons are
   in `docs/slint-port.md`).
-- **Every panel except the Desk and Checkpoints**: Canon, Ledger, Map,
-  Queue, Kits, Providers, translator returns, divergences, markers, plan
+- **Every panel except the Desk, Checkpoints and Kits**: Canon, Ledger,
+  Map, Queue, Providers, translator returns, divergences, markers, plan
   context, docking. Their services are in `byron-app`; their UI state has
   no Rust model yet.
 - **One editor per scene, not per scene section.** The coordinator asked

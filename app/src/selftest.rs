@@ -447,6 +447,129 @@ const STEPS: &[Step] = &[
             Ok("copy holds the old text; original untouched".into())
         },
     ),
+    (
+        "Kits: export a translator kit that stops at its bound",
+        |app, dir| {
+            press(app, slint::platform::Key::Control, Some('3'));
+            check(app.window.get_view() == "kits", "Ctrl+3 did not show Kits")?;
+            let out = dir.join("kit-1");
+            let _ = std::fs::remove_dir_all(&out);
+            app.window.invoke_export_kit(
+                "translator".into(),
+                "".into(),
+                out.to_string_lossy().as_ref().into(),
+            );
+            check(
+                app.window.get_kit_error()
+                    == "translator export requires a upto position (b.c.s[.p])",
+                format!("no bound was not refused: {:?}", app.window.get_kit_error()),
+            )?;
+            app.window.invoke_export_kit(
+                "translator".into(),
+                "1.1.1.9999".into(),
+                out.to_string_lossy().as_ref().into(),
+            );
+            check(
+                app.window.get_kit_error() == "",
+                format!("export failed: {}", app.window.get_kit_error()),
+            )?;
+            check(out.join("kit.json").is_file(), "kit.json was not written")?;
+            check(
+                out.join("glossary.tbx").is_file(),
+                "glossary.tbx was not written",
+            )?;
+            check(
+                out.join("prose/book-01/ch-000001/scene-0001.md").is_file(),
+                "the scene inside the bound is missing",
+            )?;
+            check(
+                !out.join("prose/book-01/ch-000001/scene-0002.md").exists(),
+                "a scene past the bound was exported",
+            )?;
+            Ok(app.window.get_kit_message().to_string())
+        },
+    ),
+    (
+        "Kits: a second kit after an edit differs by exactly that scene",
+        |app, dir| {
+            let id = scene_id(app, "Arrival")?;
+            app.window.invoke_select_scene(id);
+            let revised = "She came in on the morning tide. 東京";
+            app.window.set_draft_text(revised.into());
+            app.window.invoke_draft_edited(revised.into());
+            let (first, second) = (dir.join("kit-1"), dir.join("kit-2"));
+            let _ = std::fs::remove_dir_all(&second);
+            app.window.invoke_export_kit(
+                "translator".into(),
+                "1.1.1.9999".into(),
+                second.to_string_lossy().as_ref().into(),
+            );
+            check(
+                app.window.get_desk_state() == DeskState::Clean,
+                "the export did not save the unsaved scene first",
+            )?;
+            app.window.invoke_diff_kits(
+                first.to_string_lossy().as_ref().into(),
+                first.to_string_lossy().as_ref().into(),
+            );
+            check(
+                app.window.get_diff_loaded() && app.window.get_diff_entries().row_count() == 0,
+                "a kit differs from itself",
+            )?;
+            app.window.invoke_diff_kits(
+                first.to_string_lossy().as_ref().into(),
+                second.to_string_lossy().as_ref().into(),
+            );
+            let entries: Vec<String> = app
+                .window
+                .get_diff_entries()
+                .iter()
+                .map(|e| e.to_string())
+                .collect();
+            check(
+                entries == ["~ prose  prose/book-01/ch-000001/scene-0001.md"],
+                format!("diff is {entries:?}"),
+            )?;
+            Ok(entries.join("; "))
+        },
+    ),
+    ("Publishing writes Markdown, HTML and DOCX", |app, dir| {
+        for (format, file) in [
+            ("markdown", ""),
+            ("html", "manuscript.html"),
+            ("docx", "manuscript.docx"),
+        ] {
+            let out = dir.join(format!("published-{format}"));
+            let _ = std::fs::remove_dir_all(&out);
+            app.window
+                .invoke_publish(format.into(), out.to_string_lossy().as_ref().into());
+            check(
+                app.window.get_kit_error() == "",
+                format!("{format}: {}", app.window.get_kit_error()),
+            )?;
+            check(out.is_dir(), format!("{format}: nothing was written"))?;
+            if !file.is_empty() {
+                check(
+                    out.join(file).is_file(),
+                    format!("{format}: {file} is missing"),
+                )?;
+            }
+        }
+        let html = std::fs::read_to_string(dir.join("published-html/manuscript.html"))
+            .map_err(|e| e.to_string())?;
+        check(
+            html.contains("She came in on the morning tide. 東京"),
+            "the HTML lacks the saved scene",
+        )?;
+        let docx =
+            std::fs::read(dir.join("published-docx/manuscript.docx")).map_err(|e| e.to_string())?;
+        check(docx.starts_with(b"PK"), "the DOCX is not a zip")?;
+        Ok(format!(
+            "html {} bytes, docx {} bytes",
+            html.len(),
+            docx.len()
+        ))
+    }),
 ];
 
 fn screenshot(app: &App, dir: &Path, name: &str) -> Result<(), String> {
