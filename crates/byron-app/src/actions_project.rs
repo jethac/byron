@@ -474,21 +474,26 @@ pub(crate) fn publish(
 // ---------------------------------------------------------- B-43 kit diff
 
 pub(crate) fn kit_diff(_: &AgentSession, args: &Map<String, Value>, _: bool) -> ActionResult {
+    kit_diff_folders(args)
+}
+
+/// The comparison itself, which needs only the two folders.
+pub(crate) fn kit_diff_folders(args: &Map<String, Value>) -> ActionResult {
     let old = PathBuf::from(need(args, "old", "the folder of the earlier kit")?);
     let new = PathBuf::from(need(args, "new", "the folder of the later kit")?);
-    let read = |path: &Path| {
-        byron_formats::read_kit(path).map_err(|e| {
-            ActionError::new(
-                format!("{} could not be read as a kit: {e:#}", path.display()),
-                "Pass a folder written by kit_export. An Author archive is not a kit.",
-            )
-        })
+    let entries = byron_formats::diff_kits(&old, &new).map_err(|e| {
+        ActionError::new(
+            format!("The two folders could not be compared: {e:#}"),
+            "Pass two folders written by kit_export or archive_export.",
+        )
+    })?;
+    // Which chunks to revisit is a question about kits; an Author archive
+    // has no scope to read it under, so the mapping is left out for one.
+    let affected = match (byron_formats::read_kit(&old), byron_formats::read_kit(&new)) {
+        (Ok(a), Ok(b)) => byron_formats::affected_chunks(&a, &b)
+            .map_err(|e| failed("The affected chunks could not be worked out", e))?,
+        _ => Vec::new(),
     };
-    let (a, b) = (read(&old)?, read(&new)?);
-    let entries = byron_formats::diff_kits(&old, &new)
-        .map_err(|e| failed("The kits could not be compared", e))?;
-    let affected = byron_formats::affected_chunks(&a, &b)
-        .map_err(|e| failed("The affected chunks could not be worked out", e))?;
     let change = |e: &byron_formats::KitDiffEntry| json!({ "change": e.change.to_string(), "table": e.table, "id": e.id });
     Ok(json!({
         "identical": entries.is_empty(),
@@ -621,4 +626,357 @@ pub(crate) fn returns_decide(
             .map_err(|e| failed("The decision was not recorded", e))?;
     }
     Ok(json!({ "dry_run": dry_run, "changed": true, "id": id, "decision": wanted }))
+}
+
+// ------------------------------------------------ B-41 restore a checkpoint
+
+fn canon_and_prose(snapshot: &ProjectSnapshot) -> Value {
+    json!({
+        "scenes": snapshot.scenes,
+        "entities": snapshot.entities,
+        "aliases": snapshot.aliases,
+        "facts": snapshot.facts,
+    })
+}
+
+/// Restore checkpoint `id` of the session's project into `dest`, through
+/// the same service the app uses, and return the copy's snapshot.
+fn restore_into(
+    session: &AgentSession,
+    id: &str,
+    dest: &Path,
+) -> Result<ProjectSnapshot, ActionError> {
+    let state = crate::session::StudioState::new();
+    let source = session.project.path().to_string_lossy().into_owned();
+    crate::session::open_series(source.clone(), &state)
+        .map_err(|e| failed("The project could not be reopened for the restore", e))?;
+    crate::recovery::restore_checkpoint(source, id.to_string(), dest.to_string_lossy().into_owned(), &state).map_err(|e| {
+        ActionError::new(
+            format!("The checkpoint was not restored: {e}"),
+            "Nothing was changed in this project. Use an id from checkpoint_list and a folder that does not exist yet.",
+        )
+    })
+}
+
+pub(crate) fn checkpoint_restore(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Restoring a checkpoint")?;
+    let id = need(args, "id", "a checkpoint id from checkpoint_list")?;
+    let known = has_history(session)
+        && crate::session::checkpoint_log_of(&session.project, 1000)
+            .map(|log| log.iter().any(|c| c.id == id))
+            .unwrap_or(false);
+    if !known {
+        return Err(ActionError::new(
+            format!("There is no checkpoint `{id}`."),
+            "Call checkpoint_list and use one of its ids.",
+        ));
+    }
+    if dry_run {
+        return Ok(
+            json!({ "dry_run": true, "changed": true, "id": id, "note": "The restore makes a copy in `out`; this project is never changed." }),
+        );
+    }
+    let out = PathBuf::from(need(args, "out", "a folder that does not exist yet")?);
+    if out.exists() {
+        // Restoring the same checkpoint to the same place again is not an
+        // error: restore beside it and compare what the two copies hold.
+        let check = sibling(&out, "byron-restore-check");
+        let _ = std::fs::remove_dir_all(&check);
+        let fresh = restore_into(session, id, &check);
+        let existing = StudioProject::open(&out)
+            .ok()
+            .and_then(|p| p.snapshot().ok());
+        let _ = std::fs::remove_dir_all(&check);
+        return match (existing, fresh) {
+            (Some(existing), Ok(fresh))
+                if canon_and_prose(&existing) == canon_and_prose(&fresh) =>
+            {
+                Ok(json!({
+                    "dry_run": false, "changed": false, "id": id, "path": existing.project.path,
+                }))
+            }
+            _ => Err(ActionError::new(
+                format!("{} already holds something else.", out.display()),
+                "Choose a folder that does not exist yet. A restore never overwrites.",
+            )),
+        };
+    }
+    let copy = restore_into(session, id, &out)?;
+    Ok(
+        json!({ "dry_run": false, "changed": true, "id": id, "path": copy.project.path, "scenes": copy.scenes.len() }),
+    )
+}
+
+// ------------------------------------------- B-27, B-28 fix-it and its source
+
+pub(crate) fn project_fork(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Forking the project")?;
+    let title = need(args, "title", "\"My fix-it\"")?;
+    let source = snapshot(session)?.project;
+    if dry_run {
+        return Ok(
+            json!({ "dry_run": true, "changed": true, "title": title, "source": source.path, "kind": "fix_it" }),
+        );
+    }
+    let out = PathBuf::from(need(args, "out", "a folder that does not exist yet")?);
+    if out.join("byron.json").is_file() {
+        let existing = StudioProject::open(&out)
+            .ok()
+            .and_then(|p| p.snapshot().ok())
+            .map(|s| s.project);
+        return match existing {
+            Some(info)
+                if info.kind == "fix_it"
+                    && info.title == title
+                    && info.source_path.as_deref() == Some(source.path.as_str()) =>
+            {
+                Ok(
+                    json!({ "dry_run": false, "changed": false, "path": info.path, "title": info.title, "source": source.path }),
+                )
+            }
+            _ => Err(ActionError::new(
+                format!("{} already holds another project.", out.display()),
+                "Choose a folder that does not exist yet for the fork.",
+            )),
+        };
+    }
+    let fork = session
+        .project
+        .fork_to(&out, title)
+        .map_err(|e| failed("The project was not forked", e))?;
+    let info = fork.snapshot().map_err(store_error)?.project;
+    Ok(
+        json!({ "dry_run": false, "changed": true, "path": info.path, "title": info.title, "kind": info.kind, "source": source.path }),
+    )
+}
+
+fn divergence_rows(report: &byron_studio::DivergenceReport) -> Vec<Value> {
+    report
+        .rows
+        .iter()
+        .map(|row| {
+            let side = |fact: &Option<byron_studio::Fact>| fact.as_ref().map(|f| json!({ "predicate": f.predicate, "object": f.object, "note": f.note }));
+            json!({
+                "fact": row.fact_id,
+                "kind": row.kind,
+                "subject": row.source_labels.as_ref().or(row.working_labels.as_ref()).map(|l| l.subject.clone()),
+                "reference": side(&row.source),
+                "fix_it": side(&row.working),
+                "decision": row.decision.as_ref().map(|d| json!({
+                    "intentional": d.status == "accepted", "reason": d.reason, "stale": d.stale,
+                })),
+            })
+        })
+        .collect()
+}
+
+fn compare(session: &AgentSession) -> Result<byron_studio::DivergenceReport, ActionError> {
+    session.project.compare_source_divergences().map_err(|e| {
+        ActionError::new(
+            format!("This project could not be compared with a reference: {e:#}"),
+            "Only a fix-it fork has a reference. Create one with project_fork from the reference project, and keep the reference where it was.",
+        )
+    })
+}
+
+pub(crate) fn divergence_compare(
+    session: &AgentSession,
+    _: &Map<String, Value>,
+    _: bool,
+) -> ActionResult {
+    session.require_author("Comparing with the reference")?;
+    let report = compare(session)?;
+    Ok(
+        json!({ "reference": report.source_title, "reference_path": report.source_path, "rows": divergence_rows(&report) }),
+    )
+}
+
+pub(crate) fn divergence_decide(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Recording a divergence decision")?;
+    let fact = need(args, "fact", "a fact id from divergence_compare")?;
+    let intentional = args
+        .get("intentional")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            ActionError::new(
+                "`intentional` is required.",
+                "Call again with `intentional` set to true (meant) or false (a mistake to fix).",
+            )
+        })?;
+    let reason = need(args, "reason", "one sentence on why")?;
+    let report = compare(session)?;
+    let row = report
+        .rows
+        .iter()
+        .find(|r| r.fact_id == fact)
+        .ok_or_else(|| {
+            ActionError::new(
+                format!("Fact `{fact}` is not in the comparison."),
+                "Call divergence_compare and use one of its fact ids.",
+            )
+        })?;
+    let status = if intentional { "accepted" } else { "rejected" };
+    if let Some(existing) = &row.decision {
+        if !existing.stale && existing.status == status && existing.reason == reason {
+            return Ok(
+                json!({ "dry_run": dry_run, "changed": false, "fact": fact, "intentional": intentional }),
+            );
+        }
+    }
+    if !dry_run {
+        let decision = byron_studio::DivergenceDecisionInput {
+            fact_id: row.fact_id.clone(),
+            status: status.to_string(),
+            reason: reason.to_string(),
+            source_version: row.source_version.clone(),
+            working_version: row.working_version.clone(),
+            source_path: report.source_path.clone(),
+            working_path: report.working_path.clone(),
+        };
+        session
+            .project
+            .record_divergence_decision(&decision)
+            .map_err(|e| failed("The decision was not recorded", e))?;
+    }
+    Ok(
+        json!({ "dry_run": dry_run, "changed": true, "fact": fact, "intentional": intentional, "reason": reason }),
+    )
+}
+
+// --------------------------------------------- B-20, B-21 entities and names
+
+pub(crate) fn canon_record_entity(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Recording an entity")?;
+    let name = need(args, "name", "\"Mira\"")?;
+    let kind_name = text(args, "kind").unwrap_or("character");
+    let kind = byron_core::scope::kind_from_str(kind_name).ok_or_else(|| {
+        ActionError::new(
+            format!("`kind` is `{kind_name}`."),
+            "Use character, place, object, faction, concept or rule.",
+        )
+    })?;
+    let before = snapshot(session)?;
+    let existing = match text(args, "id") {
+        Some(id) => before.entities.iter().find(|e| e.id.as_str() == id),
+        // Without an id, the same name and kind is the same entity.
+        None => before
+            .entities
+            .iter()
+            .find(|e| e.canonical == name && e.kind == kind),
+    };
+    if let Some(e) = existing {
+        if e.canonical == name && e.kind == kind {
+            return Ok(
+                json!({ "dry_run": dry_run, "changed": false, "created": false, "id": e.id.as_str(), "name": name, "kind": kind_name }),
+            );
+        }
+    }
+    let entity = byron_studio::Entity {
+        id: existing.map(|e| e.id.clone()).unwrap_or_default(),
+        kind,
+        canonical: name.to_string(),
+        notes: existing.map(|e| e.notes.clone()).unwrap_or_default(),
+    };
+    let id = entity.id.as_str().to_string();
+    if !dry_run {
+        session
+            .project
+            .upsert_entity(entity)
+            .map_err(|e| failed("The entity was not saved", e))?;
+    }
+    Ok(
+        json!({ "dry_run": dry_run, "changed": true, "created": existing.is_none(), "id": if dry_run && existing.is_none() { Value::Null } else { json!(id) }, "name": name, "kind": kind_name }),
+    )
+}
+
+pub(crate) fn canon_record_alias(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Recording a name")?;
+    let entity = need(args, "entity", "an entity id from canon_at")?;
+    let name = need(args, "name", "\"Captain Vane\"")?;
+    let known_from = need(args, "known_from", "\"1.3.1\"")?;
+    let position = |name: &str, value: &str| {
+        byron_studio::Position::parse(value).map_err(|e| {
+            ActionError::new(
+                format!("`{name}` is not a position: {e}"),
+                format!("Give `{name}` as book.chapter.scene, for example 1.3.1."),
+            )
+        })
+    };
+    let before = snapshot(session)?;
+    if !before.entities.iter().any(|e| e.id.as_str() == entity) {
+        return Err(ActionError::new(
+            format!("There is no entity `{entity}`."),
+            "Call canon_at to list entities, or canon_record_entity to add one.",
+        ));
+    }
+    // The same name for the same entity is the same alias.
+    let existing = before
+        .aliases
+        .iter()
+        .find(|a| a.entity.as_str() == entity && a.name == name);
+    let alias = byron_studio::Alias {
+        id: existing.map(|a| a.id.clone()).unwrap_or_default(),
+        entity: byron_studio::EntityId::from_string(entity.to_string()),
+        name: name.to_string(),
+        known_from: position("known_from", known_from)?,
+        known_until: text(args, "known_until")
+            .map(|v| position("known_until", v))
+            .transpose()?,
+        register: text(args, "register")
+            .map(str::to_string)
+            .or_else(|| existing.and_then(|a| a.register.clone())),
+    };
+    let changed =
+        existing.is_none_or(|a| serde_json::to_value(a).ok() != serde_json::to_value(&alias).ok());
+    if !dry_run && changed {
+        session
+            .project
+            .upsert_alias(alias)
+            .map_err(|e| failed("The name was not saved", e))?;
+    }
+    Ok(
+        json!({ "dry_run": dry_run, "changed": changed, "created": existing.is_none(), "entity": entity, "name": name, "known_from": known_from }),
+    )
+}
+
+// ----------------------------------------------------- B-46 the other half
+
+pub(crate) fn archive_export(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Exporting an archive")?;
+    let store = session.project.store();
+    let scenes = snapshot(session)?.scenes.len();
+    if dry_run {
+        return Ok(json!({ "dry_run": true, "changed": true, "scenes": scenes }));
+    }
+    let out = PathBuf::from(need(args, "out", "a folder that does not exist yet")?);
+    let changed = write_fresh_folder(&out, "The archive", |to| {
+        byron_formats::export_series(store, &byron_studio::Scope::Author, to)
+    })?;
+    Ok(
+        json!({ "dry_run": false, "changed": changed, "scenes": scenes, "path": out.display().to_string() }),
+    )
 }

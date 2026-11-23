@@ -1,23 +1,12 @@
 use byron_core::*;
 use proptest::prelude::*;
 
+use byron_core::testkit::scope_series;
+
+/// The shared generator's fact, for the tests below that build their own
+/// layouts.
 fn add_fact(store: &Store, entity: &EntityId, chapter: u32) -> Fact {
-    let f = Fact {
-        id: FactId::new(),
-        subject: entity.clone(),
-        predicate: "event".into(),
-        object: FactObject::Literal(format!("Flight {chapter}")),
-        true_from: Position::new(1, 1, 1),
-        true_until: None,
-        revealed_at: Position::new(1, chapter, 1),
-        known_by: vec![],
-        provenance: Provenance::Author,
-        confidence: Confidence::Asserted,
-        note: String::new(),
-        when: None,
-    };
-    store.insert_fact(&f).unwrap();
-    f
+    scope_series::add_fact(store, entity, chapter).unwrap()
 }
 
 proptest! {
@@ -27,12 +16,7 @@ proptest! {
         revealed in 1u32..1000, upto in 1u32..1000, known_from in 1u32..1000, duration in 1u32..1000
     ) {
         let s = Store::open_memory().unwrap();
-        let entity = Entity { id: EntityId::new(), kind: EntityKind::Character, canonical: "Pilot".into(), notes: "PRIVATE_NOTE".into() };
-        s.upsert_entity(&entity).unwrap();
-        let fact = add_fact(&s, &entity.id, revealed);
-        s.upsert_alias(&Alias { id: AliasId::new(), entity: entity.id.clone(), name: "Callsign".into(),
-            known_from: Position::new(1,known_from,1), known_until: Some(Position::new(1,known_from+duration,1)), register: None }).unwrap();
-        s.capture_note("PRIVATE_NOTE").unwrap();
+        let (_entity, fact) = scope_series::reader_clock_case(&s, revealed, known_from, duration).unwrap();
         for scope in [Scope::Reader { upto: Position::end_of_chapter(1,upto) },
             Scope::Translator { upto: Position::end_of_chapter(1,upto), redact: scope::Redaction::default() },
             Scope::Drafter { upto: Position::end_of_chapter(1,upto), plant: vec![] }] {
@@ -84,32 +68,7 @@ proptest! {
 #[test]
 fn a_500_chapter_series_filters_before_lexical_and_entity_retrieval() {
     let s = Store::open_memory().unwrap();
-    let e = Entity {
-        id: EntityId::new(),
-        kind: EntityKind::Character,
-        canonical: "Pilot".into(),
-        notes: "PRIVATE_NOTE".into(),
-    };
-    s.upsert_entity(&e).unwrap();
-    s.capture_note("PRIVATE_NOTEBOOK_500").unwrap();
-    let mut fact_ids = Vec::new();
-    s.atomic(|store| {
-        for chapter in 1..=500 {
-            fact_ids.push(add_fact(store, &e.id, chapter).id);
-            let scene = Scene {
-                id: SceneId::new(),
-                position: Position::new(1, chapter, 1),
-                title: format!("Chapter {chapter}"),
-                text: format!("Flight {chapter}: the pilot returns."),
-                status: SceneStatus::Written,
-            };
-            store.upsert_scene(&scene)?;
-            let chunks = chunker::rechunk_scene(store, &scene)?;
-            chunker::tag_chunk_entity(store, &chunks[0], &e.id)?;
-        }
-        Ok(())
-    })
-    .unwrap();
+    let (e, fact_ids) = scope_series::long_series(&s, 500).unwrap();
     for chapter in [1, 2, 40, 250, 499, 500] {
         let plants: Vec<_> = [chapter as usize, 499]
             .into_iter()

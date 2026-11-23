@@ -885,3 +885,291 @@ fn an_agent_walks_the_authors_journeys_with_dry_runs_and_repeats() {
         );
     }
 }
+
+/// The fix-it writer's journeys through the tools (B-20, B-21, B-27, B-28,
+/// B-41, B-46): canon with names, a fork that keeps its reference, the
+/// divergence review, a checkpoint restored as a copy, and the archive.
+#[test]
+fn an_agent_walks_the_fix_it_journeys_with_dry_runs_and_repeats() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    let source_path = dir.path().join("canon.byron");
+    actions::call_without_project(
+        "project_create",
+        &json!({"path": source_path.to_str().unwrap(), "title": "The Source", "kind": "reference"}),
+    )
+    .unwrap();
+    let source = author(&source_path);
+
+    // B-20, B-21: an entity, a name the reader learns later, a cited fact.
+    let entity = json!({"name": "Mira", "kind": "character"});
+    let mut dry = entity.clone();
+    dry["dry_run"] = json!(true);
+    let preview = author_tool(&source, "canon_record_entity", dry);
+    assert_eq!(
+        (preview["changed"].clone(), preview["id"].clone()),
+        (json!(true), Value::Null)
+    );
+    assert_eq!(
+        author_tool(&source, "canon_at", json!({}))["entities"],
+        json!([]),
+        "a dry run added an entity"
+    );
+    let created = author_tool(&source, "canon_record_entity", entity.clone());
+    let mira = created["id"].as_str().unwrap().to_string();
+    let repeat = author_tool(&source, "canon_record_entity", entity);
+    assert_eq!(
+        (repeat["changed"].clone(), repeat["id"].clone()),
+        (json!(false), json!(mira))
+    );
+    let renamed = author_tool(
+        &source,
+        "canon_record_entity",
+        json!({"id": mira, "name": "Mira Kanzaki"}),
+    );
+    assert_eq!(
+        (renamed["changed"].clone(), renamed["created"].clone()),
+        (json!(true), json!(false))
+    );
+    let (bad_kind, is_error) = tool(
+        &source,
+        "canon_record_entity",
+        json!({"name": "X", "kind": "dragon"}),
+    );
+    assert!(is_error && bad_kind["next"].as_str().unwrap().contains("character"));
+
+    let alias =
+        json!({"entity": mira, "name": "Mira", "known_from": "1.1.1", "register": "familiar"});
+    assert_eq!(
+        author_tool(&source, "canon_record_alias", alias.clone())["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&source, "canon_record_alias", alias)["changed"],
+        json!(false)
+    );
+    author_tool(
+        &source,
+        "canon_record_alias",
+        json!({"entity": mira, "name": "Mira Kanzaki", "known_from": "1.5.1"}),
+    );
+    let (nobody, is_error) = tool(
+        &source,
+        "canon_record_alias",
+        json!({"entity": "nobody", "name": "N", "known_from": "1.1.1"}),
+    );
+    assert!(
+        is_error
+            && nobody["next"]
+                .as_str()
+                .unwrap()
+                .contains("canon_record_entity")
+    );
+    let fact = author_tool(
+        &source,
+        "canon_record_fact",
+        json!({"subject": mira, "predicate": "rank", "object": "cadet", "true_from": "1.1.1", "note": "Book 1, p. 12", "source": "Book 1"}),
+    );
+    let rank = fact["fact"]["id"].as_str().unwrap().to_string();
+    // The reader at chapter 2 knows her only as Mira.
+    let early = author_tool(&reader(&source_path, 2), "canon_at", json!({}));
+    assert_eq!(early["entities"][0]["name"], "[unrevealed character]");
+    assert_eq!(early["aliases"].as_array().unwrap().len(), 1);
+    assert!(!early.to_string().contains("Kanzaki") && !early.to_string().contains("p. 12"));
+    let later = author_tool(&reader(&source_path, 5), "canon_at", json!({}));
+    assert_eq!(later["entities"][0]["name"], "Mira Kanzaki");
+
+    // B-28 needs a fork: a reference has nothing to compare with.
+    let (no_reference, is_error) = tool(&source, "divergence_compare", json!({}));
+    assert!(
+        is_error
+            && no_reference["next"]
+                .as_str()
+                .unwrap()
+                .contains("project_fork")
+    );
+
+    // B-27: the fork.
+    let fork_path = at("fix.byron");
+    let fork = json!({"title": "The Fix", "out": fork_path});
+    assert_eq!(
+        author_tool(
+            &source,
+            "project_fork",
+            json!({"title": "The Fix", "dry_run": true})
+        )["kind"],
+        "fix_it"
+    );
+    assert!(
+        !std::path::Path::new(&fork_path).exists(),
+        "a dry run forked"
+    );
+    let forked = author_tool(&source, "project_fork", fork.clone());
+    assert_eq!(
+        (forked["changed"].clone(), forked["kind"].clone()),
+        (json!(true), json!("fix_it"))
+    );
+    assert_eq!(
+        author_tool(&source, "project_fork", fork)["changed"],
+        json!(false)
+    );
+    let (other, is_error) = tool(
+        &source,
+        "project_fork",
+        json!({"title": "Another", "out": fork_path}),
+    );
+    assert!(
+        is_error
+            && other["next"]
+                .as_str()
+                .unwrap()
+                .contains("does not exist yet")
+    );
+
+    // B-28: change the fact in the fork, compare, decide.
+    let fix = author(std::path::Path::new(&fork_path));
+    let fresh = author_tool(&fix, "divergence_compare", json!({}));
+    assert_eq!(fresh["reference"], "The Source");
+    assert_eq!(fresh["rows"][0]["kind"], "unchanged");
+    author_tool(
+        &fix,
+        "canon_record_fact",
+        json!({"id": rank, "subject": mira, "predicate": "rank", "object": "captain", "true_from": "1.1.1"}),
+    );
+    let compared = author_tool(&fix, "divergence_compare", json!({}));
+    let row = &compared["rows"][0];
+    assert_eq!(
+        (row["kind"].clone(), row["subject"].clone()),
+        (json!("changed"), json!("Mira Kanzaki"))
+    );
+    assert_eq!(
+        row["reference"]["note"], "Book 1, p. 12",
+        "the source citation is shown to its author"
+    );
+    assert_eq!(row["decision"], Value::Null);
+    let (no_reason, is_error) = tool(
+        &fix,
+        "divergence_decide",
+        json!({"fact": rank, "intentional": true}),
+    );
+    assert!(is_error && no_reason["next"].as_str().unwrap().contains("`reason`"));
+    let decide = json!({"fact": rank, "intentional": true, "reason": "The premise of the fix-it."});
+    let mut dry = decide.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&fix, "divergence_decide", dry)["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&fix, "divergence_compare", json!({}))["rows"][0]["decision"],
+        Value::Null
+    );
+    assert_eq!(
+        author_tool(&fix, "divergence_decide", decide.clone())["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&fix, "divergence_decide", decide)["changed"],
+        json!(false)
+    );
+    let decided = author_tool(&fix, "divergence_compare", json!({}));
+    assert_eq!(
+        decided["rows"][0]["decision"],
+        json!({"intentional": true, "reason": "The premise of the fix-it.", "stale": false})
+    );
+    // The reference still says cadet.
+    assert!(author_tool(&source, "canon_at", json!({}))
+        .to_string()
+        .contains("cadet"));
+
+    // B-41: a checkpoint restored as a copy.
+    author_tool(
+        &fix,
+        "scene_add",
+        json!({"title": "Bridge", "chapter": 1, "scene": 1}),
+    );
+    author_tool(
+        &fix,
+        "scene_save",
+        json!({"scene": "1.1.1", "text": "First version."}),
+    );
+    let first = author_tool(&fix, "checkpoint_record", json!({"message": "first"}));
+    author_tool(
+        &fix,
+        "scene_save",
+        json!({"scene": "1.1.1", "text": "Second version."}),
+    );
+    author_tool(&fix, "checkpoint_record", json!({"message": "second"}));
+    let restored_path = at("restored.byron");
+    let restore = json!({"id": first["id"], "out": restored_path});
+    assert_eq!(
+        author_tool(
+            &fix,
+            "checkpoint_restore",
+            json!({"id": first["id"], "dry_run": true})
+        )["changed"],
+        json!(true)
+    );
+    assert!(
+        !std::path::Path::new(&restored_path).exists(),
+        "a dry run restored"
+    );
+    assert_eq!(
+        author_tool(&fix, "checkpoint_restore", restore.clone())["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&fix, "checkpoint_restore", restore)["changed"],
+        json!(false)
+    );
+    let copy = author(std::path::Path::new(&restored_path));
+    assert!(author_tool(&copy, "prose_read", json!({}))
+        .to_string()
+        .contains("First version."));
+    assert!(
+        author_tool(&fix, "prose_read", json!({}))
+            .to_string()
+            .contains("Second version."),
+        "the project itself is untouched"
+    );
+    assert_eq!(
+        author_tool(&fix, "checkpoint_list", json!({}))["checkpoints"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let (unknown, is_error) = tool(
+        &fix,
+        "checkpoint_restore",
+        json!({"id": "nope", "out": at("x")}),
+    );
+    assert!(
+        is_error
+            && unknown["next"]
+                .as_str()
+                .unwrap()
+                .contains("checkpoint_list")
+    );
+
+    // B-46: the archive out, twice, and into a kit diff against itself.
+    let archive = at("archive");
+    assert_eq!(
+        author_tool(&fix, "archive_export", json!({"dry_run": true}))["scenes"],
+        1
+    );
+    assert_eq!(
+        author_tool(&fix, "archive_export", json!({"out": archive}))["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&fix, "archive_export", json!({"out": archive}))["changed"],
+        json!(false)
+    );
+    assert!(!std::path::Path::new(&archive).join("kit.json").exists());
+    let same = actions::call_folders("kit_diff", &json!({"old": archive, "new": archive})).unwrap();
+    assert_eq!(
+        (same["identical"].clone(), same["affected_chunks"].clone()),
+        (json!(true), json!([]))
+    );
+}

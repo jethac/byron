@@ -34,21 +34,28 @@ action's argument schema.
 | `scene_add` | B-10 | yes | Add an empty scene at a chapter and scene number |
 | `scene_save` | B-10 | yes | Replace a scene's text, stored exactly as given |
 | `prose_read` | B-10 | no | The manuscript as chunks with ids and positions, within the scope |
+| `canon_record_entity` | B-20 | yes | Add a character, place or thing, or rename one by id |
 | `canon_record_fact` | B-20 | yes | Record or correct a fact, with its two positions and its source |
+| `canon_record_alias` | B-21 | yes | Record a name for an entity and when the reader learns it |
 | `canon_at` | B-22, A-04 | no | Entities by the name the reader knows, aliases and facts, as of the scope or an earlier position |
+| `project_fork` | B-27 | yes | Copy the project into a fix-it that remembers this one as its reference |
+| `divergence_compare` | B-28 | no | For a fix-it: each fact against the reference, with any decision |
+| `divergence_decide` | B-28 | yes | Record whether a difference is intentional, with the reason |
 | `checkpoint_record` | B-40 | yes | Record the saved state; with nothing new, nothing is recorded |
 | `checkpoint_list` | B-40 | no | Checkpoints, newest first |
 | `checkpoint_pending` | B-40 | no | Saved changes since the last checkpoint, as a patch |
+| `checkpoint_restore` | B-41 | yes | Make a new project from a checkpoint; the original is never changed |
 | `kit_export` | B-42 | yes | Write a Translator or Reader kit through a chapter; the dry run reports what it would hold |
 | `kit_diff` | B-43 | no | What changed between two kits, and which chunks a translator should revisit |
 | `returns_import` | B-44 | yes | Import a translator's notes into the review queue |
 | `returns_list` | B-44 | no | The notes, each with whether its target still matches what the translator saw |
 | `returns_decide` | B-44 | yes | Resolve or reject a pending note |
 | `publish` | B-45 | yes | Write the manuscript as Markdown, HTML or DOCX into a new folder |
+| `archive_export` | B-46 | yes | Write an Author archive of everything, to carry the project elsewhere |
 | `archive_import` | B-46 | yes | Import a whole project from an Author archive; a scoped kit is refused |
 
-The older commands `byron init`, `byron import md` and `byron publish` now
-run these actions. They kept their names and arguments; two behaviours
+The older commands `byron init`, `byron import md`, `byron publish`,
+`byron kit export` and `byron kit diff` now run these actions. They kept their names and arguments; two behaviours
 changed with the idempotence rule. `init` on a folder that already holds
 the same project succeeds and changes nothing (it used to fail), and
 `publish` into a folder that already holds the same publication succeeds
@@ -112,19 +119,19 @@ cannot read what has not been revealed, whatever it is asked.
 
 - `crates/byron-app/tests/scope_properties_mcp.rs`: the scope properties
   that `byron-core` proves on the store, proved again on what the tools
-  return. A property test (random reveal chapter, alias window and bound,
+  return. Both suites build their series from one generator,
+  `byron_core::testkit::scope_series`, so their fixtures cannot drift. A property test (random reveal chapter, alias window and bound,
   for Reader, Translator and Drafter sessions) and the 500-chapter series.
   Not covered, because no tool exposes them: retrieval packs, and a
   Drafter session with planted facts.
 
 ## Not done
 
-- Ship journeys with no action yet: checkpoint restore (B-41), the fix-it
-  fork and divergence review (B-27, B-28), entities and aliases (B-20,
-  B-21), and everything whose panel is not built (threads, markers, plan,
-  checker, voice phases).
-- `byron canon`, `byron facts-at`, `byron kit`, `byron check` and
-  `byron leaktest` are still their own code, not registry actions.
+- Ship journeys with no action yet are the ones whose panel is not built
+  either: threads and ideas, markers, the plan, the continuity check,
+  voice phases.
+- `byron canon`, `byron facts-at`, `byron check` and `byron leaktest` are
+  still their own code, not registry actions.
 - The Slint app's palette and menus are still written by hand in
   `app/src/main.rs`. They do not read the registry.
 - No MCP scenario runs in the app's `--selftest`, and the cross-app round
