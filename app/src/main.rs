@@ -45,6 +45,9 @@ pub struct App {
     pub workspace: RefCell<Workspace>,
     pub toasts: ToastManager,
     journal_timer: Timer,
+    commands: Rc<Commands>,
+    /// Whether the published commands were computed with a project open.
+    commands_for_open: std::cell::Cell<bool>,
 }
 
 /// `YYYY-MM-DD HH:MM` in UTC for a Unix timestamp, without a date crate.
@@ -185,6 +188,13 @@ impl App {
         );
         self.sync_canon(&ws);
         self.sync_returns(&ws);
+        self.sync_action(&ws);
+        // The registry actions are available only with a project open; the
+        // shell reads availability when the commands are published.
+        let open = snapshot.is_some();
+        if self.commands_for_open.replace(open) != open {
+            w.set_commands(self.commands.clone());
+        }
 
         // Kit bound: the scene choices, and what the export would contain.
         let options: Vec<SelectOption> = ws
@@ -243,6 +253,62 @@ impl App {
         {
             w.set_restore_id(SharedString::default());
         }
+    }
+
+    /// The action form: built from the registry's parameter list for the
+    /// chosen action, with what it last returned.
+    fn sync_action(&self, ws: &Workspace) {
+        let w = &self.window;
+        let Some(form) = ws.action_form() else {
+            w.set_action_name(SharedString::default());
+            w.set_action_fields(ModelRc::default());
+            if w.get_view() == "action" {
+                w.set_view("desk".into());
+            }
+            return;
+        };
+        let spec = form.action;
+        // Typing must not rebuild the fields under the cursor: the model is
+        // replaced only when another action is chosen.
+        if w.get_action_name() != spec.name {
+            let fields: Vec<ActionField> = spec
+                .params
+                .iter()
+                .zip(&form.values)
+                .map(|(param, value)| ActionField {
+                    name: param.name.into(),
+                    help: param.help.into(),
+                    required: param.required,
+                    value: value.as_str().into(),
+                })
+                .collect();
+            w.set_action_fields(ModelRc::new(VecModel::from(fields)));
+        }
+        w.set_action_name(spec.name.into());
+        w.set_action_title(spec.title.into());
+        w.set_action_description(spec.description.into());
+        w.set_action_writes(spec.writes);
+        let outcome = ws.last_action().filter(|last| last.name == spec.name);
+        w.set_action_ran(outcome.is_some());
+        let (result, error, next) = match outcome.map(|last| &last.result) {
+            Some(Ok(value)) => (
+                serde_json::to_string_pretty(value).unwrap_or_default(),
+                String::new(),
+                String::new(),
+            ),
+            Some(Err(error)) => (String::new(), error.message.clone(), error.next.clone()),
+            None => Default::default(),
+        };
+        w.set_action_result(result.into());
+        w.set_action_error(error.into());
+        w.set_action_next(next.into());
+    }
+
+    /// Choose a registry action, as the palette and the Actions menu do.
+    pub fn open_action(&self, name: &str) {
+        let _ = self.workspace.borrow_mut().open_action(name);
+        self.window.set_view("action".into());
+        self.sync();
     }
 
     fn act(&self, action: impl FnOnce(&mut Workspace)) {
@@ -705,9 +771,37 @@ fn commands() -> Rc<Commands> {
             },
         ),
     ];
+    // Every action in the registry is in the palette and the Actions menu,
+    // under the registry's own title and names. Nothing here is written per
+    // action: a new registry entry appears without a change to this file.
+    let mut actions = actions;
+    let mut registry_items = Vec::new();
+    for spec in byron_app::actions::registry() {
+        let id = format!("do.{}", spec.name);
+        let name = spec.name;
+        let mut terms = vec![spec.name.to_string(), spec.journey.to_string()];
+        terms.extend(spec.aliases.iter().map(|alias| alias.to_string()));
+        actions.push(
+            Action::new(id.clone(), spec.title)
+                .group("Actions")
+                .aliases(terms)
+                .availability(|| {
+                    let mut open = false;
+                    with_app(|app| open = app.window.get_project_open());
+                    if open {
+                        None
+                    } else {
+                        Some("Open a project first".to_string())
+                    }
+                })
+                .on_invoke(move || with_app(|app| app.open_action(name))),
+        );
+        registry_items.push(MenuItem::of(id));
+    }
     Rc::new(Commands::new(
         actions,
         vec![
+            Menu::new("actions", "Actions", registry_items),
             Menu::new(
                 "file",
                 "File",
@@ -815,6 +909,21 @@ fn wire(app: &Rc<App>) {
     });
     w.on_discard_recovery(|| with_app(|app| app.act(|ws| ws.discard_recovery())));
     w.on_dismiss_save_error(|| with_app(|app| app.act(|ws| ws.clear_error())));
+
+    w.on_action_field_edited(|index, value| {
+        with_app(|app| {
+            app.workspace
+                .borrow_mut()
+                .set_action_value(index.max(0) as usize, &value)
+        })
+    });
+    w.on_submit_action(|preview| {
+        with_app(|app| {
+            let _ = app.workspace.borrow_mut().submit_action(preview);
+            app.sync();
+        })
+    });
+    w.on_close_action(|| with_app(|app| app.act(|ws| ws.close_action())));
 
     w.on_export_kit(|scope, _mode, out| {
         with_app(|app| {
@@ -1141,9 +1250,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         workspace: RefCell::new(Workspace::new(journal)),
         toasts,
         journal_timer: Timer::default(),
+        commands: commands(),
+        commands_for_open: std::cell::Cell::new(false),
     });
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
-    app.window.set_commands(commands());
+    app.window.set_commands(app.commands.clone());
     wire(&app);
     app.sync();
     if let Some(path) = open_path {

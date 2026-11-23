@@ -59,6 +59,14 @@ export struct DivergenceRowView {
 /// What the Desk shows about the draft. Mirrors `workspace::SaveState`.
 export enum DeskState { clean, dirty, error }
 
+/// One parameter of an action, as the action form shows it.
+export struct ActionField {
+    name: string,
+    help: string,
+    required: bool,
+    value: string,
+}
+
 component PaneTitle inherits Rectangle {
     in property <string> text;
     in property <string> hint;
@@ -185,6 +193,23 @@ export component AppWindow inherits WorkspaceShell {
     /// Put the keyboard focus on the workspace itself, so shortcuts work when
     /// no control has it (after a project opens, for example).
     public function focus-workspace() { workspace-keys.focus(); }
+
+    // ---- an action chosen from the palette
+    /// Registry name of the chosen action; empty when none.
+    in property <string> action-name;
+    in property <string> action-title;
+    in property <string> action-description;
+    in property <bool> action-writes;
+    in property <[ActionField]> action-fields;
+    /// Whether the action has run, and what came back.
+    in property <bool> action-ran;
+    in property <string> action-result;
+    in property <string> action-error;
+    in property <string> action-next;
+    callback action-field-edited(index: int, value: string);
+    /// Run the chosen action; `preview` asks for a dry run.
+    callback submit-action(preview: bool);
+    callback close-action();
 
     // ---- checkpoints
     /// Which panel fills the main area: "desk" or "checkpoints".
@@ -817,6 +842,50 @@ export component AppWindow inherits WorkspaceShell {
                     text: root.pending-changes == "" ? "No saved changes since the last checkpoint." : root.pending-changes;
                 }
             }
+        }
+        // An action chosen from the palette: its form and what it returned.
+        VerticalLayout {
+            visible: root.view == "action";
+            PaneTitle {
+                text: root.action-title;
+                hint: root.action-name + " · Ctrl+1 back to the Desk";
+            }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 8px;
+                Paragraph { text: root.action-description; font-size: 12px; color: Theme.color.text-muted; }
+                for field[index] in root.action-fields: TextField {
+                    label: field.name + (field.required ? " (required)" : "");
+                    helper-text: field.help;
+                    text: field.value;
+                    edited(text) => { root.action-field-edited(index, text); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Button { text: "Close"; variant: ButtonVariant.outline; clicked => { root.close-action(); } }
+                    if root.action-writes: Button { text: "Preview"; variant: ButtonVariant.outline; clicked => { root.submit-action(true); } }
+                    Button { text: root.action-writes ? "Run" : "Run again"; visible: root.action-writes || root.action-fields.length > 0 || root.action-ran; clicked => { root.submit-action(false); } }
+                }
+                if root.action-error != "": Paragraph { text: root.action-error; font-size: 12px; color: Theme.color.danger; }
+                if root.action-next != "": Paragraph { text: root.action-next; font-size: 12px; }
+            }
+            if root.action-ran && root.action-error == "": VerticalLayout {
+                vertical-stretch: 1;
+                Rectangle { height: 1px; background: Theme.color.border; }
+                PaneTitle { text: "Result"; }
+                ProseEditor {
+                    label: "Result of " + root.action-title;
+                    read-only: true;
+                    font-size: 12px;
+                    content-padding: 10px;
+                    measure: 4000px;
+                    text: root.action-result;
+                }
+            }
+            if !(root.action-ran && root.action-error == ""): Rectangle { vertical-stretch: 1; }
         }
         // The Desk.
         VerticalLayout {

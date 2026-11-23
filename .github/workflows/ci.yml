@@ -126,9 +126,12 @@ jobs:
       - run: cargo fmt --manifest-path app/Cargo.toml -- --check
       - run: cargo clippy --manifest-path app/Cargo.toml --locked -- -D warnings
       - run: cargo build --manifest-path app/Cargo.toml --locked
+      # The self-test compares what the palette returns with `byron do`.
+      - run: cargo build -p byron-cli --locked
       - name: User journeys on the real window (byron-studio --selftest)
         env:
           SLINT_BACKEND: winit-skia-software
+          BYRON_CLI: ${{ github.workspace }}/../cargo-target-app/debug/byron
         run: |
           out="$RUNNER_TEMP/byron-selftest"
           rm -rf "$out"

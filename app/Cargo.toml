@@ -41,6 +41,8 @@ slint = { git = "https://github.com/jethac/slint.git", rev = "cf25089e686ad6b5c9
 # Native folder pickers for create, open and fork.
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 png = "0.18"
+# Action results are JSON, shown as text and compared in the self-test.
+serde_json = "1"
 
 [build-dependencies]
 slint-build = { git = "https://github.com/jethac/slint.git", rev = "cf25089e686ad6b5c9a28241796d764959ff6ff2" }

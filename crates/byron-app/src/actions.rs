@@ -108,6 +108,20 @@ impl AgentSession {
         Ok(Self { project, scope })
     }
 
+    /// An Author session over a project that is already open. The desktop
+    /// app runs its actions through this, so an action started from the
+    /// palette is the same code an agent reaches over MCP.
+    pub(crate) fn author(project: StudioProject) -> Self {
+        Self {
+            project,
+            scope: Scope::Author,
+        }
+    }
+
+    pub(crate) fn into_project(self) -> StudioProject {
+        self.project
+    }
+
     pub fn scope(&self) -> &Scope {
         &self.scope
     }

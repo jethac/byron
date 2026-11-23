@@ -704,6 +704,7 @@ dependencies = [
  "byron-studio",
  "png",
  "rfd",
+ "serde_json",
  "slint",
  "slint-build",
  "tools-frontend-slint",

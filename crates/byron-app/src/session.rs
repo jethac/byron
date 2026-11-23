@@ -46,6 +46,34 @@ impl StudioState {
         Ok(result)
     }
 
+    /// Run a registry action on the open project, as the author. The
+    /// project is lent to an Author [`AgentSession`] for the call and taken
+    /// back afterwards; the lock is held throughout, so nothing else sees
+    /// the project missing.
+    pub fn author_action(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, crate::actions::ActionError> {
+        use crate::actions::{self, ActionError, AgentSession};
+        let mut guard = self.0.lock().map_err(|_| {
+            ActionError::new(
+                "Byron's project state is damaged.",
+                "Restart Byron and open the project again.",
+            )
+        })?;
+        let Some(project) = guard.take() else {
+            return Err(ActionError::new(
+                "No project is open.",
+                "Open or create a project first.",
+            ));
+        };
+        let session = AgentSession::author(project);
+        let result = actions::call(&session, name, args);
+        *guard = Some(session.into_project());
+        result
+    }
+
     /// Clears the live project state, as `close_series` does. Idempotent:
     /// closing with nothing open succeeds because the goal state "no project
     /// open" is already reached. Afterwards `get_snapshot` (and every other

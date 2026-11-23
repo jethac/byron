@@ -1608,3 +1608,186 @@ fn a_save_that_fails_at_close_closes_nothing() {
         "and the draft is safe in the journal"
     );
 }
+
+// ---- actions: the palette, `byron do` and MCP run the same code ------------
+
+/// An action run in the workspace returns what the same action returns to
+/// an agent's own session on the same project.
+#[test]
+fn an_action_run_in_the_workspace_is_the_action_an_agent_runs() {
+    use byron_app::actions::{self, AgentSession};
+    use serde_json::json;
+    let mut f = fixture();
+    let path = std::path::PathBuf::from(f.ws.project_path().unwrap());
+    for (name, args) in [
+        ("project_status", json!({})),
+        ("prose_read", json!({})),
+        ("continuity_check", json!({})),
+        ("check", json!({"from": "1", "until": "1"})),
+    ] {
+        let here = f.ws.run_action(name, &args).unwrap();
+        let agent = AgentSession::open(&path, byron_core::Scope::Author).unwrap();
+        assert_eq!(here, actions::call(&agent, name, &args).unwrap(), "{name}");
+        let last = f.ws.last_action().unwrap();
+        assert_eq!(last.result.as_ref().unwrap(), &here);
+        assert_eq!(
+            last.name,
+            actions::find(name).unwrap().name,
+            "an old name is recorded as the action it is"
+        );
+    }
+    f.ws.dismiss_action();
+    assert!(f.ws.last_action().is_none());
+}
+
+/// A write run as an action saves the editor's text first, and the panels
+/// then show what the action did.
+#[test]
+fn a_write_action_saves_the_draft_first_and_refreshes_the_workspace() {
+    use serde_json::json;
+    let mut f = fixture();
+    f.ws.edit("Unsaved one.");
+    assert_eq!(f.ws.desk().save_state, SaveState::Dirty);
+
+    // A dry run changes nothing, the draft included.
+    let dry =
+        f.ws.run_action(
+            "scene_add",
+            &json!({"title": "Three", "chapter": 2, "scene": 1, "dry_run": true}),
+        )
+        .unwrap();
+    assert_eq!(dry["changed"], json!(true));
+    assert_eq!(f.ws.desk().save_state, SaveState::Dirty);
+    assert_eq!(f.ws.scenes().len(), 2);
+
+    let added =
+        f.ws.run_action(
+            "scene_add",
+            &json!({"title": "Three", "chapter": 2, "scene": 1}),
+        )
+        .unwrap();
+    assert_eq!(added["changed"], json!(true));
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+    assert_eq!(f.ws.desk().saved_text, "Unsaved one.");
+    assert_eq!(f.ws.scenes().len(), 3, "the scene list shows the new scene");
+
+    // An action that rewrites the scene on the desk shows there.
+    f.ws.run_action(
+        "scene_save",
+        &json!({"scene": "1.1.1", "text": "Rewritten by an action."}),
+    )
+    .unwrap();
+    assert_eq!(f.ws.desk().active_scene.as_deref(), Some(f.s1.as_str()));
+    assert_eq!(f.ws.desk().draft, "Rewritten by an action.");
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+
+    // A checkpoint recorded as an action is in the Checkpoints panel.
+    f.ws.run_action("checkpoint_record", &json!({"message": "By action"}))
+        .unwrap();
+    assert!(f
+        .ws
+        .checkpoints()
+        .history
+        .iter()
+        .any(|c| c.message.contains("By action")));
+}
+
+/// A refusal comes back with its next step, and is kept as the outcome.
+#[test]
+fn a_refused_action_says_what_to_do_next() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::new(DraftJournalState::open(dir.path().join("journal")));
+    let closed = ws.run_action("project_status", &json!({})).unwrap_err();
+    assert_eq!(closed.message, "No project is open.");
+    assert!(closed.next.contains("Open or create"));
+
+    let mut f = fixture();
+    let unknown = f.ws.run_action("no_such_action", &json!({})).unwrap_err();
+    assert!(!unknown.next.is_empty(), "{unknown}");
+    let bad =
+        f.ws.run_action(
+            "scene_add",
+            &json!({"title": "X", "chapter": 0, "scene": 1}),
+        )
+        .unwrap_err();
+    assert!(!bad.next.is_empty());
+    assert_eq!(f.ws.last_action().unwrap().result, Err(bad));
+    assert_eq!(f.ws.scenes().len(), 2);
+}
+
+/// A-01: every action in the registry can be chosen and run from its form,
+/// which is built from the registry's own parameter list.
+#[test]
+fn every_registry_action_has_a_form_built_from_its_parameters() {
+    use byron_app::actions;
+    let mut f = fixture();
+    for spec in actions::registry() {
+        // Opening never fails; an action that only reads and needs no
+        // parameter has already run.
+        f.ws.open_action(spec.name)
+            .unwrap_or_else(|e| panic!("{}: {e}", spec.name));
+        let form = f.ws.action_form().unwrap();
+        assert_eq!(form.action.name, spec.name);
+        assert_eq!(form.values.len(), spec.params.len());
+        assert_eq!(
+            f.ws.last_action().is_some(),
+            !spec.writes && spec.params.iter().all(|p| !p.required),
+            "{}",
+            spec.name
+        );
+    }
+    f.ws.close_action();
+    assert!(f.ws.action_form().is_none() && f.ws.last_action().is_none());
+    assert!(f
+        .ws
+        .submit_action(false)
+        .unwrap_err()
+        .next
+        .contains("Ctrl+K"));
+}
+
+/// The form turns typed text into the action's arguments: numbers are
+/// numbers, empty fields are left out, and Preview is the dry run.
+#[test]
+fn a_form_previews_then_runs_a_write_with_typed_values() {
+    use serde_json::json;
+    let mut f = fixture();
+    f.ws.open_action("scene_add").unwrap();
+    let names: Vec<&str> =
+        f.ws.action_form()
+            .unwrap()
+            .action
+            .params
+            .iter()
+            .map(|p| p.name)
+            .collect();
+    let field = |name: &str| names.iter().position(|n| *n == name).unwrap();
+    f.ws.set_action_value(field("title"), " Three ");
+    f.ws.set_action_value(field("chapter"), "two");
+    f.ws.set_action_value(field("scene"), "1");
+    let bad = f.ws.submit_action(true).unwrap_err();
+    assert_eq!(bad.message, "`chapter` is `two`.");
+    assert!(bad.next.contains("whole number"));
+    assert_eq!(f.ws.last_action().unwrap().result, Err(bad));
+
+    f.ws.set_action_value(field("chapter"), "2");
+    let preview = f.ws.submit_action(true).unwrap();
+    assert_eq!(
+        (preview["dry_run"].clone(), preview["changed"].clone()),
+        (json!(true), json!(true))
+    );
+    assert_eq!(f.ws.scenes().len(), 2, "a preview added the scene");
+    let done = f.ws.submit_action(false).unwrap();
+    assert_eq!(
+        (done["dry_run"].clone(), done["title"].clone()),
+        (json!(false), json!("Three"))
+    );
+    assert_eq!(f.ws.scenes().len(), 3);
+    assert_eq!(f.ws.submit_action(false).unwrap()["changed"], json!(false));
+
+    // A missing required field is the registry's own refusal.
+    f.ws.open_action("checkpoint_record").unwrap();
+    let missing = f.ws.submit_action(false).unwrap_err();
+    assert!(missing.message.contains("message"), "{missing}");
+}

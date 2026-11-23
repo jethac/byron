@@ -198,10 +198,13 @@ The self-test is organised by the critical user journeys (CUJs) of the
 journey list Jetha approved on 2026-11-23. Every Ship-tier journey becomes
 a scenario named by its id, driving the real window against isolated data;
 a journey counts as done when its scenario passes on Linux CI and on the
-Windows desktop. Today there are 26 steps for 18 journeys, all passing on
-Windows and on Linux (debug builds). The Linux run was on Ubuntu under WSL
-with `xvfb-run` and `SLINT_BACKEND=winit-skia-software`, which is what the
-CI job `app` does; that job has not yet run on the CI runner itself.
+Windows desktop. Today there are 31 steps for 23 journeys, all passing on
+Windows (debug build, 2026-11-24). On Linux the first 26 steps (18
+journeys) passed on Ubuntu under WSL with `xvfb-run` and
+`SLINT_BACKEND=winit-skia-software`, which is what the CI job `app` does;
+steps 27 to 31 have not been run on Linux, and the CI job has not yet run
+on the CI runner itself. Step 31 needs `BYRON_CLI` set to the built
+`byron` binary; without it that step fails.
 
 | Journey | Steps | |
 |---|---|---|
@@ -223,9 +226,16 @@ CI job `app` does; that job has not yet run on the CI runner itself.
 | B-45 Publish the manuscript | 16 | |
 | B-46 Move my project between machines | 25, 26 | |
 | B-48 Keyboard, Japanese input and screen reader | 8 | shortcut only; IME is the harness check, NVDA not written |
+| B-35 Check continuity before I publish | 30 | run from the palette, result shown as JSON; no checker queue panel yet |
+| A-01 Do anything from the keyboard | 27 to 30 | every registry action is in Ctrl+K and the Actions menu; only Save and the Go commands have shortcuts |
+| A-02 Script a whole job from the command line | 31 | one action compared, not every journey |
+| A-03 Let an agent work through MCP | 31 | the palette and `byron do` return the same JSON; the MCP server itself is tested in `cargo test` |
+| A-06 Preview before an agent changes anything | 27 | Preview on the action form is the dry run |
 
 Ship journeys with no scenario yet, because the panel is not built: B-14
-to B-18, B-21, B-22, B-29 to B-35, B-47, B-49.
+to B-18, B-21, B-22, B-29 to B-34, B-47, B-49. A-04 and A-05 are tested
+outside the window: `crates/byron-app/tests/actions.rs` and
+`crates/byron-cli/tests/cross_app_mcp.rs`.
 
 ## Changes to behaviour made during the port
 
