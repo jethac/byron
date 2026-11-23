@@ -272,6 +272,15 @@ this repo.
   Housecat commits a returns file produced from it, and both repos test
   against that file, so a change to the fixture has to be agreed first.
 
+Checked from this repo: `crates/byron-studio/tests/housecat_returns.rs`
+imports the returns file Housecat wrote from the fixture kit (a byte copy
+of its committed artifact at Housecat commit `a4b6316`). All three notes
+import as `verified`, which also confirms that the chunk id Housecat stored
+is the author store's. After the fixture's revision the rank note is
+`edited`, the untouched fact stays `verified`, and the note on the
+rewritten scene's chunk is `missing`. Run on Windows on 2026-11-23:
+1 passed.
+
 Not built on the Housecat side: importing a newer kit over an older one
 (carrying translations across by chunk id; only the diff report exists),
 and any UI for kit records and notes (CLI only,
@@ -279,10 +288,6 @@ and any UI for kit records and notes (CLI only,
 
 ### Still open in step 4
 
-- A Byron test that imports the returns file Housecat produced from the
-  fixture kit (3 rows) and asserts every note is `verified`. Waiting for
-  Housecat to push the file
-  (`crates/housecat-core/tests/fixtures/byron/housecat-returns-v1.jsonl`).
 - The cross-repo run in CI. Housecat's CI needs read access to this
   private repository, and Byron's CI needs its own secret first.
 
