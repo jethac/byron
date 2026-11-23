@@ -27,7 +27,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use byron_app::recovery::DraftJournalState;
-use byron_app::workspace::{FactInput, KitBound, SaveState, Workspace};
+use byron_app::workspace::{CloseChoice, CloseTarget, FactInput, KitBound, SaveState, Workspace};
 use byron_studio::{DivergenceKind, EntityKind, Fact, FactObject, Provenance};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tools_frontend_slint::toasts::ToastManager;
@@ -131,6 +131,14 @@ impl App {
             })
             .unwrap_or_default();
         w.set_pending_navigation(desk.pending_navigation.is_some());
+        w.set_pending_close(
+            match desk.pending_close {
+                Some(CloseTarget::Project) => "project",
+                Some(CloseTarget::Window) => "window",
+                None => "",
+            }
+            .into(),
+        );
         w.set_pending_title(pending_title.into());
         w.set_recovery_offered(desk.recovery.is_some());
         w.set_recovery_detail(
@@ -258,6 +266,9 @@ impl App {
 
     pub fn select_scene(&self, id: &str) {
         let opened = self.workspace.borrow_mut().open_scene(id);
+        // A scene is opened to be written (or to answer the unsaved-work
+        // question), so show the Desk whatever panel was in front.
+        self.window.set_view("desk".into());
         self.sync();
         if opened {
             self.window.invoke_focus_editor();
@@ -527,6 +538,49 @@ impl App {
         self.sync();
     }
 
+    /// Close the project, asking first when a scene has unsaved changes.
+    pub fn close_project(&self) {
+        let result = self
+            .workspace
+            .borrow_mut()
+            .request_close(CloseTarget::Project);
+        match result {
+            Ok(true) => self.project_action(Ok(()), false),
+            Ok(false) => {
+                // The question is on the Desk.
+                self.window.set_view("desk".into());
+                self.sync();
+            }
+            Err(error) => self.project_action(Err(error), false),
+        }
+    }
+
+    /// The author answered the close question.
+    fn resolve_close(&self, choice: &str) {
+        let choice = match choice {
+            "save" => CloseChoice::Save,
+            "discard" => CloseChoice::Discard,
+            _ => CloseChoice::Keep,
+        };
+        let result = self.workspace.borrow_mut().resolve_close(choice);
+        match result {
+            Ok(Some(CloseTarget::Window)) => {
+                self.sync();
+                // Nothing is unsaved now, so the window may go.
+                let _ = self.window.hide();
+                let _ = slint::quit_event_loop();
+            }
+            Ok(Some(CloseTarget::Project)) => self.project_action(Ok(()), false),
+            Ok(None) => self.sync(),
+            Err(error) => {
+                self.toasts.error(format!(
+                    "The scene was not saved, so nothing was closed: {error}"
+                ));
+                self.sync();
+            }
+        }
+    }
+
     pub fn flush_journal(&self) {
         self.journal_timer.stop();
         self.act(|ws| ws.flush_journal());
@@ -582,10 +636,13 @@ fn commands() -> Rc<Commands> {
     };
     let actions = vec![
         action("file.save", "Save scene", Some("Ctrl S"), "File", App::save),
-        action("file.close", "Close project", None, "File", |app| {
-            let result = app.workspace.borrow_mut().close_project();
-            app.project_action(result, false);
-        }),
+        action(
+            "file.close",
+            "Close project",
+            None,
+            "File",
+            App::close_project,
+        ),
         action(
             "view.theme",
             "Toggle dark theme",
@@ -1022,14 +1079,22 @@ fn wire(app: &Rc<App>) {
         })
     });
 
-    // Closing the window never drops prose silently: the draft is journaled
-    // first, and a dirty Desk keeps the window open and says why.
+    w.on_close_project(|| with_app(App::close_project));
+    w.on_resolve_close(|choice| with_app(|app| app.resolve_close(&choice)));
+
+    // Closing the window never drops prose silently. With unsaved changes
+    // the window stays and the Desk asks: save, discard, or keep editing.
     w.window().on_close_requested(|| {
         let mut response = slint::CloseRequestResponse::HideWindow;
         with_app(|app| {
-            app.flush_journal();
-            if app.workspace.borrow().is_dirty() {
-                app.toasts.warning("This scene has unsaved changes. Save it, or switch scenes and choose Discard, before closing.");
+            let may_close = app
+                .workspace
+                .borrow_mut()
+                .request_close(CloseTarget::Window)
+                .unwrap_or(false);
+            if !may_close {
+                app.window.set_view("desk".into());
+                app.sync();
                 response = slint::CloseRequestResponse::KeepWindowShown;
             }
         });

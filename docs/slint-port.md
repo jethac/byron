@@ -194,14 +194,36 @@ person". Each check a person would have done becomes an automated test:
   when the harness exists.
 - The Linux build and self-test run in CI.
 
-Today the self-test has 20 steps. Its last step is the author's half of
-the Housecat round trip: it exports a kit, plays the translator with the
-shared reader and writer, imports the returns file through the panel and
-decides the note. The steps cover every step of the #92 workflow on the
-real window: canon with citations, the source-preserving
-fix-it fork, Unicode prose save and reopen, the divergence review, scoped
-kit export and kit diff, Markdown, HTML and DOCX publishing, and checkpoint
-restore. It runs on Windows only so far, on a debug build.
+The self-test is organised by the critical user journeys (CUJs) of the
+journey list Jetha approved on 2026-11-23. Every Ship-tier journey becomes
+a scenario named by its id, driving the real window against isolated data;
+a journey counts as done when its scenario passes on Linux CI and on the
+Windows desktop. Today there are 26 steps for 18 journeys, all passing on
+Windows (debug build); none has run on Linux yet.
+
+| Journey | Steps | |
+|---|---|---|
+| B-01 Start a new project | 1, 2 | |
+| B-02 Reopen my project | 9 | no reopen on launch yet |
+| B-03 Close without losing work | 21 to 23 | asks: keep, discard or save |
+| B-04 Bring in my Markdown chapters | 24 | |
+| B-10 Add a scene and write it | 3, 4, 5, 8, 9 | |
+| B-12 Switch scenes without losing a draft | 7, 10 | |
+| B-13 Recover what I was typing after a crash | 6 | the journal write only; the offer after a restart is tested in `cargo test`, not on the window |
+| B-20 Record source canon with citations | 17 | narrower fact form than React |
+| B-27 Fork the reference into my fix-it | 18 | |
+| B-28 Record my intentional divergences | 19 | |
+| B-40 Checkpoint and see what changed | 11, 12 | |
+| B-41 Restore a checkpoint as a copy | 13 | |
+| B-42 Send my translator a kit through chapter N | 14 | no redaction controls |
+| B-43 Show what changed since the last kit | 15 | manual compare |
+| B-44 Bring my translator's notes back | 20 | |
+| B-45 Publish the manuscript | 16 | |
+| B-46 Move my project between machines | 25, 26 | |
+| B-48 Keyboard, Japanese input and screen reader | 8 | shortcut only; IME is the harness check, NVDA not written |
+
+Ship journeys with no scenario yet, because the panel is not built: B-14
+to B-18, B-21, B-22, B-29 to B-35, B-47, B-49.
 
 ## Changes to behaviour made during the port
 
@@ -218,6 +240,13 @@ restore. It runs on Windows only so far, on a debug build.
   `a_kit_through_a_chapter_stops_at_the_chapter_end`.
 - **Pending changes show which lines were added and removed.** The patch
   had lost its `+` and `-` markers.
+- **Closing asks; it does not refuse.** Closing the project or the window
+  with unsaved prose offers Keep editing, Discard and close, or Save and
+  close (B-03).
+- **Opening a scene shows the Desk**, whichever panel was in front.
+- **A scoped kit is refused for the right reason.** Importing one into an
+  existing project used to fail on whichever row collided first ("scene
+  position 1.1.1 is already occupied"); the scope check now runs first.
 - **Shortcuts keep working after a project opens.** The control that had
   the focus (a launcher field or button) disappears when the project
   opens, and a window with no focused item receives no keys. The app now

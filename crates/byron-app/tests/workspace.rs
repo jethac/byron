@@ -9,7 +9,7 @@
 
 use byron_app::recovery::{self, DraftJournalState};
 use byron_app::session;
-use byron_app::workspace::{FactInput, KitBound, SaveState, Workspace};
+use byron_app::workspace::{CloseChoice, CloseTarget, FactInput, KitBound, SaveState, Workspace};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -1498,4 +1498,113 @@ fn translator_returns_are_imported_reviewed_and_decided() {
         .unwrap();
     assert!(ws.translator_returns().notes.is_empty());
     assert!(ws.translator_returns().imported.is_none());
+}
+
+// ---- B-03: close without losing work ---------------------------------------
+
+/// App.test "asks before closing the project while the editor is dirty" and
+/// "closing the project clears the backend live state and stays closed";
+/// projectStore "close awaits close_series and clears the project" and
+/// "closing with no project open needs no backend call". Closing asks; it
+/// does not refuse, and it never discards without the author saying so.
+#[test]
+fn closing_with_unsaved_prose_asks_keep_save_or_discard() {
+    let mut f = fixture();
+    let path = f.ws.project_path().unwrap().to_string();
+
+    // Nothing unsaved: it just closes.
+    assert!(f.ws.request_close(CloseTarget::Project).unwrap());
+    assert!(f.ws.snapshot().is_none());
+    assert!(
+        session::get_snapshot(f.ws.studio()).is_err(),
+        "the backend has no open project"
+    );
+    // Closing again with nothing open is fine.
+    assert!(f.ws.request_close(CloseTarget::Window).unwrap());
+
+    // Unsaved prose: the close waits, and the draft is journaled already.
+    f.ws.open_project(&path).unwrap();
+    assert!(f.ws.open_scene(&f.s1));
+    f.ws.edit("Unsaved at close.");
+    assert!(!f.ws.request_close(CloseTarget::Project).unwrap());
+    assert_eq!(f.ws.desk().pending_close, Some(CloseTarget::Project));
+    assert!(f.ws.snapshot().is_some(), "nothing closed");
+    assert_eq!(f.ws.desk().draft, "Unsaved at close.");
+    assert_eq!(
+        journal_entry(&f.ws, &f.s1).as_deref(),
+        Some("Unsaved at close.")
+    );
+
+    // Keep editing: nothing changes.
+    assert_eq!(f.ws.resolve_close(CloseChoice::Keep).unwrap(), None);
+    assert_eq!(f.ws.desk().pending_close, None);
+    assert_eq!(f.ws.desk().draft, "Unsaved at close.");
+    assert!(f.ws.is_dirty());
+
+    // Save and close: the text is in the project.
+    assert!(!f.ws.request_close(CloseTarget::Project).unwrap());
+    assert_eq!(
+        f.ws.resolve_close(CloseChoice::Save).unwrap(),
+        Some(CloseTarget::Project)
+    );
+    assert!(f.ws.snapshot().is_none());
+    f.ws.open_project(&path).unwrap();
+    assert_eq!(f.ws.scenes()[0].text, "Unsaved at close.");
+    assert!(f.ws.open_scene(&f.s1));
+    assert!(
+        f.ws.desk().recovery.is_none(),
+        "a saved draft leaves nothing to recover"
+    );
+
+    // Discard and close: the saved text stands, and nothing is offered back.
+    f.ws.edit("Thrown away.");
+    assert!(!f.ws.request_close(CloseTarget::Project).unwrap());
+    assert_eq!(
+        f.ws.resolve_close(CloseChoice::Discard).unwrap(),
+        Some(CloseTarget::Project)
+    );
+    f.ws.open_project(&path).unwrap();
+    assert_eq!(f.ws.scenes()[0].text, "Unsaved at close.");
+    assert!(f.ws.open_scene(&f.s1));
+    assert!(
+        f.ws.desk().recovery.is_none(),
+        "an explicit discard is not offered back"
+    );
+
+    // The window: the same question, and the project stays open for the
+    // shell to close the window itself.
+    f.ws.edit("Closing the window.");
+    assert!(!f.ws.request_close(CloseTarget::Window).unwrap());
+    assert_eq!(
+        f.ws.resolve_close(CloseChoice::Save).unwrap(),
+        Some(CloseTarget::Window)
+    );
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+    assert!(f.ws.snapshot().is_some());
+}
+
+/// App.test "shows the close error and keeps the project when the backend
+/// refuses to close"; projectStore "a failed close keeps the project open
+/// and surfaces the error", for the save that a close can need.
+#[test]
+fn a_save_that_fails_at_close_closes_nothing() {
+    let mut f = fixture();
+    f.ws.edit("Cannot be saved now.");
+    assert!(!f.ws.request_close(CloseTarget::Window).unwrap());
+    break_backend(&f.ws);
+    assert_eq!(
+        f.ws.resolve_close(CloseChoice::Save).unwrap_err(),
+        "No project open"
+    );
+    assert_eq!(
+        f.ws.desk().pending_close,
+        Some(CloseTarget::Window),
+        "still waiting"
+    );
+    assert_eq!(f.ws.desk().draft, "Cannot be saved now.");
+    assert_eq!(
+        journal_entry(&f.ws, &f.s1).as_deref(),
+        Some("Cannot be saved now."),
+        "and the draft is safe in the journal"
+    );
 }

@@ -158,6 +158,12 @@ export component AppWindow inherits WorkspaceShell {
     /// Title of the scene a blocked switch is waiting for; empty when none.
     in property <string> pending-title;
     in property <bool> pending-navigation;
+    /// A close of the project ("project") or the window ("window") is
+    /// waiting for a decision; empty when none.
+    in property <string> pending-close;
+    callback close-project();
+    /// "save", "discard" or "keep".
+    callback resolve-close(choice: string);
     /// A recovered draft is offered for the active scene.
     in property <bool> recovery-offered;
     in property <string> recovery-detail;
@@ -818,6 +824,40 @@ export component AppWindow inherits WorkspaceShell {
             PaneTitle {
                 text: root.active-scene == "" ? "Desk" : root.active-title == "" ? "Untitled" : root.active-title;
                 hint: root.active-scene == "" ? "Choose a scene to write" : "Ctrl+S save";
+            }
+            if root.pending-close != "": Rectangle {
+                height: 64px;
+                background: Theme.color.surface-raised;
+                accessible-role: groupbox;
+                accessible-label: "This scene has unsaved changes. Save them before closing?";
+                Rectangle { x: 0; width: 3px; height: parent.height; background: Theme.color.danger; }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Label { text: "This scene has unsaved changes."; font-size: 12px; font-weight: 600; }
+                        Label {
+                            text: root.pending-close == "window" ? "Save them before Byron closes?" : "Save them before the project closes?";
+                            font-size: 11px;
+                            color: Theme.color.text-muted;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button { text: "Keep editing"; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.resolve-close("keep"); } }
+                            Button { text: "Discard and close"; variant: ButtonVariant.danger; size: ControlSize.sm; clicked => { root.resolve-close("discard"); } }
+                            Button { text: "Save and close"; size: ControlSize.sm; clicked => { root.resolve-close("save"); } }
+                        }
+                    }
+                }
             }
             if root.pending-navigation: Notice {
                 message: "This scene has unsaved changes.";
