@@ -44,6 +44,24 @@ pub enum SaveState {
     Error,
 }
 
+/// What the author asked to close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseTarget {
+    Project,
+    Window,
+}
+
+/// The author's answer when a close would lose unsaved prose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseChoice {
+    /// Save the scene, then close.
+    Save,
+    /// Throw the unsaved changes away, then close.
+    Discard,
+    /// Do not close.
+    Keep,
+}
+
 /// The Desk: one scene open for writing.
 #[derive(Debug, Clone, Default)]
 pub struct Desk {
@@ -57,6 +75,9 @@ pub struct Desk {
     pub save_error: Option<String>,
     /// Set when a scene switch was attempted with unsaved changes.
     pub pending_navigation: Option<String>,
+    /// Set when closing the project or the window was asked for with
+    /// unsaved changes. The author chooses: save, discard, or keep editing.
+    pub pending_close: Option<CloseTarget>,
     /// A recovered draft offered for the active scene.
     pub recovery: Option<DraftRecord>,
     /// The last journal failure. Editing continues; recovery is unavailable.
@@ -1228,5 +1249,47 @@ impl Workspace {
                 Err(error)
             }
         }
+    }
+
+    // -------------------------------------------------------------- closing
+
+    /// Ask to close the project or the window. With nothing unsaved it
+    /// happens (for the project) or may go ahead (for the window) and
+    /// `true` is returned. With unsaved prose nothing is closed and nothing
+    /// is discarded: the request waits in [`Desk::pending_close`] for the
+    /// author's choice, and `false` is returned.
+    pub fn request_close(&mut self, target: CloseTarget) -> Result<bool, String> {
+        self.flush_journal();
+        if self.is_dirty() {
+            self.desk.pending_close = Some(target);
+            return Ok(false);
+        }
+        if target == CloseTarget::Project {
+            self.close_project()?;
+        }
+        Ok(true)
+    }
+
+    /// Answer a waiting close request. Returns what may now close, or
+    /// `None` when nothing closes (the author kept editing, or nothing was
+    /// waiting). `Save` that fails closes nothing, keeps the draft and the
+    /// request, and returns the save error.
+    pub fn resolve_close(&mut self, choice: CloseChoice) -> Result<Option<CloseTarget>, String> {
+        let Some(target) = self.desk.pending_close else {
+            return Ok(None);
+        };
+        match choice {
+            CloseChoice::Keep => {
+                self.desk.pending_close = None;
+                return Ok(None);
+            }
+            CloseChoice::Save => self.ensure_saved()?,
+            CloseChoice::Discard => self.discard_draft(),
+        }
+        self.desk.pending_close = None;
+        if target == CloseTarget::Project {
+            self.close_project()?;
+        }
+        Ok(Some(target))
     }
 }

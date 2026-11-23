@@ -1,12 +1,19 @@
-//! `--selftest <dir>`: the real window, driven through a short author
-//! workflow against a scratch project.
+//! `--selftest <dir>`: the real window, driven through Byron's critical
+//! user journeys against a scratch project.
+//!
+//! Each step belongs to one or more journeys from the CUJ list (`B-01`
+//! "Start a new project", `B-10` "Add a scene and write it", and so on; see
+//! [`JOURNEYS`]). A journey passes when every one of its steps passes. The
+//! report lists the steps and then the journeys.
 //!
 //! It is not a substitute for a person using the app. It proves that the
 //! built binary starts, that the window's callbacks reach the workspace,
 //! that keys typed into the editor arrive as text, and that what the window
 //! shows afterwards is what is on disk. Steps run on a timer so the window
 //! renders between them; each writes a line to `report.txt`, and
-//! screenshots are saved beside it.
+//! screenshots are saved beside it. Events are injected into this process's
+//! own window, so it needs no input lock and types into nothing else. All
+//! data, the draft journal included, lives under `<dir>`.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -21,7 +28,39 @@ use crate::{App, DeskState};
 
 /// Prose with the things that have gone wrong before: leading and trailing
 /// whitespace, a blank line, CJK, an emoji outside the BMP.
+/// Two chapter files as a writer would have them: `#` headings start
+/// scenes, with CJK, an emoji and trailing whitespace in the prose.
+const MD_CHAPTER_1: &str = "# Arrival
+
+She came in on the tide.
+
+# The quay
+
+Nobody met her. 🌊
+";
+const MD_CHAPTER_2: &str = "# 港
+
+「ミラ艦長、ブリッジへ」
+
+  Indented line.  
+";
+/// The scene texts those files must produce. The heading becomes the title
+/// and the text is everything under it, without the blank lines around it;
+/// inside, every character is kept, the trailing spaces included.
+const MD_SCENE_TEXTS: [&str; 3] = [
+    "She came in on the tide.",
+    "Nobody met her. 🌊",
+    "「ミラ艦長、ブリッジへ」
+
+  Indented line.  ",
+];
+
 const UNICODE_SCENE: &str = "  The harbour — 東京の港 🌊\n\nSecond paragraph.  ";
+
+/// A step that fails with this prefix is tried again on the next tick, up
+/// to [`MAX_WAITS`] times, before it counts as failed.
+const WAIT: &str = "WAIT: ";
+const MAX_WAITS: usize = 10;
 
 type Step = (&'static str, fn(&App, &Path) -> Result<String, String>);
 
@@ -78,6 +117,58 @@ fn journal_draft(app: &App, scene: &str) -> Result<Option<String>, String> {
     let path = ws.project_path().ok_or("no project open")?.to_string();
     Ok(recovery::journal_read(path, scene.to_string(), ws.journal())?.map(|record| record.draft))
 }
+
+/// The journeys each step of [`STEPS`] belongs to, in the same order.
+const JOURNEYS: &[&[&str]] = &[
+    &["B-01"],         //  1 launcher shown
+    &["B-01"],         //  2 create a project
+    &["B-10"],         //  3 scene at position zero refused
+    &["B-10"],         //  4 add scenes, reading order
+    &["B-10"],         //  5 type with real key events
+    &["B-13"],         //  6 draft reaches the journal
+    &["B-12"],         //  7 switching asks; keep
+    &["B-10", "B-48"], //  8 Ctrl+S
+    &["B-02", "B-10"], //  9 Unicode save, close, reopen
+    &["B-12"],         // 10 discard and switch
+    &["B-40"],         // 11 first checkpoint
+    &["B-40"],         // 12 pending changes
+    &["B-41"],         // 13 restore as a copy
+    &["B-42"],         // 14 kit through a scene
+    &["B-43"],         // 15 kit diff
+    &["B-45"],         // 16 publish
+    &["B-20"],         // 17 canon with citations
+    &["B-27"],         // 18 fix-it fork
+    &["B-28"],         // 19 divergence review
+    &["B-44"],         // 20 translator returns
+    &["B-03"],         // 21 close asks: keep
+    &["B-03"],         // 22 close: discard
+    &["B-03"],         // 23 close: save
+    &["B-04"],         // 24 Markdown chapters in
+    &["B-46"],         // 25 author archive to another machine
+    &["B-46"],         // 26 scoped kit refused as a project move
+];
+
+/// One line per journey, for the report and the docs.
+const JOURNEY_NAMES: &[(&str, &str)] = &[
+    ("B-01", "Start a new project"),
+    ("B-02", "Reopen my project"),
+    ("B-03", "Close without losing work"),
+    ("B-04", "Bring in my Markdown chapters"),
+    ("B-10", "Add a scene and write it"),
+    ("B-12", "Switch scenes without losing a draft"),
+    ("B-13", "Recover what I was typing after a crash"),
+    ("B-20", "Record source canon with citations"),
+    ("B-27", "Fork the reference into my fix-it"),
+    ("B-28", "Record my intentional divergences"),
+    ("B-40", "Checkpoint and see what changed"),
+    ("B-41", "Restore a checkpoint as a copy"),
+    ("B-42", "Send my translator a kit through chapter N"),
+    ("B-43", "Show what changed since the last kit"),
+    ("B-44", "Bring my translator's notes back"),
+    ("B-45", "Publish the manuscript"),
+    ("B-46", "Move my project between machines"),
+    ("B-48", "Keyboard, Japanese input and screen reader"),
+];
 
 const STEPS: &[Step] = &[
     ("launcher is shown with no project", |app, _| {
@@ -174,6 +265,11 @@ const STEPS: &[Step] = &[
         |app, _| {
             let id = app.window.get_active_scene();
             let journaled = journal_draft(app, &id)?;
+            if journaled.is_none() {
+                // The debounce has not fired yet (a loaded machine); ask the
+                // runner to try this step again on the next tick.
+                return Err(format!("{WAIT}journal holds nothing yet"));
+            }
             check(
                 journaled.as_deref() == Some("She came in on the tide. 東京"),
                 format!("journal holds {journaled:?}"),
@@ -879,6 +975,268 @@ const STEPS: &[Step] = &[
             ))
         },
     ),
+    (
+        "closing with unsaved prose asks; Keep editing closes nothing",
+        |app, dir| {
+            app.window
+                .invoke_open_project(project_dir(dir).to_string_lossy().as_ref().into());
+            check(
+                app.window.get_project_open(),
+                format!(
+                    "could not reopen the scratch project: {}",
+                    app.window.get_launcher_error()
+                ),
+            )?;
+            let id = scene_id(app, "Harbour")?;
+            app.window.invoke_select_scene(id);
+            app.window.invoke_focus_editor();
+            type_text(app, "!");
+            check(
+                app.window.get_desk_state() == DeskState::Dirty,
+                "typing did not dirty the scene",
+            )?;
+            app.window.invoke_close_project();
+            check(
+                app.window.get_pending_close() == "project",
+                "closing did not ask",
+            )?;
+            check(
+                app.window.get_project_open(),
+                "the project closed without an answer",
+            )?;
+            check(
+                app.window.get_view() == "desk",
+                "the question is not in view",
+            )?;
+            app.window.invoke_resolve_close("keep".into());
+            check(
+                app.window.get_pending_close() == "" && app.window.get_project_open(),
+                "Keep editing closed something",
+            )?;
+            let draft = app.window.get_draft_text();
+            check(
+                draft.contains('!') && draft.len() == UNICODE_SCENE.len() + 1,
+                "the draft changed",
+            )?;
+            Ok("asked; kept editing".into())
+        },
+    ),
+    (
+        "Discard and close leaves the saved text and offers nothing back",
+        |app, dir| {
+            app.window.invoke_close_project();
+            check(
+                app.window.get_pending_close() == "project",
+                "closing did not ask",
+            )?;
+            app.window.invoke_resolve_close("discard".into());
+            check(!app.window.get_project_open(), "the project did not close")?;
+            app.window
+                .invoke_open_project(project_dir(dir).to_string_lossy().as_ref().into());
+            let id = scene_id(app, "Harbour")?;
+            app.window.invoke_select_scene(id);
+            check(
+                app.window.get_draft_text() == UNICODE_SCENE,
+                format!("saved text is {:?}", app.window.get_draft_text()),
+            )?;
+            check(
+                !app.window.get_recovery_offered(),
+                "a discarded draft was offered back",
+            )?;
+            Ok("closed; saved text intact".into())
+        },
+    ),
+    ("Save and close keeps what was typed", |app, dir| {
+        app.window.invoke_focus_editor();
+        type_text(app, "?");
+        app.window.invoke_close_project();
+        check(
+            app.window.get_pending_close() == "project",
+            "closing did not ask",
+        )?;
+        app.window.invoke_resolve_close("save".into());
+        check(!app.window.get_project_open(), "the project did not close")?;
+        app.window
+            .invoke_open_project(project_dir(dir).to_string_lossy().as_ref().into());
+        let id = scene_id(app, "Harbour")?;
+        app.window.invoke_select_scene(id);
+        let saved = app.window.get_draft_text();
+        check(
+            saved.contains('?')
+                && saved.len() == UNICODE_SCENE.len() + 1
+                && saved.replacen('?', "", 1) == UNICODE_SCENE,
+            format!("after Save and close the scene is {saved:?}"),
+        )?;
+        check(
+            app.window.get_desk_state() == DeskState::Clean,
+            "the reopened scene is not clean",
+        )?;
+        Ok("closed; typed text saved".into())
+    }),
+    (
+        "Markdown chapters come in as positioned scenes with their text exact",
+        |app, dir| {
+            let chapters = dir.join("chapters");
+            let _ = std::fs::remove_dir_all(&chapters);
+            std::fs::create_dir_all(&chapters).map_err(|e| e.to_string())?;
+            std::fs::write(chapters.join("01-arrival.md"), MD_CHAPTER_1)
+                .map_err(|e| e.to_string())?;
+            std::fs::write(chapters.join("02-harbour.md"), MD_CHAPTER_2)
+                .map_err(|e| e.to_string())?;
+            std::fs::write(chapters.join("notes.txt"), "not a chapter")
+                .map_err(|e| e.to_string())?;
+            let project = dir.join("imported.byron");
+            let _ = std::fs::remove_dir_all(&project);
+            app.window.invoke_create_project(
+                project.to_string_lossy().as_ref().into(),
+                "Imported".into(),
+                "original".into(),
+            );
+            check(
+                app.window.get_project_open() && app.window.get_scenes().row_count() == 0,
+                "the new project is not empty",
+            )?;
+            app.window
+                .invoke_import_kit(chapters.to_string_lossy().as_ref().into(), true);
+            check(
+                app.window.get_kit_error() == "",
+                format!("import failed: {}", app.window.get_kit_error()),
+            )?;
+            let listed: Vec<String> = app
+                .window
+                .get_scenes()
+                .iter()
+                .map(|row| format!("{} {}", row.position, row.title))
+                .collect();
+            check(
+                listed == ["1.1.1 Arrival", "1.1.2 The quay", "1.2.1 港"],
+                format!("scenes are {listed:?}"),
+            )?;
+            let texts: Vec<String> = app
+                .workspace
+                .borrow()
+                .scenes()
+                .into_iter()
+                .map(|s| s.text.clone())
+                .collect();
+            check(
+                texts == MD_SCENE_TEXTS,
+                format!("scene texts are {texts:?}"),
+            )?;
+            Ok(listed.join(", "))
+        },
+    ),
+    (
+        "an Author archive carries the whole project to another machine",
+        |app, dir| {
+            // The project with canon: the fix-it fork from the earlier steps.
+            app.window
+                .invoke_open_project(dir.join("fix.byron").to_string_lossy().as_ref().into());
+            check(
+                app.window.get_project_open(),
+                format!(
+                    "could not open the fix-it project: {}",
+                    app.window.get_launcher_error()
+                ),
+            )?;
+            app.window
+                .invoke_create_scene("Bridge".into(), "1".into(), "1".into());
+            let id = scene_id(app, "Bridge")?;
+            app.window.invoke_select_scene(id);
+            app.window.set_draft_text(UNICODE_SCENE.into());
+            app.window.invoke_draft_edited(UNICODE_SCENE.into());
+            app.window.invoke_save();
+            let fact_before = app
+                .window
+                .get_facts()
+                .row_data(0)
+                .ok_or("the project has no fact")?;
+            let archive = dir.join("archive");
+            let _ = std::fs::remove_dir_all(&archive);
+            app.window.invoke_export_kit(
+                "author".into(),
+                "scene".into(),
+                archive.to_string_lossy().as_ref().into(),
+            );
+            check(
+                app.window.get_kit_error() == "",
+                format!("archive export failed: {}", app.window.get_kit_error()),
+            )?;
+            check(
+                !archive.join("kit.json").exists(),
+                "an Author archive was written as a kit",
+            )?;
+
+            // "The other machine": a fresh, empty project.
+            let moved = dir.join("moved.byron");
+            let _ = std::fs::remove_dir_all(&moved);
+            app.window.invoke_create_project(
+                moved.to_string_lossy().as_ref().into(),
+                "Moved".into(),
+                "original".into(),
+            );
+            app.window
+                .invoke_import_kit(archive.to_string_lossy().as_ref().into(), false);
+            check(
+                app.window.get_kit_error() == "",
+                format!("archive import failed: {}", app.window.get_kit_error()),
+            )?;
+            let id = scene_id(app, "Bridge")?;
+            app.window.invoke_select_scene(id);
+            check(
+                app.window.get_draft_text() == UNICODE_SCENE,
+                format!("prose after the move is {:?}", app.window.get_draft_text()),
+            )?;
+            let fact_after = app
+                .window
+                .get_facts()
+                .row_data(0)
+                .ok_or("the canon did not arrive")?;
+            check(
+                fact_after.id == fact_before.id
+                    && fact_after.statement == fact_before.statement
+                    && fact_after.note == fact_before.note,
+                format!(
+                    "fact after the move: {} / {:?}",
+                    fact_after.statement, fact_after.note
+                ),
+            )?;
+            Ok(format!(
+                "{} and its prose arrived intact",
+                fact_after.statement
+            ))
+        },
+    ),
+    (
+        "a scoped kit is refused as a way to move a project",
+        |app, dir| {
+            // kit-1 is the Translator kit exported earlier. It holds clipped
+            // prose and gated canon, so merging it into a project is refused.
+            let before: Vec<String> = app
+                .workspace
+                .borrow()
+                .scenes()
+                .into_iter()
+                .map(|s| s.text.clone())
+                .collect();
+            app.window
+                .invoke_import_kit(dir.join("kit-1").to_string_lossy().as_ref().into(), false);
+            let error = app.window.get_kit_error();
+            check(
+                error.starts_with("Cannot merge a scoped kit into an existing author project"),
+                format!("the kit was not refused: {error:?}"),
+            )?;
+            let after: Vec<String> = app
+                .workspace
+                .borrow()
+                .scenes()
+                .into_iter()
+                .map(|s| s.text.clone())
+                .collect();
+            check(before == after, "the refused import changed the project")?;
+            Ok("refused; project unchanged".into())
+        },
+    ),
 ];
 
 fn screenshot(app: &App, dir: &Path, name: &str) -> Result<(), String> {
@@ -912,11 +1270,19 @@ pub fn run(app: Rc<App>, dir: String, outcome: Rc<RefCell<Option<bool>>>) {
     std::fs::create_dir_all(&dir).expect("create the self-test directory");
 
     let lines = Rc::new(RefCell::new(vec![format!(
-        "byron-studio self-test, {} steps",
-        STEPS.len()
+        "byron-studio self-test: {} steps for {} journeys",
+        STEPS.len(),
+        JOURNEY_NAMES.len()
     )]));
     let next = Rc::new(RefCell::new(0usize));
     let failed = Rc::new(RefCell::new(0usize));
+    let failed_steps = Rc::new(RefCell::new(Vec::<usize>::new()));
+    let waits = Rc::new(RefCell::new(0usize));
+    assert_eq!(
+        STEPS.len(),
+        JOURNEYS.len(),
+        "every self-test step names its journeys"
+    );
     let timer = Rc::new(Timer::default());
     let handle = timer.clone();
     // Longer than the journal debounce, so a step sees the previous step's
@@ -925,11 +1291,22 @@ pub fn run(app: Rc<App>, dir: String, outcome: Rc<RefCell<Option<bool>>>) {
         let index = *next.borrow();
         if index < STEPS.len() {
             let (name, step) = STEPS[index];
-            let line = match step(&app, &dir) {
-                Ok(detail) => format!("ok    {:>2}. {name}: {detail}", index + 1),
+            let journeys = JOURNEYS[index].join(",");
+            let result = step(&app, &dir);
+            if let Err(error) = &result
+                && error.starts_with(WAIT)
+                && *waits.borrow() < MAX_WAITS
+            {
+                *waits.borrow_mut() += 1;
+                return;
+            }
+            *waits.borrow_mut() = 0;
+            let line = match result {
+                Ok(detail) => format!("ok    {:>2}. [{journeys}] {name}: {detail}", index + 1),
                 Err(error) => {
                     *failed.borrow_mut() += 1;
-                    format!("FAIL  {:>2}. {name}: {error}", index + 1)
+                    failed_steps.borrow_mut().push(index);
+                    format!("FAIL  {:>2}. [{journeys}] {name}: {error}", index + 1)
                 }
             };
             println!("{line}");
@@ -944,11 +1321,42 @@ pub fn run(app: Rc<App>, dir: String, outcome: Rc<RefCell<Option<bool>>>) {
         }
         handle.stop();
         let failures = *failed.borrow();
-        lines.borrow_mut().push(format!(
-            "{} of {} steps passed",
+        // A journey passes when every step that belongs to it passed.
+        let mut journeys_failed = 0;
+        lines.borrow_mut().push(String::new());
+        for (id, title) in JOURNEY_NAMES {
+            let steps: Vec<usize> = (0..STEPS.len())
+                .filter(|index| JOURNEYS[*index].contains(id))
+                .collect();
+            let broken: Vec<String> = steps
+                .iter()
+                .filter(|index| failed_steps.borrow().contains(index))
+                .map(|index| (index + 1).to_string())
+                .collect();
+            let listed: Vec<String> = steps.iter().map(|index| (index + 1).to_string()).collect();
+            let verdict = if steps.is_empty() {
+                journeys_failed += 1;
+                "FAIL (no step)".to_string()
+            } else if broken.is_empty() {
+                "pass".to_string()
+            } else {
+                journeys_failed += 1;
+                format!("FAIL (step {})", broken.join(", "))
+            };
+            let line = format!("{id}  {verdict:<16} {title} (steps {})", listed.join(", "));
+            println!("{line}");
+            lines.borrow_mut().push(line);
+        }
+        lines.borrow_mut().push(String::new());
+        let summary = format!(
+            "{} of {} journeys passed; {} of {} steps passed",
+            JOURNEY_NAMES.len() - journeys_failed,
+            JOURNEY_NAMES.len(),
             STEPS.len() - failures,
             STEPS.len()
-        ));
+        );
+        println!("{summary}");
+        lines.borrow_mut().push(summary);
         let _ = std::fs::write(dir.join("report.txt"), lines.borrow().join("\n") + "\n");
         *outcome.borrow_mut() = Some(failures == 0);
         // Nothing is left unsaved by the last step, so the window may close.

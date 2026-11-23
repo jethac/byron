@@ -184,6 +184,14 @@ pub fn import_series(store: &Store, path: &Path) -> Result<ImportReport> {
     }
     let imported_scope = manifest_scope.or(kit_scope).unwrap_or(Scope::Author);
 
+    // A scoped kit is refused for an existing author project before anything
+    // else about it is judged, so the author is told the real reason and not
+    // whichever row happened to collide first. The same check runs again
+    // inside the transaction below.
+    if !imported_scope.is_author() && has_author_data(store).map_err(|e| anyhow::anyhow!("{e}"))? {
+        bail!("Cannot merge a scoped kit into an existing author project: it may contain clipped prose and redacted canon. Import an Author archive, use a separate empty project, or return translator notes through review.");
+    }
+
     // ---- typed rows ----
     let entities: Vec<Entity> = jsonl
         .remove("entities")
