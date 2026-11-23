@@ -88,6 +88,15 @@ Byron and Housecat are separate applications with a shared workspace of crates. 
 
 **Decision (2026-09-19):** Byron vendors copies of Housecat's provider and git crates from the start. No shared workspace, no extraction task. The two copies are reconciled by hand before M3, when the kit import lands in Housecat. If they have diverged usefully by then, that is information about what a shared crate should look like; if not, extraction is cheap.
 
+**Reconciliation (2026-11-23, issue #57): no shared crate; the rows `providers`, `vcs` and `sqlite-plumbing` above are not built.** What actually shipped differs from the 2026-09-19 plan: the vendored copies (branch `devin/wf-vendor`, Housecat `bf7c509`) were never merged. `byron-providers` and `byron-git` on main are purpose-built and share no code with Housecat:
+
+| | Byron | Housecat (`housecat-core`, master `5158c36`) |
+|---|---|---|
+| Providers | `byron-providers`: role-agnostic async `Provider { complete, embed }`, one OpenAI-compatible adapter, `Role`/`RoleBinding`, keychain helpers. About 530 lines. | `mt/`: `MtProvider { translate, translate_batch, supports_language, … }` with DeepL, Ollama and OpenAI adapters, language-code mapping, prompt-reference escaping. About 51 kB. |
+| Git | `byron-git`: `init`, `checkpoint`, `log`, `diff`, plus safe tree extraction for checkpoint restore, with secret exclusion. About 450 lines. | `git/`: a `GitRepo` type with branches, merge and conflict handling, rollback, revert, commit graph, LFS tracking, ref-to-ref compare. About 61 kB. |
+
+The two sides solve different problems (drafting roles against a canon store; machine translation of segments, and a translator's branch workflow), so there is nothing to extract that both would use unchanged. Neither crate is on the path between the apps: Housecat depends on `byron-formats` (and through it `byron-core`) only. What must stay aligned is the native dependency set, because both end up in one Cargo graph inside Housecat: `rusqlite` 0.32 (`libsqlite3-sys` is a `links` crate, so the two repos must stay on the same minor), and for the crates Housecat does not pull, `git2` 0.19 and `reqwest` 0.12 are the same on both sides today. Bump `rusqlite` in both repos together.
+
 **Decision (2026-09-19):** Byron contains no A.T.L.A.N.T.A. code. The scope compiler, reveal gate, hybrid retrieval, and leak tests are re-implemented in Rust from the design documents. A.T.L.A.N.T.A. is design provenance only, and its Python is not a sidecar, a reference build, or a vendored dependency at any milestone.
 
 ### 2.1 Read/write boundary
@@ -343,15 +352,17 @@ series.byron/
   plans/
     tree.jsonl        one PlanNode per line; `summary` omitted in any non-Author export
   prose/
-    book-01/ch-0001/scene-01.md   front matter: position, title, status
+    book-01/ch-000001/scene-0001.md   one-line JSON front matter: scene_id, position, title, status
   style/
     voice/<entity-id>/phases.yaml        phase list: id, label, from, until
     voice/<entity-id>/<phase-id>.json    SillyTavern V2 card (chara_card_v2 envelope)
-    register.yaml     rules keyed on relationship predicates
-    glossary.tbx      derived from aliases + Concept/Object entities
-    lorebook.json     optional, SillyTavern world-info export at the kit's scope
-  kit.json            present only in kits: scope, redaction, source checkpoint, previous kit id
+  register.yaml       per entity: each alias name with its register label and known_from
+  glossary.tbx        one termEntry per entity (id = entity id): its alias names and exported name
+  lorebook.json       SillyTavern world-info export at the kit's scope
+  kit.json            present only in kits: scope, generator
 ```
+
+The three derived files sit at the folder root, as the exporter has always written them (an earlier draft of this section showed them under `style/`). Paths are zero-padded as `book-{:02}/ch-{:06}/scene-{:04}.md`. A prose file is exactly `---\n<one-line JSON>\n---\n\n<text>`.
 
 Design rules:
 
@@ -371,6 +382,23 @@ Design rules:
 **Round trip.** Unknown card keys and `extensions` are preserved, as in Housecat. `extensions.byron` is the only key Byron writes.
 
 A kit is this folder produced under Translator(N) with `kit.json` filled in. Kit diff is a structural diff of the JSONL files by ID, followed by a mapping from changed fact and alias IDs to chunks that mention the subject entity, and from chunks to the translator's delivered segments via chunk ID (Housecat stores the chunk ID on imported segments).
+
+### 5.2 Reading a kit without a store
+
+A translator-side tool does not import a kit into a canon store. `byron_formats::kit::read_kit(path)` reads the folder into memory and opens nothing for writing. It returns the typed rows, each voice phase with its card (parsed, and as the file's exact text), and every scene's chunks.
+
+**Chunk IDs are not stored in the kit; they are derived.** A scene's text is split by `byron_core::chunker::split_text`, and chunk `i` (0-based) gets position `b.c.s.(i+1)` and the ID
+
+```
+"ch_" + 16 lowercase hex digits of SipHash-1-3, zero key, over
+scene_id UTF-8 || 0xFF || i as u64 little-endian || chunk body UTF-8 || 0xFF
+```
+
+This is what the author store has always computed; `crates/byron-core/tests/chunk_id_golden.rs` pins it. Consumers call `read_kit` (or `chunker::chunk_scene_text`) and store the IDs it returns. They never re-derive them from text they have edited or normalised.
+
+`read_kit` refuses a folder with no `kit.json`, a folder that carries `notebook/` or `review/`, an Author scope, a `kit.json` scope that disagrees with `byron.json`, symlinks, and anything that does not parse. An Author archive is never opened as a kit.
+
+`byron_formats::kit::affected_chunks(old, new)` is the second half of the kit diff. Kits carry no mention links, so "chunks that mention the subject entity" is decided by surface form: a chunk of the new kit is affected when its text contains an alias name or the exported name of an entity that a changed fact, alias, entity or voice phase belongs to. Matching is plain substring matching, so it works for text without word boundaries; it misses a chunk that refers to the entity only by pronoun, and a very short alias can over-match. A changed prose file contributes exactly the chunk IDs that are new in it or gone from it.
 
 ---
 
@@ -475,8 +503,23 @@ Modelled on the A.T.L.A.N.T.A. test design, written fresh in Rust:
 - **Adversarial goldens.** Hand-written cases: backstory revealed late, alias expiry, a fact true before it is revealed, a retcon that moves a reveal earlier and later.
 - **Reveal gate goldens.** Synopses rendered at several N with expected genericisations.
 - **Checker benchmark.** A seeded manuscript with known contradictions, early reveals, and dropped threads; precision and recall per rule per model.
-- **Kit round trip.** Export, import into Housecat, re-export, structural equality.
+- **Kit round trip.** Export, import into Housecat, re-export, structural equality. Housecat never writes a kit (2.1), so "re-export" means what Housecat can report back from its own database. The test, built on the shared seed in `byron_formats::fixture`, is specified in 9.1.
 - **Parametric leak eval** (translator side, later). For a published source work, prompts at Reader(N) that invite the model to spoil; measure spoil rate per model. This is the one leak class the store cannot prevent, so it is measured rather than asserted.
+
+### 9.1 Kit round trip across Byron and Housecat
+
+Both repos build their kits from `byron_formats::fixture` (a fixed-ID series: two visible scenes, one with Japanese dialogue; a third scene and a fourth fact beyond the kit bound; a character with two voice phases whose boundary is `1.2.1`; three visible facts, one with an entity object). Nobody commits a copied kit tree.
+
+| Step | Where it runs | Asserts |
+|---|---|---|
+| 1. Export | Byron, `crates/byron-formats/tests/kit_reader.rs` | Two exports of the seed are byte-identical. `read_kit` yields the author store's chunk IDs, positions and bodies. Nothing beyond the bound, no author-only field, is in the folder. |
+| 2. Import | Housecat, against `byron-formats` at a pinned rev (`byron-core` as a dev-dependency for the seed) | One segment per kit chunk, in order, each storing the chunk ID. Glossary terms equal `Kit::surface_forms` per entity. Each phase card is stored verbatim. Phase boundaries sit at the first segment whose position is `>= from`, with `until` exclusive, and are recorded as human-decided. |
+| 3. Read-only | Housecat | The hash of every file in the kit folder is the same before import and after the whole session. An Author archive and a folder with `notebook/` are refused with Byron's error text. |
+| 4. Re-export, structural equality | Housecat | The chunk-ID list, glossary term set and phase list Housecat reports from its database equal what `read_kit` returns, and `diff_kits(kit, kit)` after the session is empty. |
+| 5. Kit diff | Housecat | For the pair from `export_fixture_kit_pair`, `affected_chunks` filtered to delivered segments names the scene-1 chunk (fact change), the replaced scene-2 chunk as orphaned, and the new scene-2 chunk. |
+| 6. Returns | Housecat writes with `byron_formats::returns::write_translator_notes`; Byron imports, `crates/byron-studio/tests/translator_returns.rs` | Every note imports as `verified` (fact notes carry `fact_fingerprint_from_wire`). Replaying the file is a no-op. Editing the fact in Byron turns its note `edited`. |
+
+Steps 1 and 6 run in Byron's CI. Steps 2 to 6 run in Housecat's CI against the pinned Byron rev; when that rev moves, Housecat's run is the cross-repo check. Step 6 is run on both sides with the same two functions, so the file Housecat writes is by construction the file Byron's test imports.
 
 ---
 

@@ -1,0 +1,293 @@
+# Goal status: Byron lane
+
+Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
+covers the Byron repo only. It is kept on the working branch
+`integration/kit-reader`.
+
+Last updated: 2026-11-23.
+
+## Resume here
+
+- **Branch:** `integration/kit-reader`, based on `origin/main` `58b4bee`.
+- **Peers:** messages go through `SendMessage` (the agent bus was dropped,
+  because all lanes shared one bus session). `main` is the coordinator.
+  The agent-bus reclaim token for the name `byron` on topic `6cd9e12930`
+  was `9152ab52bb914878b65aa7d32583b0d8`; it is not in use.
+- **Rules:** branches and PRs are fine. Merging to main, force-pushing,
+  deleting remote branches, closing or transferring issues, and changing
+  repo settings each need the coordinator's OK. The git remote URL stays as
+  it is.
+- **Build output:** `CARGO_TARGET_DIR=D:/build-cache/byron-target`. The B:
+  drive had 21 GB free, which a Tauri debug build does not fit in.
+- **Waiting on:** the jethaForge SPIKE-VERDICT before any Slint port work
+  (step 2); Jetha's answer on which issues to close; a CI secret (see
+  Step 0, CI).
+
+## Step 0: housekeeping
+
+### Pull
+
+Local `main` was 124 commits behind and is now at `58b4bee`
+(`git pull --ff-only`).
+
+### One repo, one tracker
+
+`splatterfacegames/byron` and `jethac/byron` are the same repository after a
+transfer, not two trackers:
+
+```
+$ gh api repos/splatterfacegames/byron --jq '.full_name,.id'
+jethac/byron
+1377156781
+$ gh api repos/jethac/byron --jq '.full_name,.id'
+jethac/byron
+1377156781
+```
+
+Both `gh issue list` calls return the same 101 open issues (#1 to #90 and
+#92 to #102; #91 is a merged PR). There is nothing to pick or transfer.
+The local `origin` URL still names the old owner and works through the
+redirect; it was left alone on the coordinator's instruction. The workspace
+`repository` field in `Cargo.toml` was corrected to `jethac/byron` on this
+branch.
+
+### Branch triage
+
+`git cherry origin/main <branch>` reports patches missing from main on 14
+remote branches. Four of them are `review/*` names for the same commit as a
+`delivery/*` branch, so there are 10 distinct tips and 14 distinct commits.
+
+Method: for each unmerged commit, find a commit on main with the same
+subject; count how many of the lines the commit adds are present in main's
+copy of the same file today; and list the later commits on main that
+reworked those files. A trial merge (`git merge-tree --write-tree`)
+conflicts for every branch, which fits: main carries rewritten versions of
+the same files.
+
+| Branch (tip) | Unmerged commits | Verdict | Why |
+|---|---|---|---|
+| `delivery/assistance` (`252274c`) | `485f629`, `ecec374` | Superseded | Same-subject commits on main: `0d50349`, `dbc010f`. 89% and 94% of the added lines are in main. The rest was reworked by `7714a25`, `99ff662`, `463b590` and `2e0879f` (request identity, production handlers, guarded acceptance). |
+| `delivery/formats` (`adb3500`) | `adb3500` | Superseded | On main as `51cfec8`. One of 671 added lines differs, in `export.rs`, later changed by `1ad92e8`, `b846c26` and `f650bea`. |
+| `delivery/recovery` (`3b2e2c0`), twin `review/recovery-final` | `3b2e2c0` | Superseded | On main as `b162db4`. 96% of lines present; `editorStore.ts` was reworked by `f4ee3aa`, `232fc8f` and `748dd25`. |
+| `delivery/recovery-corrections` (`69ce537`), twin `review/recovery-corrections-final` | `b14d703`, `80a9924` | Superseded | Same two commits as above after a rebase: on main as `b162db4` and `2a73f2d` (0 of 11 lines missing). The branch's other 12 commits are already patch-identical to main. |
+| `delivery/recovery-integration` (`ddc5dce`) | `b14d703`, `80a9924` | Superseded | Same two commits again; its other 10 commits are on main. |
+| `delivery/plan-links` (`fcb483b`), twin `review/plan-links-final` | `b14d703`, `80a9924`, `5952e93` | Superseded | The two recovery commits as above, plus `5952e93`, on main as `24c5e4f` (3 of 588 lines differ, reworked by `dcd08fd`). |
+| `delivery/translator-returns` (`ee4eae8`), twin `review/translator-returns-final` | `41fe4d7`, `e99b40a` | Superseded | On main as `0a46afb` and `d931cda`; 97% of lines present, the rest replaced by the corrections `4fc1082`, `22c4743` and `f27bc54`. |
+| `devin/wf-core` (`bac6902`) | `01ad983`, `d170cee`, `bac6902` | Superseded | Squash-merged as PR #91 (`317707b`). 98% of `01ad983` is in main; both CI commits are fully present. |
+| `devin/wf-vendor` (`5b113fe`) | `01ad983`, `5b113fe` | Superseded by a different design | `5b113fe` vendors Housecat's `git/` and `mt/` modules (5,363 lines from Housecat `bf7c509`). 99% of it is absent from main, on purpose: main has its own, much smaller `byron-git` and `byron-providers`. See TDD §2, "Reconciliation". Keep the branch only as the record of what was not taken. |
+| `devin/wf-embed` (`4103a28`) | `01ad983`, `4103a28` | Needs work; no PR | `4103a28` is the only unmerged substance: a real `byron-embed` (ONNX runner, embedder, queue) and a semantic retrieval leg, 1,177 lines, for #62 and #63. Main's `byron-embed` is a six-line stub. The branch is based on the 2026-09-20 core, which main has since rewritten (`retrieve.rs`, `repo/scenes.rs`), so it cannot be merged or rebased as it stands. It is the starting point when embeddings are scheduled; the README lists them as future work. |
+
+No branch is worth a PR as it stands. Nothing was deleted. Once the
+coordinator agrees, every branch in the table except `devin/wf-embed` can be
+deleted, along with the 44 remote branches that `git cherry` shows as fully
+on main.
+
+### Issue triage
+
+All 101 open issues were judged against their own "Done when" line, reading
+`origin/main` `58b4bee` and the delivery evidence on #92, #97 and #102. The
+pass was read-only and did not run the tests it cites; the gate results
+below are the runs that happened. The coordinator has the list and is asking
+Jetha. Nothing was closed.
+
+| Verdict | Count | Issues |
+|---|---|---|
+| Close | 14 | #3, #5, #6, #13, #14, #38, #42, #50, #55, #92, #93, #97, #101, #102 |
+| Close; the UI half is React, so re-verify after the Slint port | 5 | #94, #95, #98, #99, #100 |
+| Delivered on React only; keep open until the port re-delivers it | 4 | #32, #33, #34, #96 |
+| Superseded by the Slint decision | 3 | #21, #89, #90 |
+| Unsure; needs an owner's call | 14 | #7, #10, #11, #16, #19, #26, #29, #36, #49, #51, #61, #67, #68, #72 |
+| Keep open | 61 | all others |
+
+Evidence for the 14:
+
+| # | Evidence on main |
+|---|---|
+| 3 | `crates/byron-core/src/position.rs` tests `ordering`, `roundtrip`, `sort_keys_prefix`, `canon_positions_have_no_para` |
+| 5 | `repo/entities.rs`; `byron-core/tests/scope_leaks.rs::aliases_follow_known_from` |
+| 6 | `repo/facts.rs`; `scope_leaks.rs::facts_gate_on_revealed_clock_not_true_clock` |
+| 13 | `byron-core/tests/scope_properties.rs::a_500_chapter_series_filters_before_lexical_and_entity_retrieval` (`0b95c51`) |
+| 14 | `byron-formats/tests/roundtrip.rs::author_roundtrip_preserves_ids_and_content`, `private_archive.rs` |
+| 38 | `checker.rs::thread_rules` and its tests; `src-tauri/tests/ipc_threads.rs` |
+| 42 | `checker.rs::contradictions` and `contradiction_fires_on_overlapping_windows_conflicting_objects` |
+| 50 | `byron-formats/tests/kit_clip.rs`, `privacy.rs::translator_cards_rebuild_examples_from_scoped_chunks_only` |
+| 55 | `byron-studio/tests/translator_returns.rs`, `docs/translator-returns.md` |
+| 92 | Its own final comment: acceptance complete at `58b4bee` |
+| 93 | Fixes `232fc8f` and `748dd25` |
+| 97 | Audit report on the issue; the gaps became #98 to #101 |
+| 101 | `byron-formats/tests/scoped_import_guard.rs`; `cli_smoke.rs::canon_sync_refuses_scoped_kit_without_truncating_author_scene` |
+| 102 | `scope_properties.rs::arbitrary_explicit_plants_do_not_unlock_other_future_data` (`0b95c51`) |
+
+Why the 14 "unsure" issues are unsure: the "Done when" asks for something
+stricter than what shipped. #7 says the type system prevents a positioned
+bunny, and main checks at runtime. #11 says no query bypasses scope, and
+several by-ID helpers are unscoped. #19 and #72 say "in CI", and CI has
+never been green. #36 and #16 name a property suite and timings that were
+not measured. #26, #29, #61, #67 and #68 are React behaviour that differs in
+detail from the issue text. #10, #49 and #51 lack one named test or check.
+
+This branch changes two issues:
+
+- **#53** (kit diff with affected-chunk mapping): the mapping is implemented
+  here, `byron_formats::kit::affected_chunks`.
+- **#57** (reconcile vendored crates): the decision is recorded in TDD §2.
+  Nothing was ever vendored on main, the two sides share no code, and no
+  shared crate will be extracted.
+
+Places where the issue text and the delivered design differ, for whoever
+rewrites the issues: #2 and #57 (vendoring never happened); #23 (explicit
+Save, not autosave; the debounce only feeds the crash journal); #34 (one
+HTML and one DOCX file for the whole manuscript, not one per chapter); #52
+(`register.yaml` comes from each alias's register label, not from
+relationship facts); #60 (one OpenAI-compatible adapter, no Anthropic or
+llama.cpp adapter); #4 and #59 (decided in code comments only, TDD §11 still
+lists them as open).
+
+### CI
+
+CI has never passed on main. The only run for `58b4bee` (run
+`40894044140`, 2026-10-29) fails both jobs at "Authenticate private
+shared-stack dependency", and the repository has no secrets. It needs
+`BYRON_SHARED_STACK_DEPLOY_KEY` or `BYRON_SHARED_STACK_READ_TOKEN`, which is
+a settings change and so is with the coordinator and Jetha. CI also runs
+only on a self-hosted Linux runner; nothing checks Windows.
+
+### Gates on Windows
+
+Machine: Windows 11, rustc 1.98.1, cargo 1.98.1, Node 24.15.0, npm 11.12.1.
+
+**Pristine `origin/main` `58b4bee`:**
+
+| Gate | Result |
+|---|---|
+| `npm ci` | OK (the private jethaForge dependency resolved with the machine's git credentials) |
+| `npm run build` | OK |
+| `npm run lint` | OK |
+| `npm run typecheck` | OK |
+| `npm test` | 433 of 435 passed. Two tests in `src/App.test.tsx` ("forks the open project to a fix_it series", "asks before forking while the editor holds unsaved prose") hit the 5 s timeout. A cargo build was using every core at the time; see the rerun below. |
+| `cargo fmt --all -- --check` | OK |
+| `cargo test --workspace --locked` | **Does not build.** `src-tauri`: `icons/icon.ico not found; required for generating a Windows Resource file during tauri-build`. |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | **Does not build.** `crates/byron-formats/tests/markdown.rs:340`: `cannot find unix in os` (also `tests/malformed.rs:205`). |
+
+Those two errors were only the first. Getting to a full run on Windows took
+nine fixes, all on this branch (approved by the coordinator). One of them
+is a real defect in the product; the rest are build and test portability.
+
+| # | What failed on Windows | Fix |
+|---|---|---|
+| 1 | `src-tauri` build: no `icons/icon.ico` | Added, generated from the existing `icon.png` with `tauri icon`. |
+| 2 | Two `byron-formats` tests create symlinks through `std::os::unix` | `#[cfg(unix)]`. The code under test is platform-independent. |
+| 3 | `markdown_import_rejects_oversized_files_before_reading`: `set_len` on a file opened with `append(true)` is refused | Opens with `write(true)`. |
+| 4 | `byron-git` test binaries do not link: `LNK2019 __imp_GetNamedSecurityInfoW`, `__imp_RegCloseKey` | Vendored libgit2 needs `advapi32` and `libgit2-sys` 0.17 does not ask for it; `byron-git` declares the link on Windows. |
+| 5 | **Product defect.** `extract_returns_validated_regular_files_under_prefix`: a checkpoint of `"…\r\n…"` came back as `"…\n…"`. libgit2 honoured the user's global `core.autocrlf=true` (the Git for Windows default), so checkpoints rewrote the author's line endings and a restore was not byte-exact. | `byron-git` now sets `core.autocrlf=false` in the project repository's own config and writes `* -text` to `.git/info/attributes` whenever it opens or creates the repository. Files already committed with converted endings stay as they are until they next change. |
+| 6 | `src-tauri/tests/keychain_persistence.rs` pins `keyring::default::SsCredential`, a Linux-only type | The suite is `#![cfg(target_os = "linux")]`; it is about the Secret Service backend. |
+| 7 | Every `src-tauri` integration test exits with `STATUS_ENTRYPOINT_NOT_FOUND` | Test executables had no Common Controls v6 manifest. `build.rs` embeds `windows-test-manifest.xml` into them at link time. |
+| 8 | Every IPC test: `create_series not allowed. Plugin not found` | The tests sent requests from `tauri://localhost`; on Windows the app origin is `http://tauri.localhost`, and anything else is treated as remote. The tests use the platform's origin. |
+| 9 | `command_wrappers_are_registered_and_reachable_through_the_tauri_harness`: "The project changed since this request was prepared" | The test echoed the path it asked to create, not the canonical path in the snapshot (`\\?\C:\…` on Windows). It reads the path from the snapshot, as the app does. |
+
+Not fixed, and not Windows-specific: CI (above).
+
+**Branch `integration/kit-reader`:** see "Gate runs on this branch" at the
+end of this file for the run against the current tip.
+
+## Step 4: Byron and Housecat integration
+
+### Agreed interface
+
+Agreed with the `housecat` lane on 2026-11-23, before either side wrote code
+against it.
+
+1. **Dependency.** Housecat takes `byron-formats` as a git dependency from
+   `https://github.com/jethac/byron`, pinned by rev, and `byron-core` as a
+   dev-dependency for test fixtures. Both repos are on `rusqlite` 0.32, so
+   `libsqlite3-sys` does not conflict. They must move together.
+2. **Layout.** Housecat reads the kit folder as the exporter writes it
+   (TDD §5, corrected: the three derived files are at the folder root).
+   It never writes into it.
+3. **Reader.** `byron_formats::kit::read_kit`. Housecat does not import a
+   kit into a canon store and does not chunk prose itself.
+4. **Phases.** `[from, until)`, compared as parsed `Position`s, never as
+   strings. A boundary is placed at the first segment whose chunk position
+   is `>= from`, recorded as human-decided.
+5. **Kit diff.** `diff_kits` plus `byron_formats::kit::affected_chunks`.
+   Housecat filters the result to segments it has delivered.
+6. **Returns.** Format v1 as in `docs/translator-returns.md`, written with
+   `byron_formats::returns::write_translator_notes`. Note ids are
+   `hc-<uuid>`, stable per note; an edited note gets a new id.
+7. **Round trip.** TDD §9.1.
+
+Byron stays the only writer of `.byron` data. Housecat has no scope logic
+and no notebook code path: `read_kit` refuses anything that is not a scoped
+kit.
+
+### What this branch adds
+
+| Piece | Where |
+|---|---|
+| Store-free kit reader: typed rows, phases with cards (parsed and verbatim), scenes with chunk ids, positions and bodies | `crates/byron-formats/src/kit.rs` |
+| Kit diff to affected chunks | `kit::affected_chunks` |
+| Translator returns v1 types, limits, validator, fingerprint, writer; `byron-studio` re-exports them under the old names | `crates/byron-formats/src/returns.rs` |
+| Deterministic cross-repo fixture series and kit pair | `crates/byron-formats/src/fixture.rs` |
+| Explicit chunk-id hash, public `chunk_id_for` and `chunk_scene_text` | `crates/byron-core/src/chunker.rs` |
+| Tests | `byron-core/tests/chunk_id_golden.rs`, `byron-formats/tests/kit_reader.rs`, one new test in `byron-studio/tests/translator_returns.rs` |
+| Docs | TDD §2 (reconciliation), §5 (layout), §5.2 (reading a kit), §9.1 (round trip); `docs/translator-returns.md` (producing a return file) |
+
+### Chunk ids
+
+Chunk ids are not stored in a kit; a reader derives them. They were
+computed with `std::hash::DefaultHasher`, whose algorithm std does not
+specify, and Housecat will persist them. On the coordinator's ruling the
+chunker now uses its own SipHash-1-3 (zero key) over
+
+```
+scene_id UTF-8 || 0xFF || chunk index as u64 little-endian || body UTF-8 || 0xFF
+```
+
+No id changed, so existing projects need no migration:
+
+- Four golden vectors were recorded from the `DefaultHasher` implementation
+  before the switch and still pass (`chunk_ids_match_the_pinned_vectors`).
+- A separate Python SipHash-1-3 over the byte string above produced the
+  same four values.
+- `explicit_hash_matches_the_default_hasher_it_replaced` compares the new
+  hash with `DefaultHasher` over 4,800 generated inputs (every tail length,
+  CJK, emoji). It passed on rustc 1.98.1. It is `#[ignore]`d, because it
+  depends on std's current behaviour; run it with `--include-ignored`.
+
+### Still open in step 4
+
+- Housecat pins the rev and builds its half (import, diff, returns export).
+- The cross-repo run of TDD §9.1 steps 2 to 6 in Housecat's CI.
+- Housecat's CI needs read access to this repository if it is private.
+
+## Step 2: port to the Slint shell
+
+Not started. It waits for the jethaForge lane's SPIKE-VERDICT. If the
+verdict is no-go, this step stops and the coordinator is told.
+
+## Gate runs on this branch
+
+Run on Windows 11 on 2026-11-23 against the working tree that became the
+branch's first four commits, with
+`CARGO_TARGET_DIR=D:/build-cache/byron-target`.
+
+| Gate | Command | Result |
+|---|---|---|
+| Format | `cargo fmt --all -- --check` | OK (exit 0) |
+| Rust tests | `cargo test --workspace --locked --no-fail-fast` | exit 0; 401 passed, 0 failed, 1 ignored |
+| Ignored test | `cargo test -p byron-core --test chunk_id_golden --locked -- --include-ignored` | 3 passed, 0 failed |
+| Clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` | OK (exit 0) |
+| Frontend lint | `npm run lint` | OK (run on `58b4bee`; the branch changes no frontend file) |
+| Frontend types | `npm run typecheck` | OK (same) |
+| Frontend tests | `npm test` | 41 files, 435 of 435 passed, with the machine otherwise idle. The two timeouts in the first run were load. |
+| Frontend build | `npm run build` | OK (run on `58b4bee`) |
+
+The count agrees with the delivery's 398 on Linux (#92). This branch adds
+8 tests that run (2 chunk-id tests, 5 in `kit_reader.rs`, 1 in
+`byron-studio`) and 1 that is ignored. On Windows 5 tests are compiled out
+(2 symlink tests and the 3 tests of the Linux keychain suite).
+398 + 8 - 5 = 401. The Linux number itself was not re-measured here.
+
+Not run: the synthetic author workflow on a real build. It is a gate for
+the Slint port (step 2), which has not started, and the Tauri build it was
+last run on is being retired.
