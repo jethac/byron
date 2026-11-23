@@ -22,6 +22,8 @@
 
 use std::path::Path;
 
+use crate::actions_project as p;
+
 use byron_formats::wire::WireFact;
 use byron_studio::{
     Confidence, EntityId, Fact, FactId, FactObject, Position, Provenance, Scope, StudioProject,
@@ -81,13 +83,15 @@ pub struct ActionSpec {
     /// Changes the project or writes files. Needs an Author session and
     /// accepts `dry_run`.
     pub writes: bool,
+    /// Older command-line names that still run this action.
+    pub aliases: &'static [&'static str],
     run: fn(&AgentSession, &Map<String, Value>, bool) -> ActionResult,
 }
 
 /// One caller's view of one project: the project, and the scope everything
 /// it reads is filtered through.
 pub struct AgentSession {
-    project: StudioProject,
+    pub(crate) project: StudioProject,
     scope: Scope,
 }
 
@@ -174,7 +178,7 @@ impl AgentSession {
         ))
     }
 
-    fn require_author(&self, what: &str) -> Result<(), ActionError> {
+    pub(crate) fn require_author(&self, what: &str) -> Result<(), ActionError> {
         if self.scope.is_author() {
             return Ok(());
         }
@@ -185,14 +189,14 @@ impl AgentSession {
     }
 }
 
-fn store_error(e: impl std::fmt::Display) -> ActionError {
+pub(crate) fn store_error(e: impl std::fmt::Display) -> ActionError {
     ActionError::new(
         format!("The project could not be read: {e}"),
         "Check that the project folder is intact and not open for repair elsewhere, then try again.",
     )
 }
 
-fn text<'a>(args: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(args: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
     args.get(name)
         .and_then(Value::as_str)
         .map(str::trim)
@@ -557,6 +561,7 @@ static REGISTRY: &[ActionSpec] = &[
         description: "The project's title and kind, this session's scope, and how much canon and prose that scope can see.",
         params: &[],
         writes: false,
+        aliases: &[],
         run: project_status,
     },
     ActionSpec {
@@ -574,6 +579,7 @@ static REGISTRY: &[ActionSpec] = &[
             },
         ],
         writes: false,
+        aliases: &[],
         run: canon_at,
     },
     ActionSpec {
@@ -591,6 +597,7 @@ static REGISTRY: &[ActionSpec] = &[
             UPTO,
         ],
         writes: false,
+        aliases: &[],
         run: prose_read,
     },
     ActionSpec {
@@ -609,6 +616,7 @@ static REGISTRY: &[ActionSpec] = &[
             ParamSpec { name: "id", kind: ParamKind::String, required: false, help: "Id of an existing fact to correct. Without it the same statement always maps to the same fact." },
         ],
         writes: true,
+        aliases: &[],
         run: canon_record_fact,
     },
     ActionSpec {
@@ -623,7 +631,158 @@ static REGISTRY: &[ActionSpec] = &[
             ParamSpec { name: "out", kind: ParamKind::String, required: false, help: "Destination folder; must not exist yet. Not needed for a dry run." },
         ],
         writes: true,
+        aliases: &[],
         run: kit_export,
+    },
+    ActionSpec {
+        name: "project_create",
+        title: "Start a new project",
+        journey: "B-01",
+        description: "Create a project folder for a story: your own work, a reference canon, or a fix-it.",
+        params: &[
+            ParamSpec { name: "path", kind: ParamKind::String, required: true, help: "Folder to create; must not exist yet." },
+            ParamSpec { name: "title", kind: ParamKind::String, required: false, help: "The series title." },
+            ParamSpec { name: "kind", kind: ParamKind::String, required: false, help: "original (default), reference or fix_it." },
+        ],
+        writes: true,
+        aliases: &["init"],
+        run: p::project_create,
+    },
+    ActionSpec {
+        name: "scene_add",
+        title: "Add a scene",
+        journey: "B-10",
+        description: "Add an empty scene at a chapter and scene number.",
+        params: &[
+            ParamSpec { name: "title", kind: ParamKind::String, required: true, help: "The scene's title." },
+            ParamSpec { name: "chapter", kind: ParamKind::Integer, required: true, help: "Chapter number, from 1." },
+            ParamSpec { name: "scene", kind: ParamKind::Integer, required: true, help: "Scene number within the chapter, from 1." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::scene_add,
+    },
+    ActionSpec {
+        name: "scene_save",
+        title: "Save a scene's text",
+        journey: "B-10",
+        description: "Replace the whole text of a scene. The text is stored exactly as given.",
+        params: &[
+            ParamSpec { name: "scene", kind: ParamKind::String, required: true, help: "Scene id, or its position such as 1.3.1." },
+            ParamSpec { name: "text", kind: ParamKind::String, required: true, help: "The whole text of the scene." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::scene_save,
+    },
+    ActionSpec {
+        name: "manuscript_import",
+        title: "Bring in Markdown chapters",
+        journey: "B-04",
+        description: "Import a folder of Markdown files: each file is a chapter, each # heading starts a scene.",
+        params: &[ParamSpec { name: "path", kind: ParamKind::String, required: true, help: "Folder of .md chapter files." }],
+        writes: true,
+        aliases: &["import"],
+        run: p::manuscript_import,
+    },
+    ActionSpec {
+        name: "archive_import",
+        title: "Bring in an Author archive",
+        journey: "B-46",
+        description: "Import a whole project exported as an Author archive, for example from another machine. A scoped kit is refused.",
+        params: &[ParamSpec { name: "path", kind: ParamKind::String, required: true, help: "Folder of the archive." }],
+        writes: true,
+        aliases: &[],
+        run: p::archive_import,
+    },
+    ActionSpec {
+        name: "checkpoint_record",
+        title: "Record a checkpoint",
+        journey: "B-40",
+        description: "Record the saved state of the whole project. With nothing new since the last checkpoint, nothing is recorded.",
+        params: &[ParamSpec { name: "message", kind: ParamKind::String, required: true, help: "What changed." }],
+        writes: true,
+        aliases: &[],
+        run: p::checkpoint_record,
+    },
+    ActionSpec {
+        name: "checkpoint_list",
+        title: "List checkpoints",
+        journey: "B-40",
+        description: "The project's checkpoints, newest first.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: p::checkpoint_list,
+    },
+    ActionSpec {
+        name: "checkpoint_pending",
+        title: "What changed since the last checkpoint",
+        journey: "B-40",
+        description: "The saved changes since the last checkpoint, as a patch.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: p::checkpoint_pending,
+    },
+    ActionSpec {
+        name: "publish",
+        title: "Publish the manuscript",
+        journey: "B-45",
+        description: "Write the manuscript as Markdown, HTML or DOCX into a new folder.",
+        params: &[
+            ParamSpec { name: "format", kind: ParamKind::String, required: false, help: "markdown (default), html or docx." },
+            ParamSpec { name: "out", kind: ParamKind::String, required: false, help: "Destination folder; must not exist yet. Not needed for a dry run." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::publish,
+    },
+    ActionSpec {
+        name: "kit_diff",
+        title: "What changed between two kits",
+        journey: "B-43",
+        description: "Compare two exported kits: what changed by id, and which chunks of prose a translator should revisit.",
+        params: &[
+            ParamSpec { name: "old", kind: ParamKind::String, required: true, help: "Folder of the earlier kit." },
+            ParamSpec { name: "new", kind: ParamKind::String, required: true, help: "Folder of the later kit." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: p::kit_diff,
+    },
+    ActionSpec {
+        name: "returns_import",
+        title: "Bring a translator's notes back",
+        journey: "B-44",
+        description: "Import a translator-returns file into the review queue. It changes no canon and no prose.",
+        params: &[ParamSpec { name: "path", kind: ParamKind::String, required: true, help: "The .jsonl file the translator sent." }],
+        writes: true,
+        aliases: &[],
+        run: p::returns_import,
+    },
+    ActionSpec {
+        name: "returns_list",
+        title: "Translator notes",
+        journey: "B-44",
+        description: "The translator's notes, each with whether what it points at still matches what the translator saw.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: p::returns_list,
+    },
+    ActionSpec {
+        name: "returns_decide",
+        title: "Resolve or reject a translator note",
+        journey: "B-44",
+        description: "Mark a pending note as resolved or rejected. Nothing else changes.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Note id from returns_list." },
+            ParamSpec { name: "decision", kind: ParamKind::String, required: true, help: "resolve or reject." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::returns_decide,
     },
 ];
 
@@ -632,8 +791,32 @@ pub fn registry() -> &'static [ActionSpec] {
     REGISTRY
 }
 
+/// An action by its name, or by an older command-line name it still answers
+/// to.
 pub fn find(name: &str) -> Option<&'static ActionSpec> {
-    REGISTRY.iter().find(|a| a.name == name)
+    REGISTRY
+        .iter()
+        .find(|a| a.name == name || a.aliases.contains(&name))
+}
+
+/// Actions that can run before any project exists.
+pub fn needs_no_project(name: &str) -> bool {
+    find(name).is_some_and(|a| a.name == "project_create")
+}
+
+/// Run an action that needs no project (see [`needs_no_project`]).
+pub fn call_without_project(name: &str, args: &Value) -> ActionResult {
+    let action = find(name)
+        .filter(|a| a.name == "project_create")
+        .ok_or_else(|| {
+            ActionError::new(
+                format!("`{name}` needs a project."),
+                "Pass the project folder, or create one first with project_create.",
+            )
+        })?;
+    let empty = Map::new();
+    let (args, dry_run) = check_arguments(action, args, &empty)?;
+    p::create_project(args, dry_run)
 }
 
 /// The JSON Schema of an action's arguments. Write actions also take
@@ -688,8 +871,21 @@ pub fn call(session: &AgentSession, name: &str, args: &Value) -> ActionResult {
         )
     })?;
     let empty = Map::new();
+    let (args, dry_run) = check_arguments(action, args, &empty)?;
+    (action.run)(session, args, dry_run)
+}
+
+/// Check arguments against an action's parameter list: an unknown argument
+/// or a wrong type is refused before anything runs. Returns the argument
+/// map and whether this is a dry run.
+fn check_arguments<'a>(
+    action: &ActionSpec,
+    args: &'a Value,
+    empty: &'a Map<String, Value>,
+) -> Result<(&'a Map<String, Value>, bool), ActionError> {
+    let name = action.name;
     let args = match args {
-        Value::Null => &empty,
+        Value::Null => empty,
         Value::Object(map) => map,
         _ => {
             return Err(ActionError::new(
@@ -732,7 +928,7 @@ pub fn call(session: &AgentSession, name: &str, args: &Value) -> ActionResult {
             ));
         }
     }
-    (action.run)(session, args, dry_run)
+    Ok((args, dry_run))
 }
 
 /// The session's bound as text, for a caller that wants to show it.

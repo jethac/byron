@@ -261,6 +261,25 @@ fn open_session(args: &SessionArgs) -> Result<byron_app::actions::AgentSession> 
     byron_app::actions::AgentSession::open(&args.project, scope).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+/// Run a registry action for one of the older command names, as the author.
+/// A refusal becomes this command's error, with the next step attached.
+fn registry_action(
+    name: &str,
+    project: Option<&std::path::Path>,
+    args: serde_json::Value,
+) -> Result<serde_json::Value> {
+    use byron_app::actions;
+    let result = match project {
+        None => actions::call_without_project(name, &args),
+        Some(project) => {
+            let session = actions::AgentSession::open(project, Scope::Author)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            actions::call(&session, name, &args)
+        }
+    };
+    result.map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 fn main() {
     let cli = Cli::parse();
     let code = match run(cli.cmd) {
@@ -283,13 +302,23 @@ enum Exit {
 
 fn run(cmd: Cmd) -> Result<Exit> {
     match cmd {
+        // `init`, `import` and `publish` are older names for registry
+        // actions; they run the same code as `byron do` and the MCP tools.
         Cmd::Init { dir, title, kind } => {
-            let p = byron_formats::create_project(&dir, &title, &kind)?;
+            let created = registry_action(
+                "project_create",
+                None,
+                serde_json::json!({"path": dir.to_string_lossy(), "title": title, "kind": kind}),
+            )?;
             println!(
-                "created project {:?} ({} / {}) at {}",
-                p.manifest.title,
-                p.manifest.kind,
-                p.manifest.version,
+                "{} project {:?} ({}) at {}",
+                if created["changed"] == true {
+                    "created"
+                } else {
+                    "already have"
+                },
+                created["title"].as_str().unwrap_or_default(),
+                created["kind"].as_str().unwrap_or_default(),
                 dir.display()
             );
             Ok(Exit::Ok)
@@ -302,10 +331,23 @@ fn run(cmd: Cmd) -> Result<Exit> {
             if format != "md" {
                 bail!("unsupported import format {format:?} (only `md` today)");
             }
-            let p = byron_formats::open_project(&project)?;
-            let n = byron_formats::import_markdown(&p.store, &manuscript)
-                .with_context(|| format!("importing {}", manuscript.display()))?;
-            println!("imported {n} scenes from {}", manuscript.display());
+            let imported = registry_action(
+                "manuscript_import",
+                Some(&project),
+                serde_json::json!({"path": manuscript.to_string_lossy()}),
+            )?;
+            if imported["changed"] == true {
+                println!(
+                    "imported {} scenes from {}",
+                    imported["imported"]["scenes"],
+                    manuscript.display()
+                );
+            } else {
+                println!(
+                    "{} is already imported; nothing was added",
+                    manuscript.display()
+                );
+            }
             Ok(Exit::Ok)
         }
         Cmd::Canon { cmd } => run_canon(cmd),
@@ -371,7 +413,6 @@ fn run(cmd: Cmd) -> Result<Exit> {
             args,
             dry_run,
         } => {
-            let session = open_session(&session)?;
             let mut arguments: serde_json::Value = serde_json::from_str(&args)
                 .map_err(|e| anyhow::anyhow!("--args is not JSON: {e}"))?;
             if dry_run {
@@ -382,7 +423,14 @@ fn run(cmd: Cmd) -> Result<Exit> {
                     None => anyhow::bail!("--args must be a JSON object"),
                 }
             }
-            match byron_app::actions::call(&session, &action, &arguments) {
+            // An action that starts a project runs before one exists.
+            let result = if byron_app::actions::needs_no_project(&action) {
+                byron_app::actions::call_without_project(&action, &arguments)
+            } else {
+                let session = open_session(&session)?;
+                byron_app::actions::call(&session, &action, &arguments)
+            };
+            match result {
                 Ok(value) => {
                     println!("{}", serde_json::to_string_pretty(&value)?);
                     Ok(Exit::Ok)
@@ -482,15 +530,16 @@ fn run(cmd: Cmd) -> Result<Exit> {
             project,
             out,
         } => {
-            let p = byron_formats::open_project(&project)?;
-            let result = match format.as_str() {
-                "md" => byron_formats::publish_markdown(&p.store, &out),
-                "html" => byron_formats::publish_html(&p.store, &out),
-                "docx" => byron_formats::publish_docx(&p.store, &out),
-                other => bail!("unknown publish format {other:?} (md|html|docx)"),
-            };
-            result.with_context(|| format!("publishing {format} to {}", out.display()))?;
-            println!("published {format} to {}", out.display());
+            let published = registry_action(
+                "publish",
+                Some(&project),
+                serde_json::json!({"format": format, "out": out.to_string_lossy()}),
+            )?;
+            if published["changed"] == true {
+                println!("published {format} to {}", out.display());
+            } else {
+                println!("{} already holds this {format} publication", out.display());
+            }
             Ok(Exit::Ok)
         }
     }
