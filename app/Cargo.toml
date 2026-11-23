@@ -21,12 +21,13 @@ path = "src/main.rs"
 [dependencies]
 byron-app = { path = "../crates/byron-app" }
 byron-studio = { path = "../crates/byron-studio" }
-# The jethaForge Slint shell, pinned to the ui-harness branch (jethaForge PR 67)
-# for its editor and screen-reader fixes. Move to main when that PR merges.
-tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "b1504b7a9457f2bf9df7fdfd87c6df9ed5a7871a" }
+# The jethaForge Slint shell, pinned to jethaForge PR 68 (stacked on PR 67): the
+# long-scene typing fix, undoable replace-range, and the editor and
+# screen-reader fixes. Move to main when those PRs merge.
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "2dc940387792bea89c0e8e4d102e93aac4c8fc50" }
 # The same Slint the shell is built against: the jethac/slint fork revision
 # and feature set from tools-frontend-slint's Cargo.toml. Keep the two in step.
-slint = { git = "https://github.com/jethac/slint.git", rev = "f40541c88eefb16bf6f8544fc87ad65f27469772", default-features = false, features = [
+slint = { git = "https://github.com/jethac/slint.git", rev = "cf25089e686ad6b5c9a28241796d764959ff6ff2", default-features = false, features = [
   "std",
   "compat-1-2",
   "backend-winit",
@@ -39,7 +40,7 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "t
 png = "0.18"
 
 [build-dependencies]
-slint-build = { git = "https://github.com/jethac/slint.git", rev = "f40541c88eefb16bf6f8544fc87ad65f27469772" }
+slint-build = { git = "https://github.com/jethac/slint.git", rev = "cf25089e686ad6b5c9a28241796d764959ff6ff2" }
 
 [profile.dev]
 debug = 1

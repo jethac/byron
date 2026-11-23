@@ -160,6 +160,10 @@ export component AppWindow inherits WorkspaceShell {
     callback dismiss-save-error();
 
     public function focus-editor() { editor.focus-input(); }
+    /// Replace the whole draft as ONE undoable edit (`old-length` is the
+    /// current text's length in UTF-8 bytes). Used when the model changes
+    /// the text, so Ctrl+Z brings back what the author had.
+    public function replace-draft(old-length: int, text: string) { editor.replace-range(0, old-length, text); }
     /// Put the keyboard focus on the workspace itself, so shortcuts work when
     /// no control has it (after a project opens, for example).
     public function focus-workspace() { workspace-keys.focus(); }

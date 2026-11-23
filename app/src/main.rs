@@ -648,7 +648,20 @@ fn wire(app: &Rc<App>) {
         })
     });
     w.on_cancel_navigation(|| with_app(|app| app.act(|ws| ws.cancel_navigation())));
-    w.on_restore_recovery(|| with_app(|app| app.act(|ws| ws.restore_recovery())));
+    w.on_restore_recovery(|| {
+        with_app(|app| {
+            app.workspace.borrow_mut().restore_recovery();
+            // Put the recovered text into the editor as one undoable edit,
+            // so Ctrl+Z returns to the saved text the author was looking at.
+            let draft = app.workspace.borrow().desk().draft.clone();
+            let shown = app.window.get_draft_text();
+            if shown.as_str() != draft {
+                app.window
+                    .invoke_replace_draft(shown.len() as i32, draft.into());
+            }
+            app.sync();
+        })
+    });
     w.on_discard_recovery(|| with_app(|app| app.act(|ws| ws.discard_recovery())));
     w.on_dismiss_save_error(|| with_app(|app| app.act(|ws| ws.clear_error())));
 
