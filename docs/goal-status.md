@@ -79,10 +79,86 @@ the same files.
 | `devin/wf-vendor` (`5b113fe`) | `01ad983`, `5b113fe` | Superseded by a different design | `5b113fe` vendors Housecat's `git/` and `mt/` modules (5,363 lines from Housecat `bf7c509`). 99% of it is absent from main, on purpose: main has its own, much smaller `byron-git` and `byron-providers`. See TDD §2, "Reconciliation". Keep the branch only as the record of what was not taken. |
 | `devin/wf-embed` (`4103a28`) | `01ad983`, `4103a28` | Needs work; no PR | `4103a28` is the only unmerged substance: a real `byron-embed` (ONNX runner, embedder, queue) and a semantic retrieval leg, 1,177 lines, for #62 and #63. Main's `byron-embed` is a six-line stub. The branch is based on the 2026-09-20 core, which main has since rewritten (`retrieve.rs`, `repo/scenes.rs`), so it cannot be merged or rebased as it stands. It is the starting point when embeddings are scheduled; the README lists them as future work. |
 
-No branch is worth a PR as it stands. Nothing was deleted. Once the
-coordinator agrees, every branch in the table except `devin/wf-embed` can be
-deleted, along with the 44 remote branches that `git cherry` shows as fully
-on main.
+No branch was worth a PR as it stood.
+
+### Branches deleted (2026-11-23)
+
+With Jetha's approval, relayed by the coordinator, 55 remote branches were
+deleted: the 13 triaged as superseded, and 42 whose every patch is on main
+(12 are ancestors of main; 30 were rebased or squashed in, so `git cherry
+origin/main <branch>` lists no `+` commit). Each was re-checked with
+`git cherry` and `git merge-base --is-ancestor` immediately before deletion.
+The remote now has `main`, `integration/kit-reader`, `slint/port` and
+`devin/wf-embed`.
+
+Everything can be restored. Before deleting, each tip was saved twice:
+
+- as a local ref `refs/archive/<branch>` in the checkout at
+  `B:\dev\writing\mundane`;
+- in the bundle `B:\dev\writing\byron-deleted-branches-2026-11-23.bundle`
+  (verified with `git bundle verify`), which holds all 55 refs.
+
+To restore one: `git push origin refs/archive/<branch>:refs/heads/<branch>`,
+or from another clone
+`git fetch <bundle> refs/archive/<branch>:refs/heads/<branch>`.
+
+| Branch | Tip | Why it could go |
+|---|---|---|
+| `debug/native-wal` | `66b5163b73505cb96f04d15848335e7e5109877c` | merged into main |
+| `delivery/assistance` | `252274cf26ab35e0af223cc94b3206df470f03fc` | superseded (2 commit(s) not on main; see the triage table) |
+| `delivery/assistance-integration` | `e4683de818a04953195b8ab88336a48bf13bed6f` | every patch is on main |
+| `delivery/author-guide` | `56bc802a32d677e048af8b99fbba4226475b06e6` | every patch is on main |
+| `delivery/author-studio` | `58b4bee0d5c1c38878c9cc13bc7347066324db4a` | merged into main |
+| `delivery/checker` | `f0f2c131ac778f56200ea06afba95382a2b027ec` | every patch is on main |
+| `delivery/checkpoint-transition-epoch` | `7997c70300817586224cf17ce48d430d9e1baec7` | every patch is on main |
+| `delivery/desk-navigation-save-origin` | `4c88932d36c40f974078bc799546cd8599865065` | every patch is on main |
+| `delivery/desktop` | `3f11777e3fbfa8a3fa6fa374047ccb12cadb6b95` | every patch is on main |
+| `delivery/desktop-io` | `8f63842ae7075de43af064a7867bb5779b5fa795` | every patch is on main |
+| `delivery/divergence-integration` | `c666a0104047cff4f3be8ff299af58b873ca8f22` | every patch is on main |
+| `delivery/divergence-labels` | `4d5416b44bc07509cde35e944311327dc167bc7e` | every patch is on main |
+| `delivery/divergence-races` | `f9226e8748195e4df6320ac6862987d5cbdead81` | every patch is on main |
+| `delivery/divergences` | `0010c1d9b9ab0fc2172fdc0e33cf1f79011e9154` | every patch is on main |
+| `delivery/formats` | `adb35000af8d0cf97f394f160c03e1a4c8ca8384` | superseded (1 commit(s) not on main; see the triage table) |
+| `delivery/kits-corrections` | `c973c0f4a866a70072793d5d685f2a27f8ceb09c` | every patch is on main |
+| `delivery/ledger` | `0f099b70c0f782b61dc34b88035884d0f218ff2b` | every patch is on main |
+| `delivery/ledger-integration` | `ab87b926bc9109c9bef224e0c985470c65867d10` | every patch is on main |
+| `delivery/plan-links` | `fcb483b561fe692b7ff8e1e058c8f64c35b270ac` | superseded (3 commit(s) not on main; see the triage table) |
+| `delivery/plan-scope-corrections` | `cf1a7f1608be28599c8bcf0d99a84a54a9d82ea4` | every patch is on main |
+| `delivery/provider-request-identity` | `2b2844b8195bfe03fa47573c6d1301d4a121a74e` | every patch is on main |
+| `delivery/providers-git` | `0971dca9bb8d144915beb503157e1091e0a02877` | every patch is on main |
+| `delivery/publishing` | `bf230ede4aeee9b1ef15339a8e5cfc66942b69cf` | every patch is on main |
+| `delivery/recovery` | `3b2e2c06ea1649da17360a67bbe4204cacd5cd37` | superseded (1 commit(s) not on main; see the triage table) |
+| `delivery/recovery-boundary-corrections` | `da821f67dc993b139bbcbac26947568886a123cd` | every patch is on main |
+| `delivery/recovery-corrections` | `69ce53735ab31258e01e8df1cf790b7178e4308f` | superseded (2 commit(s) not on main; see the triage table) |
+| `delivery/recovery-integration` | `ddc5dcef2bc326f69d7c0784e4b6485c4ee53ae0` | superseded (2 commit(s) not on main; see the triage table) |
+| `delivery/review` | `6ec82437eaacf467d10e5e999a279d995c5c4418` | merged into main |
+| `delivery/scoped-import-guard` | `e217f3f47d4bd067dc7aa04954da873f27e08ef4` | every patch is on main |
+| `delivery/thread-settlement-scope` | `1493bb160c4193b25faa73e64101e74902433466` | every patch is on main |
+| `delivery/translator-return-corrections` | `77c33d513ba18063c1c89c5680ddb5dac7ee9c3b` | every patch is on main |
+| `delivery/translator-return-integration` | `7d401044db360ed9b8208e805c3cceacb943dfdd` | merged into main |
+| `delivery/translator-returns` | `ee4eae87a67c459e691387facb1153fc2b43daae` | superseded (2 commit(s) not on main; see the triage table) |
+| `delivery/writing-layout` | `5609ec9ff1effd4a523d8dc114cbb7916575e55a` | every patch is on main |
+| `devin/wf-core` | `bac6902f32fe1aa67a70ddf73aa2d55fbede59fe` | superseded (3 commit(s) not on main; see the triage table) |
+| `devin/wf-vendor` | `5b113fea341c2bac537b0fb82ad4baca70fdbea5` | superseded (2 commit(s) not on main; see the triage table) |
+| `review/delivery-requirements` | `62a75d1c02801e73f05f575ede6acae9b248b97c` | merged into main |
+| `review/divergence-final` | `7bcadcf17c803feacbe4c32ae9184e1fdd98e560` | merged into main |
+| `review/editor-recovery-final` | `573901e6002c21c88b48a8167eae4b6265839da2` | merged into main |
+| `review/editor-recovery-followup` | `748dd255afcb7481a246ef7467bb5ee5256de776` | merged into main |
+| `review/final-author-requirements` | `39c330c4a0ce563b20048e16fb54d630a54b815a` | merged into main |
+| `review/kits` | `62a75d1c02801e73f05f575ede6acae9b248b97c` | merged into main |
+| `review/linux-handoff-final` | `97739e2b386f16ad9c4ce5ea94cd4ee03ea83e45` | merged into main |
+| `review/plan-links-final` | `fcb483b561fe692b7ff8e1e058c8f64c35b270ac` | superseded (3 commit(s) not on main; see the triage table) |
+| `review/plan-scope-final` | `cf1a7f1608be28599c8bcf0d99a84a54a9d82ea4` | every patch is on main |
+| `review/provider-identity-final` | `2b2844b8195bfe03fa47573c6d1301d4a121a74e` | every patch is on main |
+| `review/recovery-boundary-final` | `da821f67dc993b139bbcbac26947568886a123cd` | every patch is on main |
+| `review/recovery-corrections-final` | `69ce53735ab31258e01e8df1cf790b7178e4308f` | superseded (2 commit(s) not on main; see the triage table) |
+| `review/recovery-final` | `3b2e2c06ea1649da17360a67bbe4204cacd5cd37` | superseded (1 commit(s) not on main; see the triage table) |
+| `review/scoped-import` | `e217f3f47d4bd067dc7aa04954da873f27e08ef4` | every patch is on main |
+| `review/thread-settlement-final` | `1493bb160c4193b25faa73e64101e74902433466` | every patch is on main |
+| `review/translator-return-corrections-final` | `77c33d513ba18063c1c89c5680ddb5dac7ee9c3b` | every patch is on main |
+| `review/translator-returns-final` | `ee4eae87a67c459e691387facb1153fc2b43daae` | superseded (2 commit(s) not on main; see the triage table) |
+| `review/writing-layout` | `5609ec9ff1effd4a523d8dc114cbb7916575e55a` | every patch is on main |
+| `verify/plant-properties` | `0b95c517346fba8fb9c48717e4f534a9e59008fe` | merged into main |
 
 ### Issue triage
 
