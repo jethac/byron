@@ -73,6 +73,38 @@ pub struct Workspace {
     desk: Desk,
     checkpoints: Checkpoints,
     kits: Kits,
+    divergences: Divergences,
+}
+
+/// A canon fact as the author enters or edits it. Positions are `b.c.s`
+/// text. With an `id` the existing fact is edited and every field not
+/// listed here (confidence, who knows it, the in-world date) is kept as it
+/// was; without one a new fact is created.
+#[derive(Debug, Clone, Default)]
+pub struct FactInput {
+    pub id: Option<String>,
+    pub subject: String,
+    pub predicate: String,
+    /// The object as text, or (with `object_is_entity`) an entity id.
+    pub object: String,
+    pub object_is_entity: bool,
+    pub true_from: String,
+    /// Empty for an open-ended fact.
+    pub true_until: String,
+    pub revealed_at: String,
+    /// The author's source citation or note. Never leaves in a kit.
+    pub note: String,
+    /// `Some(source)` records the fact as imported from that source. `None`
+    /// means authored for a new fact, and "keep what it has" for an edit.
+    pub imported_from: Option<String>,
+}
+
+/// The divergence review of a fix-it project: its canon compared with the
+/// reference it was forked from. Belongs to the open project.
+#[derive(Debug, Clone, Default)]
+pub struct Divergences {
+    pub report: Option<byron_studio::DivergenceReport>,
+    pub error: Option<String>,
 }
 
 /// How far a Reader or Translator kit goes, as the author says it.
@@ -151,6 +183,7 @@ impl Workspace {
             desk: Desk::default(),
             checkpoints: Checkpoints::default(),
             kits: Kits::default(),
+            divergences: Divergences::default(),
         }
     }
 
@@ -210,6 +243,7 @@ impl Workspace {
         self.desk = Desk::default();
         self.checkpoints = Checkpoints::default();
         self.kits = Kits::default();
+        self.divergences = Divergences::default();
         self.refresh_checkpoints();
     }
 
@@ -249,6 +283,7 @@ impl Workspace {
         self.desk = Desk::default();
         self.checkpoints = Checkpoints::default();
         self.kits = Kits::default();
+        self.divergences = Divergences::default();
         Ok(())
     }
 
@@ -884,5 +919,212 @@ impl Workspace {
         let resolved = self.resolve_bound(bound).map(|(upto, _)| upto.to_string());
         let upto = self.kit_result(resolved)?;
         self.export_kit(scope, &upto, out)
+    }
+
+    // -------------------------------------------------------------- canon
+
+    fn canon_position(text: &str, what: &str) -> Result<byron_studio::Position, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(format!("{what} needs a position (b.c.s)"));
+        }
+        byron_studio::Position::parse(text).map_err(|e| format!("{what}: {e}"))
+    }
+
+    /// Create an entity, or edit the one with `id`. Returns its id. Two
+    /// entities may share a canonical name; that is the author's data.
+    pub fn save_entity(
+        &mut self,
+        id: Option<&str>,
+        kind: byron_studio::EntityKind,
+        canonical: &str,
+        notes: &str,
+    ) -> Result<String, String> {
+        if canonical.trim().is_empty() {
+            return Err("An entity needs a name".to_string());
+        }
+        let entity = byron_studio::Entity {
+            id: id
+                .map(byron_studio::EntityId::from_string)
+                .unwrap_or_else(byron_studio::EntityId::new),
+            kind,
+            canonical: canonical.trim().to_string(),
+            notes: notes.to_string(),
+        };
+        let id = entity.id.as_str().to_string();
+        let snapshot = session::upsert_entity(entity, &self.studio)?;
+        self.hydrate(snapshot);
+        Ok(id)
+    }
+
+    /// Create an alias, or edit the one with `id`. The reader learns the
+    /// name at `known_from`; `known_until` may be empty.
+    pub fn save_alias(
+        &mut self,
+        id: Option<&str>,
+        entity: &str,
+        name: &str,
+        known_from: &str,
+        known_until: &str,
+        register: &str,
+    ) -> Result<String, String> {
+        if name.trim().is_empty() {
+            return Err("An alias needs a name".to_string());
+        }
+        let alias = byron_studio::Alias {
+            id: id
+                .map(byron_studio::AliasId::from_string)
+                .unwrap_or_else(byron_studio::AliasId::new),
+            entity: byron_studio::EntityId::from_string(entity),
+            name: name.trim().to_string(),
+            known_from: Self::canon_position(known_from, "Known from")?,
+            known_until: (!known_until.trim().is_empty())
+                .then(|| Self::canon_position(known_until, "Known until"))
+                .transpose()?,
+            register: (!register.trim().is_empty()).then(|| register.trim().to_string()),
+        };
+        let id = alias.id.as_str().to_string();
+        let snapshot = session::upsert_alias(alias, &self.studio)?;
+        self.hydrate(snapshot);
+        Ok(id)
+    }
+
+    /// Create or edit a fact. See [`FactInput`]. Returns the fact's id. On
+    /// failure nothing changes and the caller keeps its form input.
+    pub fn save_fact(&mut self, input: &FactInput) -> Result<String, String> {
+        use byron_studio::{Confidence, EntityId, Fact, FactId, FactObject, Provenance};
+        if input.predicate.trim().is_empty() {
+            return Err("A fact needs a predicate".to_string());
+        }
+        let existing = match &input.id {
+            Some(id) => Some(
+                self.snapshot
+                    .as_ref()
+                    .and_then(|s| s.facts.iter().find(|f| f.id.as_str() == id))
+                    .cloned()
+                    .ok_or_else(|| "That fact no longer exists".to_string())?,
+            ),
+            None => None,
+        };
+        let object = if input.object_is_entity {
+            FactObject::Entity(EntityId::from_string(input.object.clone()))
+        } else {
+            FactObject::Literal(input.object.clone())
+        };
+        let provenance = match (&input.imported_from, &existing) {
+            (Some(source), _) => Provenance::Imported {
+                source: source.clone(),
+            },
+            (None, Some(fact)) => fact.provenance.clone(),
+            (None, None) => Provenance::Author,
+        };
+        let fact = Fact {
+            id: existing
+                .as_ref()
+                .map(|f| f.id.clone())
+                .unwrap_or_else(FactId::new),
+            subject: EntityId::from_string(input.subject.clone()),
+            predicate: input.predicate.trim().to_string(),
+            object,
+            true_from: Self::canon_position(&input.true_from, "True from")?,
+            true_until: (!input.true_until.trim().is_empty())
+                .then(|| Self::canon_position(&input.true_until, "True until"))
+                .transpose()?,
+            revealed_at: Self::canon_position(&input.revealed_at, "Revealed at")?,
+            known_by: existing
+                .as_ref()
+                .map(|f| f.known_by.clone())
+                .unwrap_or_default(),
+            provenance,
+            confidence: existing
+                .as_ref()
+                .map(|f| f.confidence)
+                .unwrap_or(Confidence::Asserted),
+            note: input.note.clone(),
+            when: existing.as_ref().and_then(|f| f.when.clone()),
+        };
+        let id = fact.id.as_str().to_string();
+        let snapshot = session::upsert_fact(fact, &self.studio)?;
+        self.hydrate(snapshot);
+        Ok(id)
+    }
+
+    // -------------------------------------------------------- divergences
+
+    pub fn divergences(&self) -> &Divergences {
+        &self.divergences
+    }
+
+    /// Only a fix-it fork has a reference to compare with.
+    pub fn is_fix_it(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|s| s.project.kind == "fix_it" && s.project.source_path.is_some())
+    }
+
+    /// Compare this fix-it project's canon with its reference. Read-only on
+    /// both sides. A failed comparison keeps any earlier report and records
+    /// the error.
+    pub fn compare_divergences(&mut self) -> Result<(), String> {
+        match crate::divergences::compare_divergences(&self.studio) {
+            Ok(report) => {
+                self.divergences.report = Some(report);
+                self.divergences.error = None;
+                Ok(())
+            }
+            Err(error) => {
+                self.divergences.error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// Record the author's decision on one compared fact: intentional
+    /// (`accepted`) or not (`rejected`), with a written reason. The
+    /// decision carries the exact versions and paths of the comparison it
+    /// was taken from; the backend re-checks them. Nothing in the canon is
+    /// changed either way. On refusal the report is kept.
+    pub fn decide_divergence(
+        &mut self,
+        fact_id: &str,
+        intentional: bool,
+        reason: &str,
+    ) -> Result<(), String> {
+        if reason.trim().is_empty() {
+            return Err("Write why this difference is or is not intentional".to_string());
+        }
+        let report = self
+            .divergences
+            .report
+            .as_ref()
+            .ok_or_else(|| "Compare with the reference first".to_string())?;
+        if Some(report.working_path.as_str()) != self.project_path() {
+            return Err("That comparison belongs to another project; compare again".to_string());
+        }
+        let row = report
+            .rows
+            .iter()
+            .find(|row| row.fact_id == fact_id)
+            .ok_or_else(|| "That fact is not in the comparison; compare again".to_string())?;
+        let decision = byron_studio::DivergenceDecisionInput {
+            fact_id: row.fact_id.clone(),
+            status: if intentional { "accepted" } else { "rejected" }.to_string(),
+            reason: reason.trim().to_string(),
+            source_version: row.source_version.clone(),
+            working_version: row.working_version.clone(),
+            source_path: report.source_path.clone(),
+            working_path: report.working_path.clone(),
+        };
+        match crate::divergences::record_divergence_decision(decision, &self.studio) {
+            Ok(report) => {
+                self.divergences.report = Some(report);
+                self.divergences.error = None;
+                Ok(())
+            }
+            Err(error) => {
+                self.divergences.error = Some(error.clone());
+                Err(error)
+            }
+        }
     }
 }

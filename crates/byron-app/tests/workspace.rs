@@ -9,7 +9,7 @@
 
 use byron_app::recovery::{self, DraftJournalState};
 use byron_app::session;
-use byron_app::workspace::{KitBound, SaveState, Workspace};
+use byron_app::workspace::{FactInput, KitBound, SaveState, Workspace};
 
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -985,4 +985,335 @@ fn a_kit_through_a_chapter_stops_at_the_chapter_end() {
         .ws
         .preview_kit(&KitBound::Exact("not a position".into()))
         .is_err());
+}
+
+// ---- CanonPanel.test.tsx, DivergenceReview.test.tsx, divergenceStore.test.ts -
+
+/// A reference-canon project with one character, a ship, and two cited
+/// facts (one with an entity object).
+fn reference_project() -> (tempfile::TempDir, Workspace, String, String, String) {
+    use byron_studio::EntityKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::new(DraftJournalState::open(dir.path().join("journal")));
+    ws.create_project(
+        dir.path().join("canon.byron").to_str().unwrap(),
+        "The Source",
+        "reference",
+    )
+    .unwrap();
+    let mira = ws
+        .save_entity(None, EntityKind::Character, "Mira", "")
+        .unwrap();
+    let ship = ws
+        .save_entity(None, EntityKind::Object, "Halcyon", "")
+        .unwrap();
+    let rank = ws
+        .save_fact(&FactInput {
+            subject: mira.clone(),
+            predicate: "rank".into(),
+            object: "cadet".into(),
+            true_from: "1.1.1".into(),
+            revealed_at: "1.1.1".into(),
+            note: "Book 1, ch. 1, p. 12: \"Cadet Mira reporting.\"".into(),
+            imported_from: Some("Book 1".into()),
+            ..FactInput::default()
+        })
+        .unwrap();
+    ws.save_fact(&FactInput {
+        subject: mira.clone(),
+        predicate: "serves_on".into(),
+        object: ship,
+        object_is_entity: true,
+        true_from: "1.1.1".into(),
+        revealed_at: "1.1.1".into(),
+        note: "Book 1, ch. 1, p. 3".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+    (
+        dir,
+        ws,
+        mira,
+        rank,
+        "Book 1, ch. 1, p. 12: \"Cadet Mira reporting.\"".to_string(),
+    )
+}
+
+/// CanonPanel "adding an entity calls upsert_entity with a generated ULID",
+/// "adding a fact calls upsert_fact with position windows and note",
+/// "records a fact whose object is another entity", "records imported
+/// provenance with a manual source citation", "defaults to authored
+/// provenance", "accepts duplicate canonical names as valid author data"
+/// and "reports a failed upsert without dropping the form input".
+#[test]
+fn canon_records_entities_and_cited_facts() {
+    use byron_studio::{EntityKind, FactObject, Provenance};
+    let (_dir, mut ws, mira, rank, citation) = reference_project();
+    let snapshot = ws.snapshot().unwrap();
+    assert_eq!(snapshot.entities.len(), 2);
+    assert_eq!(mira.len(), 26, "a generated ULID");
+    let fact = snapshot
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap();
+    assert_eq!(fact.note, citation, "the citation is kept exactly");
+    assert_eq!(fact.true_from.to_string(), "1.1.1");
+    assert!(matches!(&fact.provenance, Provenance::Imported { source } if source == "Book 1"));
+    let serves = snapshot
+        .facts
+        .iter()
+        .find(|f| f.predicate == "serves_on")
+        .unwrap();
+    assert!(matches!(&serves.object, FactObject::Entity(_)));
+    assert!(matches!(serves.provenance, Provenance::Author));
+
+    // A second entity with the same name is the author's business.
+    ws.save_entity(None, EntityKind::Character, "Mira", "the other one")
+        .unwrap();
+    assert_eq!(ws.snapshot().unwrap().entities.len(), 3);
+
+    // A bad position is refused and nothing is written.
+    let before = ws.snapshot().unwrap().facts.len();
+    let error = ws
+        .save_fact(&FactInput {
+            subject: mira,
+            predicate: "age".into(),
+            object: "19".into(),
+            true_from: "chapter one".into(),
+            revealed_at: "1.1.1".into(),
+            ..FactInput::default()
+        })
+        .unwrap_err();
+    assert!(error.starts_with("True from:"), "{error}");
+    assert_eq!(ws.snapshot().unwrap().facts.len(), before);
+}
+
+/// CanonPanel "edits an existing fact with its retained id and object
+/// entity", "keeps every unedited field verbatim when only the note
+/// changes", "records a fact window with true_until" and "adding an alias
+/// requires known_from and calls upsert_alias".
+#[test]
+fn editing_a_fact_keeps_its_id_and_what_was_not_edited() {
+    let (_dir, mut ws, mira, rank, _) = reference_project();
+    let original = ws
+        .snapshot()
+        .unwrap()
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap()
+        .clone();
+    let id = ws
+        .save_fact(&FactInput {
+            id: Some(rank.clone()),
+            subject: mira.clone(),
+            predicate: "rank".into(),
+            object: "cadet".into(),
+            true_from: "1.1.1".into(),
+            true_until: "1.2.1".into(),
+            revealed_at: "1.1.1".into(),
+            note: "p. 12, corrected".into(),
+            ..FactInput::default()
+        })
+        .unwrap();
+    assert_eq!(id, rank);
+    let edited = ws
+        .snapshot()
+        .unwrap()
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap()
+        .clone();
+    assert_eq!(edited.note, "p. 12, corrected");
+    assert_eq!(edited.true_until.unwrap().to_string(), "1.2.1");
+    assert_eq!(
+        serde_json::to_value(&edited.provenance).unwrap(),
+        serde_json::to_value(&original.provenance).unwrap(),
+        "provenance is kept unless explicitly changed"
+    );
+    assert_eq!(edited.confidence, original.confidence);
+    assert_eq!(ws.snapshot().unwrap().facts.len(), 2);
+
+    assert_eq!(
+        ws.save_alias(None, &mira, "Cadet Kanzaki", "", "", "formal")
+            .unwrap_err(),
+        "Known from needs a position (b.c.s)"
+    );
+    ws.save_alias(None, &mira, "Cadet Kanzaki", "1.1.1", "1.2.1", "formal")
+        .unwrap();
+    let alias = &ws.snapshot().unwrap().aliases[0];
+    assert_eq!(
+        (alias.name.as_str(), alias.known_until.unwrap().to_string()),
+        ("Cadet Kanzaki", "1.2.1".to_string())
+    );
+}
+
+/// The #92 workflow from canon to divergence review, and
+/// DivergenceReview "explains that only fix-it forks track a reference
+/// source", "compares through compare_divergences and labels reference vs
+/// fix-it sides", "records an intentional decision with the exact row
+/// versions and compared identities", "refuses to record without a written
+/// reason", "shows a recorded decision as stale when the compared versions
+/// drifted", "refreshes the comparison after manual canon fact changes" and
+/// "identifies each compared subject and entity object by its own names and
+/// exposes exact citation notes"; divergenceStore "starts idle with no
+/// report", "compare moves idle→ready and stores the report", "record
+/// replaces the report with the fresh one", "a failed compare keeps the
+/// previous report and surfaces the error".
+#[test]
+fn a_fix_it_fork_keeps_its_source_and_reviews_its_divergences() {
+    use byron_studio::DivergenceKind;
+    let (dir, mut ws, mira, rank, citation) = reference_project();
+    let source = ws.project_path().unwrap().to_string();
+
+    // A reference project has nothing to compare with.
+    assert!(!ws.is_fix_it());
+    assert!(ws.divergences().report.is_none());
+    assert!(ws.compare_divergences().is_err());
+    assert!(ws.divergences().report.is_none());
+
+    // Fork it. The fork is a fix-it project that remembers its source, and
+    // the source is left exactly as it was.
+    let fork = dir.path().join("fix.byron");
+    ws.fork_project(fork.to_str().unwrap(), "The Fix").unwrap();
+    assert!(ws.is_fix_it());
+    let info = &ws.snapshot().unwrap().project;
+    assert_eq!(
+        (info.kind.as_str(), info.source_path.as_deref()),
+        ("fix_it", Some(source.as_str()))
+    );
+    assert!(
+        ws.divergences().report.is_none(),
+        "a new project starts with no report"
+    );
+
+    ws.compare_divergences().unwrap();
+    let report = ws.divergences().report.clone().unwrap();
+    assert_eq!(report.source_path, source);
+    assert_eq!(report.source_title, "The Source");
+    assert_eq!(report.rows.len(), 2);
+    assert!(report
+        .rows
+        .iter()
+        .all(|r| matches!(r.kind, DivergenceKind::Unchanged)));
+
+    // The fix: Mira is no cadet here. The review shows it against the
+    // source, with names (not ids) and the source's citation.
+    ws.save_fact(&FactInput {
+        id: Some(rank.clone()),
+        subject: mira.clone(),
+        predicate: "rank".into(),
+        object: "captain".into(),
+        true_from: "1.1.1".into(),
+        revealed_at: "1.1.1".into(),
+        note: "my change: she is promoted before the story starts".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+    ws.compare_divergences().unwrap();
+    let report = ws.divergences().report.clone().unwrap();
+    let row = report.rows.iter().find(|r| r.fact_id == rank).unwrap();
+    assert!(matches!(row.kind, DivergenceKind::Changed));
+    assert_eq!(row.source_labels.as_ref().unwrap().subject, "Mira");
+    assert_eq!(row.source.as_ref().unwrap().note, citation);
+    assert!(row.decision.is_none());
+    let ship_row = report.rows.iter().find(|r| r.fact_id != rank).unwrap();
+    assert!(matches!(ship_row.kind, DivergenceKind::Unchanged));
+    assert_eq!(
+        ship_row
+            .source_labels
+            .as_ref()
+            .unwrap()
+            .object_entity
+            .as_deref(),
+        Some("Halcyon")
+    );
+
+    // A decision needs a reason, and records the versions it was taken on.
+    assert_eq!(
+        ws.decide_divergence(&rank, true, "   ").unwrap_err(),
+        "Write why this difference is or is not intentional"
+    );
+    assert!(ws
+        .divergences()
+        .report
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .all(|r| r.decision.is_none()));
+    ws.decide_divergence(&rank, true, "The premise of the fix-it.")
+        .unwrap();
+    let decided = ws.divergences().report.clone().unwrap();
+    let decision = decided
+        .rows
+        .iter()
+        .find(|r| r.fact_id == rank)
+        .unwrap()
+        .decision
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (decision.status.as_str(), decision.stale),
+        ("accepted", false)
+    );
+    assert_eq!(decision.reason, "The premise of the fix-it.");
+    assert_eq!(decision.source_path, source);
+    assert_eq!(decision.working_version, row.working_version);
+
+    // The canon was not changed by deciding.
+    let fact = ws
+        .snapshot()
+        .unwrap()
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap()
+        .clone();
+    assert!(matches!(&fact.object, byron_studio::FactObject::Literal(o) if o == "captain"));
+
+    // Change the fact again: the old decision is shown as stale.
+    ws.save_fact(&FactInput {
+        id: Some(rank.clone()),
+        subject: mira,
+        predicate: "rank".into(),
+        object: "admiral".into(),
+        true_from: "1.1.1".into(),
+        revealed_at: "1.1.1".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+    ws.compare_divergences().unwrap();
+    let stale = ws.divergences().report.clone().unwrap();
+    let decision = stale
+        .rows
+        .iter()
+        .find(|r| r.fact_id == rank)
+        .unwrap()
+        .decision
+        .clone()
+        .unwrap();
+    assert!(decision.stale);
+    assert_eq!(
+        decision.reason, "The premise of the fix-it.",
+        "its history is kept"
+    );
+
+    // The source project still says cadet.
+    ws.open_project(&source).unwrap();
+    let fact = ws
+        .snapshot()
+        .unwrap()
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap()
+        .clone();
+    assert!(matches!(&fact.object, byron_studio::FactObject::Literal(o) if o == "cadet"));
+    assert!(
+        ws.divergences().report.is_none(),
+        "the report belonged to the fork"
+    );
 }
