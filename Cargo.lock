@@ -401,6 +401,7 @@ name = "byron"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "byron-app",
  "byron-formats",
  "byron-git",
  "byron-providers",
@@ -414,6 +415,22 @@ dependencies = [
  "tempfile",
  "tokio",
  "tools-frontend-host-tauri",
+]
+
+[[package]]
+name = "byron-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "byron-formats",
+ "byron-git",
+ "byron-providers",
+ "byron-studio",
+ "keyring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
