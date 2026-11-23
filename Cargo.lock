@@ -428,6 +428,7 @@ dependencies = [
  "byron-providers",
  "byron-studio",
  "keyring",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",

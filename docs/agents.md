@@ -90,9 +90,12 @@ cannot read what has not been revealed, whatever it is asked.
 - `crates/byron-cli/tests/cli_smoke.rs::actions_do_and_mcp_share_one_registry`:
   the built `byron` binary, including a real `byron mcp` process.
 
-That sweep is modelled on the scope property tests in `byron-core`, made
-through the tools. The property tests themselves (random series and
-bounds) do not run through the MCP tools yet.
+- `crates/byron-app/tests/scope_properties_mcp.rs`: the scope properties
+  that `byron-core` proves on the store, proved again on what the tools
+  return. A property test (random reveal chapter, alias window and bound,
+  for Reader, Translator and Drafter sessions) and the 500-chapter series.
+  Not covered, because no tool exposes them: retrieval packs, and a
+  Drafter session with planted facts.
 
 ## Not done
 
