@@ -195,6 +195,9 @@ fn unexpected_files_rejected() {
     assert_store_untouched(&store, &before);
 }
 
+// Creating symlinks needs elevated rights on Windows; the walker's symlink
+// refusal is platform-independent code, exercised here on Unix.
+#[cfg(unix)]
 #[test]
 fn symlinked_data_file_rejected() {
     let tmp = tempfile::tempdir().unwrap();

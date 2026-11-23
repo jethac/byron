@@ -12,6 +12,11 @@
 //!   visible error that never echoes secret material.
 //!
 //! No BWS, environment or existing user credential is ever read.
+//!
+//! Linux only: the suite is about the Secret Service backend and pins a
+//! Linux-only keyring type. Windows uses the Credential Manager and macOS
+//! the Keychain, neither of which has a session-only fallback to rule out.
+#![cfg(target_os = "linux")]
 
 use byron_lib::provider_commands;
 
