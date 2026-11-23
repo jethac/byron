@@ -137,6 +137,14 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
             ("canon_at", json!({"about": "ent_heroine"})),
             ("prose_read", json!({})),
             ("prose_read", json!({"from": "1.1.1"})),
+            (
+                "canon_true_at",
+                json!({"entity": "ent_heroine", "at": "1.1.1"}),
+            ),
+            (
+                "canon_true_at",
+                json!({"entity": "Alias-01", "at": "1.1.1"}),
+            ),
         ] {
             let (value, is_error) = tool(&session, name, arguments);
             assert!(!is_error, "{name} failed at N={n}: {value}");
@@ -205,6 +213,11 @@ fn a_reader_session_can_narrow_but_not_widen_or_write() {
             "kit_export",
             json!({"through_chapter": 12, "dry_run": true}),
         ),
+        // The check's findings name what is given away too early, and the
+        // leak test exports everything: both are the author's.
+        ("continuity_check", json!({})),
+        ("check", json!({})),
+        ("kit_leak_test", json!({})),
     ] {
         let (refused, is_error) = tool(&session, name, arguments);
         assert!(is_error, "{name} ran in a reader session");
@@ -1170,6 +1183,219 @@ fn an_agent_walks_the_fix_it_journeys_with_dry_runs_and_repeats() {
     let same = actions::call_folders("kit_diff", &json!({"old": archive, "new": archive})).unwrap();
     assert_eq!(
         (same["identical"].clone(), same["affected_chunks"].clone()),
+        (json!(true), json!([]))
+    );
+}
+
+// ---- B-22, B-35, B-42: questions asked of the canon ------------------------
+
+/// A session finds an entity by a name only once its scope knows that name.
+#[test]
+fn an_entity_is_found_by_a_name_only_where_the_scope_knows_it() {
+    let (_dir, path) = series();
+    let ask = |session: &AgentSession, entity: &str| {
+        tool(
+            session,
+            "canon_true_at",
+            json!({"entity": entity, "at": "1.1.1"}),
+        )
+    };
+    let early = reader(&path, NAME_REVEALED - 1);
+    let (refused, is_error) = ask(&early, "Truename Vance");
+    assert!(is_error, "the real name found her before it was revealed");
+    assert!(refused["next"].as_str().unwrap().contains("canon_at"));
+    assert!(!refused.to_string().contains("ent_heroine"));
+    let (refused, is_error) = ask(&early, &format!("Alias-{NAME_REVEALED:02}"));
+    assert!(is_error, "a later alias found her: {refused}");
+
+    let (found, is_error) = ask(&early, "Alias-02");
+    assert!(!is_error, "{found}");
+    assert_eq!(found["entity"], "ent_heroine");
+    assert_eq!(
+        found["facts"].as_array().unwrap().len(),
+        (NAME_REVEALED - 1) as usize,
+        "only the facts revealed so far"
+    );
+    assert!(!found.to_string().contains("AUTHOR-ONLY"));
+
+    let later = reader(&path, NAME_REVEALED);
+    let (found, is_error) = ask(&later, "Truename Vance");
+    assert!(!is_error, "{found}");
+
+    // The old command name is the same action.
+    let writer = author(&path);
+    let (by_alias, is_error) = tool(
+        &writer,
+        "facts-at",
+        json!({"entity": "Truename Vance", "at": "1.1.1"}),
+    );
+    assert!(!is_error);
+    assert_eq!(
+        by_alias["facts"].as_array().unwrap().len(),
+        CHAPTERS as usize
+    );
+    assert!(by_alias.to_string().contains("AUTHOR-ONLY citation"));
+}
+
+/// A fact that ends, a fact whose value is another entity, and its
+/// confidence, all through the one action, by name.
+#[test]
+fn a_fact_can_end_point_at_an_entity_and_carry_a_confidence() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    let ship = author_tool(
+        &session,
+        "canon_record_entity",
+        json!({"name": "The Petrel", "kind": "object"}),
+    )["id"]
+        .clone();
+    let serves = json!({
+        "subject": "Truename Vance", "predicate": "serves on", "object_entity": "The Petrel",
+        "true_from": "1.2.1", "true_until": "1.6.1", "confidence": "proposed"
+    });
+    let recorded = author_tool(&session, "canon_record_fact", serves.clone());
+    assert_eq!(recorded["changed"], json!(true));
+    assert_eq!(recorded["fact"]["subject"], "ent_heroine");
+    assert_eq!(recorded["fact"]["object"], json!({ "entity": ship }));
+    assert_eq!(recorded["fact"]["true_until"], "1.6.1");
+    assert_eq!(recorded["fact"]["confidence"], "proposed");
+    assert_eq!(
+        author_tool(&session, "canon_record_fact", serves)["changed"],
+        json!(false),
+        "the same statement twice is one fact"
+    );
+
+    let on_board = |at: &str| {
+        author_tool(
+            &session,
+            "canon_true_at",
+            json!({"entity": "ent_heroine", "at": at}),
+        )
+        .to_string()
+        .contains("serves on")
+    };
+    assert!(!on_board("1.1.1"), "not yet true");
+    assert!(on_board("1.4.1"));
+    assert!(!on_board("1.7.1"), "no longer true");
+
+    for (arguments, says) in [
+        (
+            json!({"subject": "ent_heroine", "predicate": "p", "true_from": "1.1.1"}),
+            "`object` is required",
+        ),
+        (
+            json!({"subject": "ent_heroine", "predicate": "p", "object": "o", "object_entity": "The Petrel", "true_from": "1.1.1"}),
+            "both given",
+        ),
+        (
+            json!({"subject": "ent_heroine", "predicate": "p", "object": "o", "true_from": "1.1.1", "confidence": "sure"}),
+            "`confidence` is `sure`",
+        ),
+        (
+            json!({"subject": "Nobody", "predicate": "p", "object": "o", "true_from": "1.1.1"}),
+            "There is no entity `Nobody`",
+        ),
+    ] {
+        let (refused, is_error) = tool(&session, "canon_record_fact", arguments);
+        assert!(
+            is_error && refused["error"].as_str().unwrap().contains(says),
+            "{refused}"
+        );
+        assert!(!refused["next"].as_str().unwrap().is_empty());
+    }
+}
+
+/// B-35: the continuity check finds a name the prose uses before the reader
+/// learns it, whole-story and by range, and changes nothing.
+#[test]
+fn the_continuity_check_reports_findings_and_changes_nothing() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    let before = author_tool(&session, "canon_at", json!({}));
+    let clean = author_tool(&session, "continuity_check", json!({}));
+    assert_eq!(
+        (clean["count"].clone(), clean["findings"].clone()),
+        (json!(0), json!([])),
+        "{clean}"
+    );
+
+    // Chapter 2 now uses a name the reader learns in chapter 9.
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.2.1", "text": "Alias-09 walked in."}),
+    );
+    let found = author_tool(&session, "continuity_check", json!({}));
+    assert!(found["count"].as_u64().unwrap() >= 1, "{found}");
+    let text = found["findings"].to_string();
+    assert!(
+        text.contains("early_reveal") && text.contains("Alias-09"),
+        "{found}"
+    );
+    let in_range = author_tool(
+        &session,
+        "continuity_check",
+        json!({"from": "2", "until": "3"}),
+    );
+    assert!(in_range["findings"].to_string().contains("Alias-09"));
+    assert_eq!(
+        in_range["checked"],
+        json!({"from": "1.2.1", "until": Position::end_of_chapter(1, 3).to_string()})
+    );
+    let elsewhere = author_tool(
+        &session,
+        "check",
+        json!({"from": "1.5.1", "until": "1.8.1"}),
+    );
+    assert_eq!(elsewhere["count"], json!(0), "{elsewhere}");
+
+    let (half, is_error) = tool(&session, "continuity_check", json!({"from": "2"}));
+    assert!(is_error && half["next"].as_str().unwrap().contains("both"));
+    let (bad, is_error) = tool(
+        &session,
+        "continuity_check",
+        json!({"from": "two", "until": "3"}),
+    );
+    assert!(is_error && bad["next"].as_str().unwrap().contains("chapter number"));
+    assert_eq!(
+        author_tool(&session, "canon_at", json!({})),
+        before,
+        "the check changed canon"
+    );
+}
+
+/// B-42: the leak test passes on a project whose kits are clean, leaves
+/// nothing behind, and has nothing to do on an empty project.
+#[test]
+fn the_kit_leak_test_passes_and_leaves_the_project_alone() {
+    let (dir, path) = series();
+    let session = author(&path);
+    let before = author_tool(&session, "prose_read", json!({}));
+    let report = author_tool(&session, "kit_leak_test", json!({}));
+    assert_eq!(report["passed"], json!(true), "{report}");
+    let checks = report["checks"].as_array().unwrap();
+    assert!(!checks.is_empty());
+    assert!(checks.iter().all(|c| c["passed"] == json!(true)));
+    assert!(report.get("kits_kept_at").is_none());
+    // The old command name is the same action.
+    assert_eq!(
+        author_tool(&session, "leaktest", json!({}))["checks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        checks.len()
+    );
+    assert_eq!(author_tool(&session, "prose_read", json!({})), before);
+
+    let empty = dir.path().join("empty.byron");
+    actions::call_without_project(
+        "project_create",
+        &json!({"path": empty.to_str().unwrap(), "title": "Empty"}),
+    )
+    .unwrap();
+    let nothing = author_tool(&author(&empty), "kit_leak_test", json!({}));
+    assert_eq!(
+        (nothing["passed"].clone(), nothing["checks"].clone()),
         (json!(true), json!([]))
     );
 }

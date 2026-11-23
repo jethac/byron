@@ -19,6 +19,7 @@
 //! directly. Errors are the user-facing strings the shells show verbatim.
 
 pub mod actions;
+mod actions_checks;
 mod actions_project;
 pub mod divergences;
 pub mod mcp;

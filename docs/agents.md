@@ -52,6 +52,9 @@ action's argument schema.
 | `returns_decide` | B-44 | yes | Resolve or reject a pending note |
 | `publish` | B-45 | yes | Write the manuscript as Markdown, HTML or DOCX into a new folder |
 | `archive_export` | B-46 | yes | Write an Author archive of everything, to carry the project elsewhere |
+| `canon_true_at` | B-22 | no | The facts true of one entity at a story position, as far as the scope knows them (old name: `facts-at`) |
+| `continuity_check` | B-35 | no | Run the continuity check over the story or a range; Author only (old name: `check`) |
+| `kit_leak_test` | B-42 | no | Export reader and translator kits to a temporary folder and verify nothing hidden is in them; Author only (old name: `leaktest`) |
 | `archive_import` | B-46 | yes | Import a whole project from an Author archive; a scoped kit is refused |
 
 The older commands `byron init`, `byron import md`, `byron publish`,
@@ -125,17 +128,45 @@ cannot read what has not been revealed, whatever it is asked.
   Not covered, because no tool exposes them: retrieval packs, and a
   Drafter session with planted facts.
 
+## The round trip across both apps (A-05)
+
+`crates/byron-cli/tests/cross_app_mcp.rs` starts `byron mcp` and Housecat's
+`housecat-headless --db <scratch> mcp` as child processes and drives the
+three cross-app journeys through their tools and nothing else:
+
+- X-01: `kit_export` through chapter 2, then Housecat's `kit_import`. The
+  translator's side has both chapters, the one fact a reader knows and the
+  name in its glossary, and nothing Housecat returns at any point contains
+  the chapter-3 secret or the author's private note.
+- X-02: Housecat's `kit_note_add` on a segment and on a fact, then
+  `returns_export`; Byron's `returns_import`. Each note lands once in the
+  queue with status `verified`, a repeat adds nothing, Housecat refuses to
+  write inside the `.byron` folder, and canon is unchanged.
+- X-03: the translator delivers both segments, the author rewrites one
+  scene and exports a second kit. Byron's `kit_diff` and Housecat's
+  `kit_diff` name the same change and the same chunk, and Housecat lists
+  exactly the one delivered segment it touches.
+
+It needs a built Housecat, so it is ignored unless asked for:
+
+```sh
+HOUSECAT_HEADLESS=/path/to/housecat-headless   cargo test -p byron-cli --test cross_app_mcp -- --ignored
+```
+
+Every old command name (`init`, `import`, `canon add`, `canon sync`,
+`facts-at`, `kit export`, `kit diff`, `check`, `leaktest`, `publish`) now
+runs a registry action; the command line has no canon or kit code of its
+own.
+
 ## Not done
 
 - Ship journeys with no action yet are the ones whose panel is not built
-  either: threads and ideas, markers, the plan, the continuity check,
-  voice phases.
-- `byron canon`, `byron facts-at`, `byron check` and `byron leaktest` are
-  still their own code, not registry actions.
+  either: threads and ideas, markers, the plan, voice phases.
 - The Slint app's palette and menus are still written by hand in
   `app/src/main.rs`. They do not read the registry.
-- No MCP scenario runs in the app's `--selftest`, and the cross-app round
-  trip (A-05) waits for Housecat's kit tools.
+- No MCP scenario runs in the app's `--selftest`.
+- The cross-app round trip (A-05) runs only where a built Housecat is
+  given, so it is not in CI yet. See below.
 - Two actions are not safely repeatable in every case and say so in their
   results only through `changed`: `manuscript_import` recognises a repeat
   by title and text of the scenes it just added, and a project created

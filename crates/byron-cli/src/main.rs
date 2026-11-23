@@ -10,9 +10,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
-use byron_core::model::{Confidence, Fact, FactObject, Provenance};
-use byron_core::scope::kind_from_str;
-use byron_core::{EntityId, Position, Scope, Store};
+use byron_core::{Position, Scope};
 
 #[derive(Parser)]
 #[command(name = "byron", about = "Byron canon CLI (M0)", version)]
@@ -356,11 +354,13 @@ fn run(cmd: Cmd) -> Result<Exit> {
             entity,
             at,
         } => {
-            let p = byron_formats::open_project(&project)?;
-            let eid = resolve_entity(&p.store, &entity)?;
-            let pos = Position::parse(&at).with_context(|| format!("bad --at {at:?}"))?;
-            for f in p.store.facts_true_at(&Scope::Author, &eid, &pos)? {
-                println!("{}", serde_json::to_string(&f)?);
+            let found = registry_action(
+                "canon_true_at",
+                Some(&project),
+                serde_json::json!({"entity": entity, "at": at}),
+            )?;
+            for fact in found["facts"].as_array().into_iter().flatten() {
+                println!("{fact}");
             }
             Ok(Exit::Ok)
         }
@@ -455,26 +455,23 @@ fn run(cmd: Cmd) -> Result<Exit> {
             Ok(Exit::Ok)
         }
         Cmd::Check { project, range } => {
-            let p = byron_formats::open_project(&project)?;
-            let findings = match range.as_deref() {
-                None => byron_core::checker::check(&p.store, &Scope::Author)?,
+            let args = match range.as_deref() {
+                None => serde_json::json!({}),
                 Some(r) => {
-                    let (a, b) = r.split_once("..").ok_or_else(|| {
+                    let (from, until) = r.split_once("..").ok_or_else(|| {
                         anyhow::anyhow!("--range must be `from..until`, e.g. 3..7 (got {r:?})")
                     })?;
-                    let from = parse_range_side(a.trim(), true)
-                        .with_context(|| format!("bad --range start {a:?}"))?;
-                    let until = parse_range_side(b.trim(), false)
-                        .with_context(|| format!("bad --range end {b:?}"))?;
-                    byron_core::checker::check_range(&p.store, &Scope::Author, &from, &until)?
+                    serde_json::json!({"from": from.trim(), "until": until.trim()})
                 }
             };
+            let checked = registry_action("continuity_check", Some(&project), args)?;
+            let findings = checked["findings"].as_array().cloned().unwrap_or_default();
             if findings.is_empty() {
                 println!("check: no findings");
                 return Ok(Exit::Ok);
             }
-            for f in &findings {
-                println!("{}", serde_json::to_string(f)?);
+            for finding in &findings {
+                println!("{finding}");
             }
             println!(
                 "check: {} finding{}",
@@ -484,44 +481,35 @@ fn run(cmd: Cmd) -> Result<Exit> {
             Ok(Exit::Code(1))
         }
         Cmd::Leaktest { project } => {
-            let p = byron_formats::open_project(&project)?;
-            let max = p
-                .store
-                .max_position_sort()?
-                .map(|k| parse_sort_key(&k))
-                .transpose()?;
-            let scopes: Vec<Scope> = match max {
-                None => Vec::new(),
-                Some((book, chapter)) => vec![
-                    Scope::Reader {
-                        upto: Position::end_of_chapter(book, chapter),
-                    },
-                    Scope::Translator {
-                        upto: Position::end_of_chapter(book, chapter),
-                        redact: Default::default(),
-                    },
-                ],
-            };
-            if scopes.is_empty() {
+            let report = registry_action("kit_leak_test", Some(&project), serde_json::json!({}))?;
+            let checks = report["checks"].as_array().cloned().unwrap_or_default();
+            if checks.is_empty() {
                 println!("leaktest PASS (project has no prose to leak)");
                 return Ok(Exit::Ok);
             }
-            let work = std::env::temp_dir().join(format!("byron-leaktest-{}", std::process::id()));
-            let report = byron_formats::run_leaktest(&p.store, &scopes, &work)?;
-            for c in &report.results {
+            for check in &checks {
                 println!(
                     "{} {} — {}",
-                    if c.passed { "PASS" } else { "FAIL" },
-                    c.name,
-                    c.detail.replace('\n', "; ")
+                    if check["passed"] == true {
+                        "PASS"
+                    } else {
+                        "FAIL"
+                    },
+                    check["name"].as_str().unwrap_or_default(),
+                    check["detail"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .replace('\n', "; ")
                 );
             }
-            if report.is_clean() {
-                println!("leaktest PASS ({} checks)", report.results.len());
-                let _ = std::fs::remove_dir_all(&work);
+            if report["passed"] == true {
+                println!("leaktest PASS ({} checks)", checks.len());
                 Ok(Exit::Ok)
             } else {
-                println!("leaktest FAIL — kits left under {}", work.display());
+                println!(
+                    "leaktest FAIL — kits left under {}",
+                    report["kits_kept_at"].as_str().unwrap_or_default()
+                );
                 Ok(Exit::Code(1))
             }
         }
@@ -545,10 +533,12 @@ fn run(cmd: Cmd) -> Result<Exit> {
     }
 }
 
+/// `byron canon sync` and `byron canon add`: older names for the registry
+/// actions archive_import, canon_record_entity, canon_record_alias and
+/// canon_record_fact.
 fn run_canon(cmd: CanonCmd) -> Result<Exit> {
     match cmd {
         CanonCmd::Sync { project, canon } => {
-            let p = byron_formats::open_project(&project)?;
             let canon = match canon {
                 Some(c) => c,
                 None => {
@@ -560,13 +550,17 @@ fn run_canon(cmd: CanonCmd) -> Result<Exit> {
                     }
                 }
             };
-            let r = byron_formats::import_series(&p.store, &canon)
-                .with_context(|| format!("syncing from {}", canon.display()))?;
+            let synced = registry_action(
+                "archive_import",
+                Some(&project),
+                serde_json::json!({"path": canon.to_string_lossy()}),
+            )?;
+            let r = &synced["imported"];
             println!(
                 "synced from {}: {} entities, {} aliases, {} facts, {} threads, {} markers, {} scenes, {} plan nodes, {} phases, {} notebook, {} proposals",
                 canon.display(),
-                r.entities, r.aliases, r.facts, r.threads, r.markers, r.scenes, r.nodes, r.phases,
-                r.notebook, r.proposals
+                r["entities"], r["aliases"], r["facts"], r["threads"], r["markers"], r["scenes"],
+                r["plan_nodes"], r["phases"], r["notebook"], r["proposals"]
             );
             Ok(Exit::Ok)
         }
@@ -574,120 +568,84 @@ fn run_canon(cmd: CanonCmd) -> Result<Exit> {
     }
 }
 
-fn run_canon_add(
-    AddArgs {
-        what,
-        project,
-        name,
-        kind,
-        entity,
-        known_from,
-        register,
-        subject,
-        predicate,
-        object_entity,
-        object_literal,
-        true_from,
-        true_until,
-        revealed_at,
-        note,
-        confidence,
-    }: AddArgs,
-) -> Result<()> {
-    let p = byron_formats::open_project(&project)?;
-    match what.as_str() {
+fn run_canon_add(a: AddArgs) -> Result<()> {
+    let required = |value: &Option<String>, flag: &str| {
+        value
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("--{flag} is required"))
+    };
+    // Only the options that were given go to the action.
+    let mut args = serde_json::Map::new();
+    let mut set = |name: &str, value: Option<String>| {
+        if let Some(value) = value {
+            args.insert(name.to_string(), serde_json::Value::String(value));
+        }
+    };
+    match a.what.as_str() {
         "entity" => {
-            let name = name
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("--name is required"))?;
-            let kind = kind
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("--kind is required"))?;
-            let k = kind_from_str(&kind)
-                .ok_or_else(|| anyhow::anyhow!("unknown entity kind {kind:?}"))?;
-            let e = byron_core::model::Entity {
-                id: EntityId::new(),
-                kind: k,
-                canonical: name.clone(),
-                notes: String::new(),
-            };
-            p.store.upsert_entity(&e)?;
-            println!("entity {} added as {name:?}", e.id);
+            let name = required(&a.name, "name")?;
+            set("name", Some(name.clone()));
+            set("kind", Some(required(&a.kind, "kind")?));
+            let added = registry_action("canon_record_entity", Some(&a.project), args.into())?;
+            println!(
+                "entity {} {} as {name:?}",
+                added["id"].as_str().unwrap_or_default(),
+                if added["changed"] == true {
+                    "added"
+                } else {
+                    "already there"
+                }
+            );
         }
         "alias" => {
-            let name = name
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("--name is required"))?;
-            let entity = entity
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("--entity is required"))?;
-            let kf = known_from
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("--known-from is required"))?;
-            let eid = resolve_entity(&p.store, &entity)?;
-            let a = byron_core::model::Alias {
-                id: byron_core::AliasId::new(),
-                entity: eid,
-                name: name.clone(),
-                known_from: Position::parse(&kf)
-                    .with_context(|| format!("bad --known-from {kf:?}"))?,
-                known_until: None,
-                register: register.clone(),
-            };
-            p.store.upsert_alias(&a)?;
-            println!("alias {} added: {name:?} for {}", a.id, a.entity);
+            let name = required(&a.name, "name")?;
+            set("name", Some(name.clone()));
+            set("entity", Some(required(&a.entity, "entity")?));
+            set("known_from", Some(required(&a.known_from, "known-from")?));
+            set("register", a.register.clone());
+            let added = registry_action("canon_record_alias", Some(&a.project), args.into())?;
+            println!(
+                "alias {}: {name:?} for {}",
+                if added["changed"] == true {
+                    "added"
+                } else {
+                    "already there"
+                },
+                added["entity"].as_str().unwrap_or_default()
+            );
         }
         "fact" => {
-            let subject = subject
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("--subject is required"))?;
-            let predicate = predicate
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("--predicate is required"))?;
-            let tf = true_from
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("--true-from is required"))?;
-            let ra = revealed_at
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("--revealed-at is required"))?;
-            let object = match (object_entity.clone(), object_literal.clone()) {
-                (Some(e), None) => FactObject::Entity(resolve_entity(&p.store, &e)?),
-                (None, Some(l)) => FactObject::Literal(l),
+            set("subject", Some(required(&a.subject, "subject")?));
+            set("predicate", Some(required(&a.predicate, "predicate")?));
+            set("true_from", Some(required(&a.true_from, "true-from")?));
+            set(
+                "revealed_at",
+                Some(required(&a.revealed_at, "revealed-at")?),
+            );
+            match (&a.object_entity, &a.object_literal) {
                 (Some(_), Some(_)) => {
                     bail!("--object-entity and --object-literal are mutually exclusive")
                 }
-                (None, None) => {
-                    bail!("one of --object-entity or --object-literal is required")
-                }
-            };
-            let conf = match confidence.as_str() {
-                "asserted" => Confidence::Asserted,
-                "proposed" => Confidence::Proposed,
-                "disputed" => Confidence::Disputed,
-                other => bail!("unknown confidence {other:?} (asserted|proposed|disputed)"),
-            };
-            let f = Fact {
-                id: byron_core::FactId::new(),
-                subject: resolve_entity(&p.store, &subject)?,
-                predicate: predicate.clone(),
-                object,
-                true_from: Position::parse(&tf)
-                    .with_context(|| format!("bad --true-from {tf:?}"))?,
-                true_until: true_until
-                    .as_deref()
-                    .map(Position::parse)
-                    .transpose()
-                    .with_context(|| format!("bad --true-until {true_until:?}"))?,
-                revealed_at: Position::parse(&ra)
-                    .with_context(|| format!("bad --revealed-at {ra:?}"))?,
-                known_by: Vec::new(),
-                provenance: Provenance::Author,
-                confidence: conf,
-                note: note.clone().unwrap_or_default(),
-                when: None,
-            };
-            p.store.insert_fact(&f)?;
-            println!("fact {} added: {} {} …", f.id, f.subject, f.predicate);
+                (None, None) => bail!("one of --object-entity or --object-literal is required"),
+                _ => {}
+            }
+            set("object_entity", a.object_entity.clone());
+            set("object", a.object_literal.clone());
+            set("true_until", a.true_until.clone());
+            set("note", a.note.clone());
+            set("confidence", Some(a.confidence.clone()));
+            let added = registry_action("canon_record_fact", Some(&a.project), args.into())?;
+            println!(
+                "fact {} {}: {} {} …",
+                added["fact"]["id"].as_str().unwrap_or_default(),
+                if added["changed"] == true {
+                    "added"
+                } else {
+                    "already there"
+                },
+                added["fact"]["subject"].as_str().unwrap_or_default(),
+                added["fact"]["predicate"].as_str().unwrap_or_default()
+            );
         }
         other => bail!("unknown canon row type {other:?} (entity|alias|fact)"),
     }
@@ -759,54 +717,4 @@ fn parse_upto(upto: Option<&str>) -> Result<Position> {
     let s =
         upto.ok_or_else(|| anyhow::anyhow!("--upto is required for reader/translator scopes"))?;
     Position::parse(s).with_context(|| format!("bad --upto {s:?}"))
-}
-
-/// Resolve an entity by ULID id, canonical name, or alias (Author scope).
-fn resolve_entity(store: &Store, name: &str) -> Result<EntityId> {
-    let by_id = EntityId::from_string(name.to_string());
-    if let Ok(Some(e)) = store.entity(&by_id, &Scope::Author) {
-        return Ok(e.id);
-    }
-    for e in store.entities(&Scope::Author, None)? {
-        if e.canonical == name {
-            return Ok(e.id);
-        }
-    }
-    for (eid, alias) in store.names_known_at(&Scope::Author)? {
-        if alias == name {
-            return Ok(eid);
-        }
-    }
-    bail!("no entity matches {name:?} (id, canonical name, or alias)")
-}
-
-/// A range side is either a chapter number (`3` — the whole chapter) or a
-/// full position (`1.3.2`). Bare chapter numbers expand to chapter bounds.
-fn parse_range_side(s: &str, is_start: bool) -> Result<Position> {
-    if !s.contains('.') {
-        let c: u32 = s.parse().with_context(|| format!("chapter number {s:?}"))?;
-        return if is_start {
-            Ok(Position::new(1, c, 1))
-        } else {
-            Ok(Position::end_of_chapter(1, c))
-        };
-    }
-    Position::parse(s).map_err(Into::into)
-}
-
-/// Reverse a zero-padded `book.chapter.scene[.para]` sort key into the
-/// (book, chapter) it belongs to, for scope bounds.
-fn parse_sort_key(key: &str) -> Result<(u16, u32)> {
-    let mut parts = key.split('.');
-    let book: u16 = parts
-        .next()
-        .unwrap_or_default()
-        .parse()
-        .context("bad sort key")?;
-    let chapter: u32 = parts
-        .next()
-        .unwrap_or_default()
-        .parse()
-        .context("bad sort key")?;
-    Ok((book, chapter))
 }

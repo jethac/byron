@@ -363,6 +363,7 @@ pub(crate) fn archive_import(
         Ok(json!({
             "entities": r.entities, "aliases": r.aliases, "facts": r.facts, "threads": r.threads,
             "markers": r.markers, "scenes": r.scenes, "plan_nodes": r.nodes, "phases": r.phases,
+            "notebook": r.notebook, "proposals": r.proposals,
         }))
     })
 }
@@ -923,12 +924,15 @@ pub(crate) fn canon_record_alias(
         })
     };
     let before = snapshot(session)?;
-    if !before.entities.iter().any(|e| e.id.as_str() == entity) {
-        return Err(ActionError::new(
-            format!("There is no entity `{entity}`."),
-            "Call canon_at to list entities, or canon_record_entity to add one.",
-        ));
-    }
+    let entity_id =
+        crate::actions_checks::resolve_entity(session, &byron_core::Scope::Author, entity)
+            .map_err(|_| {
+                ActionError::new(
+                    format!("There is no entity `{entity}`."),
+                    "Call canon_at to list entities, or canon_record_entity to add one.",
+                )
+            })?;
+    let entity = entity_id.as_str();
     // The same name for the same entity is the same alias.
     let existing = before
         .aliases

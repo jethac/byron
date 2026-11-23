@@ -22,6 +22,7 @@
 
 use std::path::Path;
 
+use crate::actions_checks as c;
 use crate::actions_project as p;
 
 use byron_formats::wire::WireFact;
@@ -374,7 +375,40 @@ fn canon_record_fact(
     };
     let subject = need("subject", "the id of an entity from canon_at")?;
     let predicate = need("predicate", "\"rank\"")?;
-    let object = need("object", "\"cadet\"")?;
+    let object = match (text(args, "object"), text(args, "object_entity")) {
+        (Some(literal), None) => FactObject::Literal(literal.to_string()),
+        (None, Some(entity)) => {
+            FactObject::Entity(c::resolve_entity(session, &Scope::Author, entity)?)
+        }
+        (Some(_), Some(_)) => {
+            return Err(ActionError::new(
+                "`object` and `object_entity` were both given.",
+                "Give `object` for a plain value such as cadet, or `object_entity` when the value is another entity, not both.",
+            ))
+        }
+        (None, None) => {
+            return Err(ActionError::new(
+                "`object` is required.",
+                "Call again with `object`, for example \"cadet\", or with `object_entity` when the value is another entity.",
+            ))
+        }
+    };
+    let object_key = match &object {
+        FactObject::Literal(literal) => literal.clone(),
+        FactObject::Entity(id) => id.as_str().to_string(),
+    };
+    let confidence = match text(args, "confidence") {
+        None => None,
+        Some("asserted") => Some(Confidence::Asserted),
+        Some("proposed") => Some(Confidence::Proposed),
+        Some("disputed") => Some(Confidence::Disputed),
+        Some(other) => {
+            return Err(ActionError::new(
+                format!("`confidence` is `{other}`."),
+                "Use asserted, proposed or disputed.",
+            ))
+        }
+    };
     let true_from = need("true_from", "\"1.1.1\"")?;
     let revealed_at = text(args, "revealed_at").unwrap_or(true_from);
     let position = |name: &str, value: &str| {
@@ -386,23 +420,27 @@ fn canon_record_fact(
         })
     };
     let snapshot = session.project.snapshot().map_err(store_error)?;
-    if !snapshot.entities.iter().any(|e| e.id.as_str() == subject) {
-        return Err(ActionError::new(
+    let subject_id = c::resolve_entity(session, &Scope::Author, subject).map_err(|_| {
+        ActionError::new(
             format!("There is no entity `{subject}`."),
-            "Call canon_at to list entities and use one of their ids as `subject`.",
-        ));
-    }
+            "Call canon_at to list entities and use an id or a name from it as `subject`, or add one with canon_record_entity.",
+        )
+    })?;
+    let subject = subject_id.as_str();
     let id = text(args, "id")
         .map(str::to_string)
-        .unwrap_or_else(|| derived_fact_id(subject, predicate, object, true_from));
+        .unwrap_or_else(|| derived_fact_id(subject, predicate, &object_key, true_from));
     let existing = snapshot.facts.iter().find(|f| f.id.as_str() == id);
     let fact = Fact {
         id: FactId::from_string(id.clone()),
         subject: EntityId::from_string(subject.to_string()),
         predicate: predicate.to_string(),
-        object: FactObject::Literal(object.to_string()),
+        object,
         true_from: position("true_from", true_from)?,
-        true_until: existing.and_then(|f| f.true_until),
+        true_until: match text(args, "true_until") {
+            Some(until) => Some(position("true_until", until)?),
+            None => existing.and_then(|f| f.true_until),
+        },
         revealed_at: position("revealed_at", revealed_at)?,
         known_by: existing.map(|f| f.known_by.clone()).unwrap_or_default(),
         provenance: match text(args, "source") {
@@ -413,8 +451,8 @@ fn canon_record_fact(
                 .map(|f| f.provenance.clone())
                 .unwrap_or(Provenance::Author),
         },
-        confidence: existing
-            .map(|f| f.confidence)
+        confidence: confidence
+            .or_else(|| existing.map(|f| f.confidence))
             .unwrap_or(Confidence::Asserted),
         note: text(args, "note")
             .map(str::to_string)
@@ -606,11 +644,14 @@ static REGISTRY: &[ActionSpec] = &[
         journey: "B-20",
         description: "Record or correct a fact about an entity, with when it becomes true, when the reader learns it, and its source. Author sessions only.",
         params: &[
-            ParamSpec { name: "subject", kind: ParamKind::String, required: true, help: "Entity id the fact is about." },
+            ParamSpec { name: "subject", kind: ParamKind::String, required: true, help: "The entity the fact is about: its id or a name." },
             ParamSpec { name: "predicate", kind: ParamKind::String, required: true, help: "What is being stated, for example rank." },
-            ParamSpec { name: "object", kind: ParamKind::String, required: true, help: "The value, for example cadet." },
+            ParamSpec { name: "object", kind: ParamKind::String, required: false, help: "The value, for example cadet. Give this or object_entity." },
+            ParamSpec { name: "object_entity", kind: ParamKind::String, required: false, help: "The value when it is another entity: its id or a name." },
             ParamSpec { name: "true_from", kind: ParamKind::String, required: true, help: "Position where it becomes true in the story (book.chapter.scene)." },
+            ParamSpec { name: "true_until", kind: ParamKind::String, required: false, help: "Position where it stops being true, if it does." },
             ParamSpec { name: "revealed_at", kind: ParamKind::String, required: false, help: "Position where the reader learns it. Defaults to true_from." },
+            ParamSpec { name: "confidence", kind: ParamKind::String, required: false, help: "asserted (default), proposed or disputed." },
             ParamSpec { name: "note", kind: ParamKind::String, required: false, help: "Source citation or note. Never leaves an Author scope." },
             ParamSpec { name: "source", kind: ParamKind::String, required: false, help: "Name of the work it was imported from, if any." },
             ParamSpec { name: "id", kind: ParamKind::String, required: false, help: "Id of an existing fact to correct. Without it the same statement always maps to the same fact." },
@@ -694,6 +735,42 @@ static REGISTRY: &[ActionSpec] = &[
         writes: true,
         aliases: &[],
         run: p::archive_import,
+    },
+    ActionSpec {
+        name: "canon_true_at",
+        title: "What is true of someone at a point in the story",
+        journey: "B-22",
+        description: "The facts true of one entity at a story position, as far as the session's scope knows them. canon_at answers what the reader knows; this answers what holds in the story at that moment.",
+        params: &[
+            ParamSpec { name: "entity", kind: ParamKind::String, required: true, help: "The entity: its id or a name this scope knows." },
+            ParamSpec { name: "at", kind: ParamKind::String, required: true, help: "Story position (book.chapter.scene)." },
+        ],
+        writes: false,
+        aliases: &["facts-at"],
+        run: c::canon_true_at,
+    },
+    ActionSpec {
+        name: "continuity_check",
+        title: "Check continuity",
+        journey: "B-35",
+        description: "Run the continuity check over the whole story or a range: names used before the reader learns them, facts that contradict, threads left open. Author sessions only. Changes nothing.",
+        params: &[
+            ParamSpec { name: "from", kind: ParamKind::String, required: false, help: "Start of the range: a chapter number or book.chapter.scene. Give with until." },
+            ParamSpec { name: "until", kind: ParamKind::String, required: false, help: "End of the range: a chapter number or book.chapter.scene." },
+        ],
+        writes: false,
+        aliases: &["check"],
+        run: c::continuity_check,
+    },
+    ActionSpec {
+        name: "kit_leak_test",
+        title: "Test that kits leak nothing",
+        journey: "B-42",
+        description: "Export a reader kit and a translator kit of the whole story to a temporary folder and verify, file by file, that nothing hidden is in them. Author sessions only. Changes nothing in the project.",
+        params: &[],
+        writes: false,
+        aliases: &["leaktest"],
+        run: c::kit_leak_test,
     },
     ActionSpec {
         name: "checkpoint_record",
@@ -854,7 +931,7 @@ static REGISTRY: &[ActionSpec] = &[
         journey: "B-21",
         description: "Record a name for an entity and the position from which the reader knows it.",
         params: &[
-            ParamSpec { name: "entity", kind: ParamKind::String, required: true, help: "Entity id." },
+            ParamSpec { name: "entity", kind: ParamKind::String, required: true, help: "The entity: its id or a name." },
             ParamSpec { name: "name", kind: ParamKind::String, required: true, help: "The name." },
             ParamSpec { name: "known_from", kind: ParamKind::String, required: true, help: "Position where the reader learns it (book.chapter.scene)." },
             ParamSpec { name: "known_until", kind: ParamKind::String, required: false, help: "Position where the name stops being used, if any." },
