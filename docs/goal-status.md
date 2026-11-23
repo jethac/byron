@@ -433,8 +433,11 @@ target's saved text and leaves the abandoned scene's saved text alone.
 - **The #92 author workflow runs as an automated test on Windows only.**
   All of its steps are in the self-test and pass on a Windows debug
   build. It has not run on Linux, on a release build, or in CI.
-- **Linux was not built or run.** Nothing in `app/` has been compiled off
-  Windows.
+- **Linux: built and self-tested locally, not yet on CI.** `app/` builds
+  on Ubuntu under WSL and the self-test passes there under a virtual
+  display (18 of 18 journeys, 26 of 26 steps, 2026-11-23). The CI job
+  `app` does the same on the runner; it has not run there yet, and the
+  runner may lack packages (it checks for them first).
 - `TDD.md` §1.0 still describes the Tauri and React stack.
 
 ### Shell gaps to raise with jethaForge

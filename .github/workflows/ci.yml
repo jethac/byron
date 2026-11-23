@@ -87,3 +87,53 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  # The Slint desktop app. It is its own Cargo workspace (app/), so the jobs
+  # above do not build it. This job builds it and runs every user-journey
+  # scenario of the self-test against the real window, on a virtual display
+  # with the software renderer (the runner has no GPU or desktop session).
+  app:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 150
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../cargo-target-app
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup-home
+    steps:
+      - uses: actions/checkout@v4
+      # Checked first, so a missing package fails in seconds and not after
+      # an hour of compiling.
+      - name: The runner can build and show a Slint window
+        run: |
+          missing=0
+          for tool in xvfb-run pkg-config; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is not installed on the runner (packages: xvfb, pkg-config)"; missing=1; }
+          done
+          if command -v pkg-config >/dev/null; then
+            for lib in fontconfig xkbcommon; do
+              pkg-config --exists "$lib" || { echo "::error::the $lib development files are not installed on the runner (packages: libfontconfig1-dev, libxkbcommon-dev)"; missing=1; }
+            done
+          fi
+          exit $missing
+      - name: Authenticate private shared-stack dependency
+        shell: bash
+        env:
+          BYRON_SHARED_STACK_READ_TOKEN: ${{ secrets.BYRON_SHARED_STACK_READ_TOKEN }}
+          BYRON_SHARED_STACK_DEPLOY_KEY: ${{ secrets.BYRON_SHARED_STACK_DEPLOY_KEY }}
+        run: bash scripts/configure-shared-stack-auth.sh
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --manifest-path app/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path app/Cargo.toml --locked -- -D warnings
+      - run: cargo build --manifest-path app/Cargo.toml --locked
+      - name: User journeys on the real window (byron-studio --selftest)
+        env:
+          SLINT_BACKEND: winit-skia-software
+        run: |
+          out="$RUNNER_TEMP/byron-selftest"
+          rm -rf "$out"
+          status=0
+          xvfb-run -a -s "-screen 0 1400x900x24" "$CARGO_TARGET_DIR/debug/byron-studio" --selftest "$out" || status=$?
+          echo "----- report -----"
+          cat "$out/report.txt" || true
+          exit $status
