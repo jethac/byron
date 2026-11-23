@@ -5804,7 +5804,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 [[package]]
 name = "tools-frontend-slint"
 version = "0.1.0"
-source = "git+https://github.com/splatterfacegames/jethaforge?rev=b5d03a5a8ba170038d487dde18328decd14b0c21#b5d03a5a8ba170038d487dde18328decd14b0c21"
+source = "git+https://github.com/splatterfacegames/jethaforge?rev=f32c66fa7da728abe58bead6c12b682ee2d779b0#f32c66fa7da728abe58bead6c12b682ee2d779b0"
 dependencies = [
  "bytemuck",
  "glam",
