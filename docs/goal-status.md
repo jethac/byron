@@ -1,32 +1,61 @@
 # Goal status: Byron lane
 
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
-covers the Byron repo only. It is kept on the working branch
-`integration/kit-reader`.
+covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-23 (step 2 under way).
+Last updated: 2026-11-24 (agent actions in the app; step 2 continues).
 
 ## Resume here
 
-- **Branches:** PR #103 (steps 0 and 4) is merged to `main` as `bec0123`.
-  Step 2 continues on `slint/port`.
+- **Main** is ahead of everything else; there is no long-lived branch.
+  Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
+  action registry, the MCP server), #112 (the cross-app scenario and the
+  last CLI commands onto the registry), and the PR that carries this
+  update (actions in the desktop app).
 - **Merging:** Jetha's standing authorization (2026-11-23, relayed by the
   coordinator): merge your own PRs when the local gates pass, with the
-  gate results in the PR or merge commit. No force-push to main.
-- **Peers:** messages go through `SendMessage` (the agent bus was dropped,
-  because all lanes shared one bus session). `main` is the coordinator.
-  The agent-bus reclaim token for the name `byron` on topic `6cd9e12930`
-  was `9152ab52bb914878b65aa7d32583b0d8`; it is not in use.
-- **Rules:** branches and PRs are fine. Merging to main, force-pushing,
-  deleting remote branches, closing or transferring issues, and changing
-  repo settings each need the coordinator's OK. The git remote URL stays as
-  it is.
-- **Build output:** `CARGO_TARGET_DIR=D:/build-cache/byron-target`. The B:
-  drive had 21 GB free, which a Tauri debug build does not fit in.
-- **Waiting on:** `gnome-keyring` on the CI runner (`sg-byron`, machine
-  `stadia-testbed`), which the keychain test needs. Until it is installed
-  the Rust CI job stops at its first step.
-- **Slint build output:** `CARGO_TARGET_DIR=D:/build-cache/byron-slint-target`.
+  gate results in the PR or merge commit; close issues the merged work
+  completes, with evidence. No force-push to main. The git remote URL
+  stays as it is.
+- **Peers:** messages go through `SendMessage`. `main` is the coordinator.
+  The Housecat lane changed hands on 2026-11-24; its address is
+  `a1c40e0685f8d4bbe`.
+- **Build output stays off B:.** Root workspace
+  `D:/build-cache/byron-target`, the Slint app
+  `D:/build-cache/byron-slint-target` (set by untracked
+  `.cargo/config.toml` files). Under WSL set
+  `CARGO_TARGET_DIR=/mnt/d/build-cache/byron-linux-target`.
+- **Waiting on Jetha:** `xvfb` and `gnome-keyring` on the CI runner
+  (`sg-byron`, machine `stadia-testbed`). Until they are installed the
+  `rust` and `app` CI jobs stop at their first step. Linux CI has never
+  passed.
+- **Waiting on the Housecat lane:** a Housecat CI job that runs Byron's
+  cross-app test (it pins a Byron commit), and its `kit_segment_list` and
+  `kit_record_list` tools, after which the test should use them.
+- **Next, in order:** re-pin `app/` to jethaForge main `085e26f` (Slint
+  `53d838e`; it adds editor marks, find and replace, `Announcement`);
+  NVDA steps; then the panels in the order the coordinator gave: Ledger
+  and bunnies (B-29, B-30), markers (B-16, B-31), notebook (B-18), aliases
+  and the Reader-position preview (B-21, B-22), wider fact form (B-20),
+  Map and plan context (B-17, B-32), checker queue (B-35), voice phases
+  (B-34), canon sidebar and early-name warning (B-14, B-15), settings
+  (B-47), docking (B-49). The Story Lines map (B-33) waits for the Map.
+
+## Agents: one registry for the palette, the command line and MCP
+
+Reference: `docs/agents.md`.
+
+| What | Evidence |
+|---|---|
+| `byron_app::actions`: 28 actions, each with a name after its journey, a parameter list, a dry run if it writes, idempotent writes, and errors that say what to do next. `byron actions`, `byron do` and `byron mcp` read it. | `cargo test -p byron-app --test actions --locked`: 10 passed (2026-11-24). |
+| A-04: nothing past a session's scope comes back from any read tool, for every bound of a 12-chapter series; an entity is found by a name only where the scope knows it. The store's scope property tests also run through the tools. | Same suite, and `scope_properties_mcp.rs`. |
+| Every older command (`init`, `import`, `canon add`, `canon sync`, `facts-at`, `kit export`, `kit diff`, `check`, `leaktest`, `publish`) runs a registry action. The command line has no canon or kit code of its own. | `crates/byron-cli/tests/cli_smoke.rs` passes unchanged. |
+| A-05: X-01, X-02 and X-03 driven across `byron mcp` and Housecat's `housecat-headless mcp`, tools only. | `HOUSECAT_HEADLESS=... cargo test -p byron-cli --test cross_app_mcp -- --ignored`: 1 passed on Windows against Housecat master `37c8b73` (2026-11-24). Not run on Linux, not in CI. |
+| The desktop app: every registry action is in Ctrl+K and an Actions menu, generated from the registry. An action that needs parameters opens a form built from its parameter list, with Preview for writes. `Workspace::run_action` calls the same `actions::call` as `byron do` and MCP. | `cargo test -p byron-app --test workspace --locked`: 43 passed. Self-test steps 27 to 31: the palette runs the continuity check and `byron do` returns the same JSON. |
+
+Not done here: the panels still call the workspace's own methods and not
+the actions; the action form is text fields and a JSON result; no action
+yet for threads and ideas, markers, the plan or voice phases.
 
 ## Step 0: housekeeping
 
@@ -379,8 +408,9 @@ and any UI for kit records and notes (CLI only,
 
 ### Still open in step 4
 
-- The cross-repo run in CI. Housecat's CI needs read access to this
-  private repository, and Byron's CI needs its own secret first.
+- The cross-repo run in CI. The scenario exists
+  (`crates/byron-cli/tests/cross_app_mcp.rs`) and passes on Windows. The
+  Housecat lane will host the CI run, pinning a Byron commit.
 
 ## Step 2: port to the Slint shell
 
@@ -449,7 +479,24 @@ spike already listed (undo history cleared when text is set from code, no
 click on a mark, no spell check or find) are in `docs/slint-port.md` with
 Byron's plan for each.
 
-## Gate runs on this branch
+## Latest gate run (2026-11-24, Windows 11)
+
+On the branch `ax/workspace-actions`, before it merged.
+
+| Gate | Command | Result |
+|---|---|---|
+| Format | `cargo fmt --all -- --check`, and the same in `app/` | clean |
+| Rust tests | `cargo test --workspace --locked` | 458 passed, 0 failed, 2 ignored |
+| Cross-app | `cargo test -p byron-cli --test cross_app_mcp --locked -- --ignored` with `HOUSECAT_HEADLESS` set | 1 passed |
+| Clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` | clean |
+| App clippy | `cargo clippy --locked -- -D warnings` in `app/` | clean |
+| Self-test | `byron-studio.exe --selftest <dir>` with `BYRON_CLI` set | 23 of 23 journeys, 31 of 31 steps |
+
+Not run in this pass: the frontend gates (no frontend file changed), any
+Linux build, a release build.
+
+## Gate runs on the first branch (2026-11-23)
+
 
 Run on Windows 11 on 2026-11-23 against the working tree that became the
 branch's first four commits, with

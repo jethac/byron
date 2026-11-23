@@ -146,6 +146,11 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-04"],         // 24 Markdown chapters in
     &["B-46"],         // 25 author archive to another machine
     &["B-46"],         // 26 scoped kit refused as a project move
+    &["A-01", "A-06"], // 27 an action's form previews, then runs
+    &["A-01"],         // 28 Ctrl+K opens the palette
+    &["A-01"],         // 29 the palette finds an action by typing
+    &["A-01", "B-35"], // 30 the palette runs the continuity check
+    &["A-02", "A-03"], // 31 `byron do` returns the same result
 ];
 
 /// One line per journey, for the report and the docs.
@@ -168,6 +173,11 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-45", "Publish the manuscript"),
     ("B-46", "Move my project between machines"),
     ("B-48", "Keyboard, Japanese input and screen reader"),
+    ("B-35", "Check continuity before I publish"),
+    ("A-01", "Do anything from the keyboard"),
+    ("A-02", "Script a whole job from the command line"),
+    ("A-03", "Let an agent work through MCP"),
+    ("A-06", "Preview before an agent changes anything"),
 ];
 
 const STEPS: &[Step] = &[
@@ -1237,6 +1247,184 @@ const STEPS: &[Step] = &[
             Ok("refused; project unchanged".into())
         },
     ),
+    (
+        "an action with parameters previews and then runs from its form",
+        |app, _| {
+            // The palette entry for an action opens a form built from the
+            // registry. Record a name the reader learns late, which the
+            // prose already uses: the continuity check must find it.
+            let (entity, aliases_before) = {
+                let ws = app.workspace.borrow();
+                let snapshot = ws.snapshot().ok_or("no project open")?;
+                let entity = snapshot.entities.first().ok_or("no entity in canon")?;
+                (entity.canonical.clone(), snapshot.aliases.len())
+            };
+            app.open_action("canon_record_alias");
+            check(
+                app.window.get_view() == "action"
+                    && app.window.get_action_name() == "canon_record_alias",
+                "the form did not open",
+            )?;
+            let fields = app.window.get_action_fields();
+            check(
+                fields.row_count() == 5,
+                "the form does not show the action's parameters",
+            )?;
+            for (name, value) in [
+                ("entity", entity.as_str()),
+                ("name", "harbour"),
+                ("known_from", "9.9.1"),
+            ] {
+                let index = fields
+                    .iter()
+                    .position(|field| field.name == name)
+                    .ok_or_else(|| format!("no field {name}"))?;
+                app.window
+                    .invoke_action_field_edited(index as i32, value.into());
+            }
+            app.window.invoke_submit_action(true);
+            let preview: serde_json::Value = serde_json::from_str(&app.window.get_action_result())
+                .map_err(|e| format!("preview is not JSON: {e}"))?;
+            check(
+                preview["dry_run"] == true && preview["changed"] == true,
+                format!("preview said {preview}"),
+            )?;
+            let aliases = |app: &App| {
+                app.workspace
+                    .borrow()
+                    .snapshot()
+                    .map(|s| s.aliases.len())
+                    .unwrap_or_default()
+            };
+            check(
+                aliases(app) == aliases_before,
+                "the preview recorded the name",
+            )?;
+            app.window.invoke_submit_action(false);
+            check(
+                app.window.get_action_error() == "",
+                format!("the action failed: {}", app.window.get_action_error()),
+            )?;
+            check(
+                aliases(app) == aliases_before + 1,
+                "the name was not recorded",
+            )?;
+            app.window.invoke_close_action();
+            check(
+                app.window.get_view() == "desk",
+                "closing the form left it up",
+            )?;
+            Ok(format!("\"harbour\" recorded for {entity} from 9.9.1"))
+        },
+    ),
+    ("Ctrl+K opens the command palette", |app, _| {
+        if !app
+            .window
+            .global::<crate::ShellCommands>()
+            .get_palette_open()
+        {
+            press(app, slint::platform::Key::Control, Some('k'));
+        }
+        check(
+            app.window
+                .global::<crate::ShellCommands>()
+                .get_palette_open(),
+            format!("{WAIT}the palette is not open"),
+        )?;
+        Ok("palette open".into())
+    }),
+    (
+        "typing in the palette finds an action by its name",
+        |app, _| {
+            type_text(app, "continuity");
+            let commands = app.window.global::<crate::ShellCommands>();
+            let matching: Vec<String> = commands
+                .get_actions()
+                .iter()
+                .filter(|action| action.label.to_lowercase().contains("continuity"))
+                .map(|action| action.label.to_string())
+                .collect();
+            check(
+                matching == ["Check continuity"],
+                format!("palette actions matching: {matching:?}"),
+            )?;
+            Ok("Check continuity".into())
+        },
+    ),
+    (
+        "Enter in the palette runs the continuity check",
+        |app, _| {
+            if app
+                .window
+                .global::<crate::ShellCommands>()
+                .get_palette_open()
+            {
+                press(app, slint::platform::Key::DownArrow, None);
+                press(app, slint::platform::Key::Return, None);
+            }
+            check(
+                app.window.get_action_name() == "continuity_check" && app.window.get_action_ran(),
+                format!(
+                    "{WAIT}the action has not run (view {})",
+                    app.window.get_view()
+                ),
+            )?;
+            check(
+                !app.window
+                    .global::<crate::ShellCommands>()
+                    .get_palette_open(),
+                "the palette stayed open",
+            )?;
+            check(app.window.get_view() == "action", "the result is not shown")?;
+            let result: serde_json::Value = serde_json::from_str(&app.window.get_action_result())
+                .map_err(|e| format!("the result is not JSON: {e}"))?;
+            let findings = result["findings"].to_string();
+            check(
+                result["count"].as_u64().unwrap_or_default() >= 1
+                    && findings.contains("early_reveal")
+                    && findings.contains("harbour"),
+                format!("the check did not find the early name: {result}"),
+            )?;
+            Ok(format!(
+                "{} finding(s), early_reveal of \"harbour\"",
+                result["count"]
+            ))
+        },
+    ),
+    ("`byron do` returns what the palette returned", |app, _| {
+        // The same registry action, run by the command line in another
+        // process on the same project.
+        let cli = std::env::var("BYRON_CLI")
+            .map_err(|_| "set BYRON_CLI to the built `byron` command-line binary".to_string())?;
+        let project = app
+            .workspace
+            .borrow()
+            .project_path()
+            .ok_or("no project open")?
+            .to_string();
+        let shown: serde_json::Value = serde_json::from_str(&app.window.get_action_result())
+            .map_err(|e| format!("the shown result is not JSON: {e}"))?;
+        let output = std::process::Command::new(&cli)
+            .args(["do", "continuity_check", "--project", &project])
+            .output()
+            .map_err(|e| format!("could not run {cli}: {e}"))?;
+        check(
+            output.status.success(),
+            format!(
+                "byron do failed: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        )?;
+        let from_cli: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|e| format!("byron do did not print JSON: {e}"))?;
+        check(
+            from_cli == shown,
+            format!("the command line said {from_cli}, the window shows {shown}"),
+        )?;
+        app.window.invoke_close_action();
+        Ok(format!("identical: {} finding(s)", from_cli["count"]))
+    }),
 ];
 
 fn screenshot(app: &App, dir: &Path, name: &str) -> Result<(), String> {

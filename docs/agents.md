@@ -128,6 +128,31 @@ cannot read what has not been revealed, whatever it is asked.
   Not covered, because no tool exposes them: retrieval packs, and a
   Drafter session with planted facts.
 
+## In the desktop app
+
+The Slint app's command palette (Ctrl+K) and its Actions menu list every
+action in the registry, by the registry's title, and find it by its name,
+its old names and its journey id. `app/src/main.rs` builds those entries
+in a loop over `byron_app::actions::registry()`; nothing is written per
+action.
+
+Choosing an action calls `Workspace::open_action`. An action that only
+reads and needs no parameter runs at once. Any other opens a form with one
+field per parameter, built from the registry's parameter list; an action
+that writes has Preview (the dry run) beside Run. `Workspace::run_action`
+lends the open project to an Author `AgentSession` and calls
+`actions::call`, the same function `byron do` and the MCP server call.
+Before a write it saves the scene being edited, and afterwards the panels
+show the project as the action left it.
+
+Tests: `crates/byron-app/tests/workspace.rs` (an action run in the
+workspace returns what an agent's session returns; every registry action
+opens a form; a form previews, then runs; a write saves the draft first).
+The app's self-test opens the palette with Ctrl+K, types, runs the
+continuity check with Enter, and then runs `byron do continuity_check` in
+another process on the same project and requires the same JSON (A-01,
+A-02, A-03, B-35). It needs `BYRON_CLI` set to the built `byron` binary.
+
 ## The round trip across both apps (A-05)
 
 `crates/byron-cli/tests/cross_app_mcp.rs` starts `byron mcp` and Housecat's
@@ -162,8 +187,12 @@ own.
 
 - Ship journeys with no action yet are the ones whose panel is not built
   either: threads and ideas, markers, the plan, voice phases.
-- The Slint app's palette and menus are still written by hand in
-  `app/src/main.rs`. They do not read the registry.
+- The panels (Desk, Checkpoints, Kits, Canon, Returns) still call the
+  workspace's own methods, which sit beside the actions and not on top of
+  them. Only what is started from the palette or the Actions menu runs a
+  registry action.
+- The action form shows every parameter as a text field and the result as
+  JSON. It has no pickers for folders, scenes or entities.
 - No MCP scenario runs in the app's `--selftest`.
 - The cross-app round trip (A-05) runs only where a built Housecat is
   given, so it is not in CI yet. See below.

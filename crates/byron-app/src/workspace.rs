@@ -96,6 +96,28 @@ pub struct Workspace {
     kits: Kits,
     divergences: Divergences,
     returns: TranslatorReturns,
+    last_action: Option<ActionOutcome>,
+    action_form: Option<ActionForm>,
+}
+
+/// An action chosen from the palette, with what the author has typed for
+/// each of its parameters so far. The fields are the registry's parameter
+/// list for that action, in order; nothing about the form is written by
+/// hand per action.
+#[derive(Clone)]
+pub struct ActionForm {
+    pub action: &'static crate::actions::ActionSpec,
+    /// One text value per parameter of `action`, empty when not given.
+    pub values: Vec<String>,
+}
+
+/// What the last action run from the palette or a menu returned.
+#[derive(Debug, Clone)]
+pub struct ActionOutcome {
+    /// The action's registry name.
+    pub name: String,
+    pub title: String,
+    pub result: Result<serde_json::Value, crate::actions::ActionError>,
 }
 
 /// The translator-returns review: notes a translator sent back about a
@@ -221,7 +243,171 @@ impl Workspace {
             kits: Kits::default(),
             divergences: Divergences::default(),
             returns: TranslatorReturns::default(),
+            last_action: None,
+            action_form: None,
         }
+    }
+
+    // ------------------------------------------------------------ actions
+
+    /// Run an action from the registry on the open project, as the author.
+    /// This is the same call `byron do` and the MCP server make. A write is
+    /// run on saved prose: unsaved text in the editor is saved first, and
+    /// afterwards every panel shows the project as the action left it.
+    pub fn run_action(
+        &mut self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, crate::actions::ActionError> {
+        use crate::actions::{self, ActionError};
+        let Some(spec) = actions::find(name) else {
+            // Let the registry word the refusal, with its list of names.
+            return self.studio.author_action(name, args);
+        };
+        let dry_run = args.get("dry_run") == Some(&serde_json::Value::Bool(true));
+        let changes = spec.writes && !dry_run;
+        if changes {
+            self.ensure_saved().map_err(|error| {
+                ActionError::new(
+                    format!("The scene being edited could not be saved first: {error}"),
+                    "Nothing was run. Fix the save, then run the action again.",
+                )
+            })?;
+        }
+        let result = self.studio.author_action(spec.name, args);
+        if changes {
+            if let Ok(snapshot) = session::get_snapshot(&self.studio) {
+                self.hydrate(snapshot);
+            }
+            // The scene on the desk may have been rewritten or removed.
+            if let Some(id) = self.desk.active_scene.clone() {
+                match self.scene(&id).cloned() {
+                    Some(scene) if scene.text != self.desk.saved_text => self.load_scene(scene),
+                    Some(_) => {}
+                    None => self.desk = Desk::default(),
+                }
+            }
+            self.refresh_checkpoints();
+            self.refresh_translator_notes();
+        }
+        self.last_action = Some(ActionOutcome {
+            name: spec.name.to_string(),
+            title: spec.title.to_string(),
+            result: result.clone(),
+        });
+        result
+    }
+
+    /// Choose an action, as the palette does. An action that only reads
+    /// and needs no parameter runs at once, and its form stays up to narrow
+    /// the question and run again. Any other opens its form, which
+    /// [`Workspace::submit_action`] runs.
+    pub fn open_action(&mut self, name: &str) -> Result<(), crate::actions::ActionError> {
+        let Some(spec) = crate::actions::find(name) else {
+            return self
+                .studio
+                .author_action(name, &serde_json::json!({}))
+                .map(|_| ());
+        };
+        self.last_action = None;
+        self.action_form = Some(ActionForm {
+            action: spec,
+            values: vec![String::new(); spec.params.len()],
+        });
+        if !spec.writes && spec.params.iter().all(|param| !param.required) {
+            // A refusal is this action's outcome, shown in the form.
+            let _ = self.submit_action(false);
+        }
+        Ok(())
+    }
+
+    pub fn action_form(&self) -> Option<&ActionForm> {
+        self.action_form.as_ref()
+    }
+
+    /// Type into the form's field for parameter `index`.
+    pub fn set_action_value(&mut self, index: usize, value: &str) {
+        if let Some(slot) = self
+            .action_form
+            .as_mut()
+            .and_then(|form| form.values.get_mut(index))
+        {
+            *slot = value.to_string();
+        }
+    }
+
+    /// Run the open form's action with what was typed. Empty fields are
+    /// left out. For an action that writes, `dry_run` previews it.
+    pub fn submit_action(
+        &mut self,
+        dry_run: bool,
+    ) -> Result<serde_json::Value, crate::actions::ActionError> {
+        use crate::actions::{ActionError, ParamKind};
+        let Some(form) = self.action_form.clone() else {
+            return Err(ActionError::new(
+                "No action is chosen.",
+                "Choose an action from the palette (Ctrl+K) first.",
+            ));
+        };
+        let mut args = serde_json::Map::new();
+        let mut refused = None;
+        for (param, value) in form.action.params.iter().zip(&form.values) {
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            let parsed = match param.kind {
+                ParamKind::String => Some(serde_json::Value::String(value.to_string())),
+                ParamKind::Integer => value.parse::<i64>().ok().map(serde_json::Value::from),
+                ParamKind::Boolean => match value.to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "1" => Some(serde_json::Value::Bool(true)),
+                    "false" | "no" | "0" => Some(serde_json::Value::Bool(false)),
+                    _ => None,
+                },
+            };
+            match parsed {
+                Some(parsed) => {
+                    args.insert(param.name.to_string(), parsed);
+                }
+                None => {
+                    refused = Some(ActionError::new(
+                        format!("`{}` is `{value}`.", param.name),
+                        match param.kind {
+                            ParamKind::Integer => "Type a whole number, for example 3.",
+                            _ => "Type yes or no.",
+                        },
+                    ));
+                    break;
+                }
+            }
+        }
+        if let Some(error) = refused {
+            self.last_action = Some(ActionOutcome {
+                name: form.action.name.to_string(),
+                title: form.action.title.to_string(),
+                result: Err(error.clone()),
+            });
+            return Err(error);
+        }
+        if dry_run && form.action.writes {
+            args.insert("dry_run".to_string(), serde_json::Value::Bool(true));
+        }
+        self.run_action(form.action.name, &serde_json::Value::Object(args))
+    }
+
+    /// Close the action form and forget its outcome.
+    pub fn close_action(&mut self) {
+        self.action_form = None;
+        self.last_action = None;
+    }
+
+    /// The outcome of the last [`Workspace::run_action`], until dismissed.
+    pub fn last_action(&self) -> Option<&ActionOutcome> {
+        self.last_action.as_ref()
+    }
+
+    pub fn dismiss_action(&mut self) {
+        self.last_action = None;
     }
 
     pub fn studio(&self) -> &StudioState {
