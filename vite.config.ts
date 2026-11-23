@@ -28,6 +28,10 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
     setupFiles: ['./src/test/setup.ts'],
+    // The App launcher tests render the whole shell and take 3 to 5 s on a
+    // machine that is also compiling Rust (the CI runner runs both jobs at
+    // once). The default 5 s limit made two of them time out there.
+    testTimeout: 20000,
   },
   build: {
     // Tauri uses Chromium on Windows and WebKit on macOS and Linux

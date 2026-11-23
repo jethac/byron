@@ -15,6 +15,11 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/../cargo-target
+      # A toolchain directory of this repository's own, kept beside the
+      # checkout like the target dir. The runner's shared ~/.rustup is used
+      # by other projects, and a half-removed target there
+      # (rust-std-thumbv6m-none-eabi) made every toolchain install fail.
+      RUSTUP_HOME: ${{ github.workspace }}/../rustup-home
     steps:
       - uses: actions/checkout@v4
       - name: Authenticate private shared-stack dependency
