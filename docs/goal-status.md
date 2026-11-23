@@ -89,8 +89,9 @@ on main.
 All 101 open issues were judged against their own "Done when" line, reading
 `origin/main` `58b4bee` and the delivery evidence on #92, #97 and #102. The
 pass was read-only and did not run the tests it cites; the gate results
-below are the runs that happened. Jetha approved the first two rows and the third-from-last on 2026-11-23,
-relayed by the coordinator, and they were carried out the same day (see
+below are the runs that happened. Jetha approved closing the first two rows and rewriting the three
+superseded issues on 2026-11-23, relayed by the coordinator. That was done
+the same day (see
 "Issue actions taken" below).
 
 | Verdict | Count | Issues |
