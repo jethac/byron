@@ -393,11 +393,13 @@ merged) and the `jethac/slint` fork at `f40541c`.
 | What | Evidence |
 |---|---|
 | The five Tauri command modules moved into a shell-free crate, `crates/byron-app`. The code is moved, not rewritten; `src-tauri` keeps its 50 commands as generated one-line adapters. | After the move, on Windows: `cargo test --workspace --locked` 402 passed, 0 failed, 1 ignored; the 66 `src-tauri` integration tests run unchanged against `byron-app`; clippy clean. |
-| `byron_app::workspace`: the snapshot and the Desk editor state machine in Rust (save and retry, unsaved-work guards, discard-and-switch, draft journal, recovery offers). | `cargo test -p byron-app --test workspace --locked`: 30 passed. They carry 69 of the frontend tests, each named in a doc comment. |
+| `byron_app::workspace`: the snapshot and the Desk editor state machine in Rust (save and retry, unsaved-work guards, discard-and-switch, draft journal, recovery offers). | `cargo test -p byron-app --test workspace --locked`: 35 passed. They carry 91 of the frontend tests, each named in a doc comment. |
+| Canon (entities, cited facts, edit in place), the fix-it fork and the divergence review, in the model and as a panel on Ctrl+4. Kit bounds by scene or chapter with a preview. | Five of those 35 tests; self-test steps 14 and 17 to 19. |
+| Real Japanese IME on the Desk, through the jethaForge harness. | 17 of 17 checks, 2026-11-23; `app/checks/README.md`. |
 | Kits and publishing: scoped export, kit diff, Markdown / HTML / DOCX, import; a panel on Ctrl+3. File operations save unsaved prose first, as the React guard did. | Six of those 30 tests; self-test steps 14 to 16. |
 | Checkpoints: history, record, pending changes, restore as a copy, in the model and as a panel (Ctrl+2). | Four of those 25 tests; self-test steps 11 to 13. |
 | Found while porting: the pending-changes patch had no `+`/`-` markers, so added and removed lines looked the same. `byron-git` puts them back. | `checkpoints_record_saved_state_and_list_newest_first` asserts both. |
-| `app/`: the Slint application (own Cargo workspace). Launcher (create, open), scene list, add scene, `ProseEditor`, save by button and Ctrl+S, the three notices, close guard. | `cargo build --manifest-path app/Cargo.toml` and `cargo clippy` clean on Windows. `byron-studio.exe --selftest <dir>`: 16 of 16 steps pass, driving the real window with real key events. Pinned to jethaForge main `f32c66f` since PR 66 merged. |
+| `app/`: the Slint application (own Cargo workspace). Launcher (create, open), scene list, add scene, `ProseEditor`, save by button and Ctrl+S, the three notices, close guard. | `cargo build --manifest-path app/Cargo.toml` and `cargo clippy` clean on Windows. `byron-studio.exe --selftest <dir>`: 19 of 19 steps pass, driving the real window with real key events. Pinned to jethaForge main `f32c66f` since PR 66 merged. |
 
 The self-test's ten steps: launcher shown; create a fix-it project; a scene
 at chapter 0 refused; two scenes listed in reading order; typing (including
@@ -410,13 +412,12 @@ target's saved text and leaves the abandoned scene's saved text alone.
 
 ### Not done
 
-- **336 of the 435 frontend tests are not ported** (69 ported; 30 do not
+- **304 of the 435 frontend tests are not ported** (91 ported; 40 do not
   apply, because calls are synchronous now; the table and the reasons are
   in `docs/slint-port.md`).
-- **Every panel except the Desk, Checkpoints and Kits**: Canon, Ledger,
-  Map, Queue, Providers, translator returns, divergences, markers, plan
-  context, docking. Their services are in `byron-app`; their UI state has
-  no Rust model yet.
+- **Panels not built**: Ledger, Map, Queue, Providers, translator returns,
+  markers, plan context, docking; and in Canon, aliases, entity editing
+  and the Reader-position preview. Their services are in `byron-app`.
 - **One editor per scene, not per scene section.** The coordinator asked
   for one `ProseEditor` per scene section, because typing slows past about
   2,000 words in one editor (9 ms per key at 2,000 words, 95 at 12,000).
@@ -424,9 +425,9 @@ target's saved text and leaves the abandoned scene's saved text alone.
   lag. Sectioning changes how selection, markers and save map onto the
   text, and is on the #104 list. Marks are not drawn yet, so there is no
   re-marking to debounce.
-- **The synthetic author workflow from #92 was not rerun.** Most of it
-  needs panels that are not ported. The self-test is a machine driving the
-  window, not a person using a release build.
+- **The #92 author workflow runs as an automated test on Windows only.**
+  All of its steps are in the self-test and pass on a Windows debug
+  build. It has not run on Linux, on a release build, or in CI.
 - **Linux was not built or run.** Nothing in `app/` has been compiled off
   Windows.
 - `TDD.md` §1.0 still describes the Tauri and React stack.

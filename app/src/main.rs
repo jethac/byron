@@ -27,7 +27,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use byron_app::recovery::DraftJournalState;
-use byron_app::workspace::{KitBound, SaveState, Workspace};
+use byron_app::workspace::{FactInput, KitBound, SaveState, Workspace};
+use byron_studio::{DivergenceKind, EntityKind, Fact, FactObject, Provenance};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tools_frontend_slint::toasts::ToastManager;
 use tools_frontend_slint::{Action, Commands, Menu, MenuItem, ShellWindow, ThemeName};
@@ -174,6 +175,8 @@ impl App {
                 .unwrap_or_default()
                 .into(),
         );
+        self.sync_canon(&ws);
+
         // Kit bound: the scene choices, and what the export would contain.
         let options: Vec<SelectOption> = ws
             .scenes()
@@ -268,6 +271,156 @@ impl App {
             .start(TimerMode::SingleShot, JOURNAL_DEBOUNCE, flush_callback());
     }
 
+    /// Canon rows, entity choices and the divergence review.
+    fn sync_canon(&self, ws: &Workspace) {
+        let w = &self.window;
+        let Some(snapshot) = ws.snapshot() else {
+            w.set_facts(ModelRc::new(VecModel::from(Vec::<FactRow>::new())));
+            w.set_is_fix_it(false);
+            return;
+        };
+        let name = |id: &str| {
+            snapshot
+                .entities
+                .iter()
+                .find(|e| e.id.as_str() == id)
+                .map(|e| e.canonical.clone())
+                .unwrap_or_else(|| id.to_string())
+        };
+        let statement = |fact: &Fact| {
+            let object = match &fact.object {
+                FactObject::Literal(text) => text.clone(),
+                FactObject::Entity(id) => name(id.as_str()),
+            };
+            format!(
+                "{} · {} · {object}",
+                name(fact.subject.as_str()),
+                fact.predicate
+            )
+        };
+        let options: Vec<SelectOption> = snapshot
+            .entities
+            .iter()
+            .map(|e| SelectOption {
+                value: e.id.as_str().into(),
+                label: e.canonical.as_str().into(),
+                enabled: true,
+            })
+            .collect();
+        if !options.iter().any(|o| o.value == w.get_fact_subject()) {
+            w.set_fact_subject(options.first().map(|o| o.value.clone()).unwrap_or_default());
+        }
+        w.set_entity_options(ModelRc::new(VecModel::from(options)));
+        let rows: Vec<FactRow> = snapshot
+            .facts
+            .iter()
+            .map(|fact| {
+                let provenance = match &fact.provenance {
+                    Provenance::Author => "authored".to_string(),
+                    Provenance::Imported { source } => format!("imported from {source}"),
+                    Provenance::Extracted { model, .. } => format!("extracted by {model}"),
+                };
+                let until = fact
+                    .true_until
+                    .map(|p| format!(" until {p}"))
+                    .unwrap_or_default();
+                FactRow {
+                    id: fact.id.as_str().into(),
+                    statement: statement(fact).into(),
+                    detail: format!(
+                        "true from {}{until} · revealed at {} · {provenance}",
+                        fact.true_from, fact.revealed_at
+                    )
+                    .into(),
+                    note: fact.note.as_str().into(),
+                }
+            })
+            .collect();
+        w.set_facts(ModelRc::new(VecModel::from(rows)));
+
+        w.set_is_fix_it(ws.is_fix_it());
+        let review = ws.divergences();
+        w.set_divergence_error(review.error.as_deref().unwrap_or_default().into());
+        w.set_divergence_loaded(review.report.is_some());
+        w.set_reference_title(
+            review
+                .report
+                .as_ref()
+                .map(|r| r.source_title.clone())
+                .or_else(|| snapshot.project.source_path.clone())
+                .unwrap_or_default()
+                .into(),
+        );
+        let side = |fact: &Option<Fact>, labels: &Option<byron_studio::DivergenceFactLabels>| match (
+            fact, labels,
+        ) {
+            (Some(fact), Some(labels)) => {
+                let object = match &fact.object {
+                    FactObject::Literal(text) => text.clone(),
+                    FactObject::Entity(id) => labels
+                        .object_entity
+                        .clone()
+                        .unwrap_or_else(|| id.as_str().to_string()),
+                };
+                format!("{} · {} · {object}", labels.subject, fact.predicate)
+            }
+            (Some(fact), None) => statement(fact),
+            (None, _) => "(absent)".to_string(),
+        };
+        let rows: Vec<DivergenceRowView> = review
+            .report
+            .iter()
+            .flat_map(|report| report.rows.iter())
+            .map(|row| DivergenceRowView {
+                fact_id: row.fact_id.as_str().into(),
+                kind: match row.kind {
+                    DivergenceKind::Unchanged => "Unchanged",
+                    DivergenceKind::Added => "Added",
+                    DivergenceKind::Removed => "Removed",
+                    DivergenceKind::Changed => "Changed",
+                }
+                .into(),
+                source: side(&row.source, &row.source_labels).into(),
+                working: side(&row.working, &row.working_labels).into(),
+                source_note: row
+                    .source
+                    .as_ref()
+                    .map(|f| f.note.clone())
+                    .unwrap_or_default()
+                    .into(),
+                decision: row
+                    .decision
+                    .as_ref()
+                    .map(|d| {
+                        let verdict = if d.status == "accepted" {
+                            "Intentional"
+                        } else {
+                            "Not intentional"
+                        };
+                        let stale = if d.stale {
+                            " (out of date: the fact changed since)"
+                        } else {
+                            ""
+                        };
+                        format!("{verdict}: {}{stale}", d.reason)
+                    })
+                    .unwrap_or_default()
+                    .into(),
+                stale: row.decision.as_ref().is_some_and(|d| d.stale),
+            })
+            .collect();
+        if !rows.iter().any(|r| r.fact_id == w.get_divergence_fact()) {
+            w.set_divergence_fact(SharedString::default());
+        }
+        w.set_divergences(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn canon_done(&self, result: Result<(), String>) {
+        self.window
+            .set_canon_error(result.err().unwrap_or_default().into());
+        self.sync();
+    }
+
     /// The kit bound as entered in the Kits panel.
     fn kit_bound(&self) -> KitBound {
         let w = &self.window;
@@ -301,6 +454,12 @@ impl App {
             Ok(()) => {
                 self.window.set_launcher_error(SharedString::default());
                 self.window.set_scene_error(SharedString::default());
+                self.sync();
+                // The control that was focused (a launcher field or button)
+                // is gone now. Without a focused item the window receives no
+                // keys, so the shell's shortcuts would be dead until a click.
+                self.window.invoke_focus_workspace();
+                return;
             }
             Err(error) if error_into_launcher => self.window.set_launcher_error(error.into()),
             Err(error) => {
@@ -388,6 +547,13 @@ fn commands() -> Rc<Commands> {
             "Go",
             |app| app.window.set_view("kits".into()),
         ),
+        action(
+            "go.canon",
+            "Show Canon and the divergence review",
+            Some("Ctrl 4"),
+            "Go",
+            |app| app.window.set_view("canon".into()),
+        ),
     ];
     Rc::new(Commands::new(
         actions,
@@ -405,6 +571,7 @@ fn commands() -> Rc<Commands> {
                     MenuItem::of("go.desk"),
                     MenuItem::of("go.checkpoints"),
                     MenuItem::of("go.kits"),
+                    MenuItem::of("go.canon"),
                     MenuItem::of("go.editor"),
                 ],
             ),
@@ -501,6 +668,120 @@ fn wire(app: &Rc<App>) {
         })
     });
     w.on_kit_bound_changed(|| with_app(App::sync));
+
+    w.on_add_entity(|name, kind| {
+        with_app(|app| {
+            let kind = match kind.as_str() {
+                "place" => EntityKind::Place,
+                "object" => EntityKind::Object,
+                "faction" => EntityKind::Faction,
+                "concept" => EntityKind::Concept,
+                "rule" => EntityKind::Rule,
+                _ => EntityKind::Character,
+            };
+            let result = app
+                .workspace
+                .borrow_mut()
+                .save_entity(None, kind, &name, "");
+            if let Ok(id) = &result {
+                app.window.set_entity_name(SharedString::default());
+                app.window.set_fact_subject(id.as_str().into());
+            }
+            app.canon_done(result.map(|_| ()));
+        })
+    });
+    w.on_save_fact(|| {
+        with_app(|app| {
+            let w = &app.window;
+            let source = w.get_fact_source().trim().to_string();
+            let input = FactInput {
+                id: (!w.get_fact_id().is_empty()).then(|| w.get_fact_id().to_string()),
+                subject: w.get_fact_subject().to_string(),
+                predicate: w.get_fact_predicate().to_string(),
+                object: w.get_fact_object().to_string(),
+                object_is_entity: false,
+                true_from: w.get_fact_from().to_string(),
+                true_until: String::new(),
+                revealed_at: w.get_fact_revealed().to_string(),
+                note: w.get_fact_note().to_string(),
+                imported_from: (!source.is_empty()).then_some(source),
+            };
+            let result = app.workspace.borrow_mut().save_fact(&input);
+            if result.is_ok() {
+                // Back to a new-fact form; a failure keeps what was typed.
+                w.set_fact_id(SharedString::default());
+                w.set_fact_predicate(SharedString::default());
+                w.set_fact_object(SharedString::default());
+                w.set_fact_note(SharedString::default());
+                w.set_fact_source(SharedString::default());
+            }
+            app.canon_done(result.map(|_| ()));
+        })
+    });
+    w.on_edit_fact(|id| {
+        with_app(|app| {
+            let ws = app.workspace.borrow();
+            let Some(fact) = ws
+                .snapshot()
+                .and_then(|s| s.facts.iter().find(|f| f.id.as_str() == id.as_str()))
+            else {
+                return;
+            };
+            let w = &app.window;
+            w.set_fact_id(id.clone());
+            w.set_fact_subject(fact.subject.as_str().into());
+            w.set_fact_predicate(fact.predicate.as_str().into());
+            w.set_fact_object(
+                match &fact.object {
+                    FactObject::Literal(text) => text.as_str(),
+                    FactObject::Entity(entity) => entity.as_str(),
+                }
+                .into(),
+            );
+            w.set_fact_from(fact.true_from.to_string().into());
+            w.set_fact_revealed(fact.revealed_at.to_string().into());
+            w.set_fact_note(fact.note.as_str().into());
+            w.set_fact_source(SharedString::default());
+        })
+    });
+    w.on_fork_project(|path, title| {
+        with_app(|app| {
+            let result = app
+                .workspace
+                .borrow_mut()
+                .fork_project(path.trim(), title.trim());
+            if result.is_ok() {
+                app.window.set_fork_path(SharedString::default());
+                app.window.set_fork_title(SharedString::default());
+                app.toasts.success(
+                    "Forked. You are now in the fix-it project; its source was not changed.",
+                );
+            }
+            app.canon_done(result);
+        })
+    });
+    w.on_compare_divergences(|| {
+        with_app(|app| {
+            let _ = app.workspace.borrow_mut().compare_divergences();
+            app.sync();
+        })
+    });
+    w.on_decide_divergence(|fact, intentional, reason| {
+        with_app(|app| {
+            let result = app
+                .workspace
+                .borrow_mut()
+                .decide_divergence(&fact, intentional, &reason);
+            match result {
+                // A refusal keeps the reason so the author can retry.
+                Ok(()) => app.window.set_divergence_reason(SharedString::default()),
+                Err(error) => {
+                    app.toasts.error(error);
+                }
+            }
+            app.sync();
+        })
+    });
     w.on_publish(|format, out| {
         with_app(|app| {
             let result = app.workspace.borrow_mut().publish(&format, out.trim());

@@ -588,6 +588,190 @@ const STEPS: &[Step] = &[
             docx.len()
         ))
     }),
+    (
+        "Canon: a reference project with a cited fact",
+        |app, dir| {
+            let path = dir.join("canon.byron");
+            let _ = std::fs::remove_dir_all(&path);
+            let _ = std::fs::remove_dir_all(dir.join("fix.byron"));
+            app.window.invoke_create_project(
+                path.to_string_lossy().as_ref().into(),
+                "The Source".into(),
+                "reference".into(),
+            );
+            check(
+                app.window.get_project_kind() == "Reference canon",
+                format!("project is {}", app.window.get_project_kind()),
+            )?;
+            press(app, slint::platform::Key::Control, Some('4'));
+            check(
+                app.window.get_view() == "canon",
+                "Ctrl+4 did not show Canon",
+            )?;
+            app.window
+                .invoke_add_entity("Mira".into(), "character".into());
+            check(
+                app.window.get_entity_options().row_count() == 1,
+                format!("entity not added: {}", app.window.get_canon_error()),
+            )?;
+            app.window.set_fact_predicate("rank".into());
+            app.window.set_fact_object("cadet".into());
+            app.window.set_fact_from("chapter one".into());
+            app.window.invoke_save_fact();
+            check(
+                app.window.get_canon_error().starts_with("True from:"),
+                format!(
+                    "a bad position was accepted: {:?}",
+                    app.window.get_canon_error()
+                ),
+            )?;
+            check(
+                app.window.get_fact_object() == "cadet",
+                "the form lost its input on a refused save",
+            )?;
+            app.window.set_fact_from("1.1.1".into());
+            app.window
+                .set_fact_note("Book 1, ch. 1, p. 12: “Cadet Mira reporting.”".into());
+            app.window.set_fact_source("Book 1".into());
+            app.window.invoke_save_fact();
+            check(
+                app.window.get_canon_error() == "",
+                format!("fact refused: {}", app.window.get_canon_error()),
+            )?;
+            let row = app.window.get_facts().row_data(0).ok_or("no fact row")?;
+            check(
+                row.statement == "Mira · rank · cadet",
+                format!("row is {:?}", row.statement),
+            )?;
+            check(
+                row.note == "Book 1, ch. 1, p. 12: “Cadet Mira reporting.”",
+                "the citation is not shown exactly",
+            )?;
+            check(
+                row.detail.contains("imported from Book 1"),
+                format!("detail is {:?}", row.detail),
+            )?;
+            Ok(format!("{} ({})", row.statement, row.detail))
+        },
+    ),
+    (
+        "Fork as fix-it: the fork remembers its source and the source is untouched",
+        |app, dir| {
+            let source = app.window.get_project_path();
+            let fork = dir.join("fix.byron");
+            check(
+                !app.window.get_is_fix_it(),
+                "a reference project claims to be a fix-it",
+            )?;
+            app.window
+                .invoke_fork_project(fork.to_string_lossy().as_ref().into(), "The Fix".into());
+            check(
+                app.window.get_canon_error() == "",
+                format!("fork failed: {}", app.window.get_canon_error()),
+            )?;
+            check(
+                app.window.get_is_fix_it(),
+                "the fork is not a fix-it project",
+            )?;
+            check(
+                app.window.get_project_kind() == "Fix-it fiction",
+                "wrong kind after the fork",
+            )?;
+            check(
+                app.window.get_project_path() != source,
+                "still in the source project",
+            )?;
+            check(
+                app.window.get_facts().row_count() == 1,
+                "the fork did not copy the canon",
+            )?;
+            app.window.invoke_compare_divergences();
+            check(
+                app.window.get_divergence_error() == "",
+                format!("compare failed: {}", app.window.get_divergence_error()),
+            )?;
+            let row = app
+                .window
+                .get_divergences()
+                .row_data(0)
+                .ok_or("no comparison row")?;
+            check(
+                row.kind == "Unchanged",
+                format!("a fresh fork differs: {}", row.kind),
+            )?;
+            check(
+                app.window.get_reference_title() == "The Source",
+                "the reference is not named",
+            )?;
+            Ok(format!("fix-it of {}", app.window.get_reference_title()))
+        },
+    ),
+    (
+        "Divergence review: a changed fact is shown against its source and decided with a reason",
+        |app, _| {
+            let id = app.window.get_facts().row_data(0).ok_or("no fact")?.id;
+            app.window.invoke_edit_fact(id.clone());
+            check(
+                app.window.get_fact_id() == id && app.window.get_fact_object() == "cadet",
+                "the fact did not load into the form",
+            )?;
+            app.window.set_fact_object("captain".into());
+            app.window.set_fact_note("my change".into());
+            app.window.invoke_save_fact();
+            check(
+                app.window.get_canon_error() == "",
+                format!("edit refused: {}", app.window.get_canon_error()),
+            )?;
+            check(
+                app.window.get_facts().row_count() == 1,
+                "the edit created a second fact",
+            )?;
+            app.window.invoke_compare_divergences();
+            let row = app
+                .window
+                .get_divergences()
+                .row_data(0)
+                .ok_or("no comparison row")?;
+            check(row.kind == "Changed", format!("kind is {}", row.kind))?;
+            check(
+                row.source == "Mira · rank · cadet" && row.working == "Mira · rank · captain",
+                format!("sides: {} / {}", row.source, row.working),
+            )?;
+            check(
+                row.source_note == "Book 1, ch. 1, p. 12: “Cadet Mira reporting.”",
+                "the source citation is not shown",
+            )?;
+            app.window.set_divergence_fact(id.clone());
+            app.window.set_divergence_reason("  ".into());
+            app.window.invoke_decide_divergence(
+                id.clone(),
+                true,
+                app.window.get_divergence_reason(),
+            );
+            check(
+                app.window
+                    .get_divergences()
+                    .row_data(0)
+                    .ok_or("no row")?
+                    .decision
+                    .is_empty(),
+                "a decision was recorded without a reason",
+            )?;
+            app.window
+                .set_divergence_reason("The premise of the fix-it.".into());
+            app.window
+                .invoke_decide_divergence(id, true, app.window.get_divergence_reason());
+            let row = app.window.get_divergences().row_data(0).ok_or("no row")?;
+            check(
+                row.decision == "Intentional: The premise of the fix-it." && !row.stale,
+                format!("decision is {:?}", row.decision),
+            )?;
+            Ok(format!(
+                "{} -> {}; {}",
+                row.source, row.working, row.decision
+            ))
+        },
+    ),
 ];
 
 fn screenshot(app: &App, dir: &Path, name: &str) -> Result<(), String> {

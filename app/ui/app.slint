@@ -22,6 +22,28 @@ export struct CheckpointRow {
     when: string,
 }
 
+export struct FactRow {
+    id: string,
+    /// "Mira · rank · cadet"
+    statement: string,
+    /// Window, reveal and provenance.
+    detail: string,
+    /// The author's source citation or note.
+    note: string,
+}
+
+export struct DivergenceRowView {
+    fact-id: string,
+    /// "Changed", "Added", "Removed" or "Unchanged".
+    kind: string,
+    source: string,
+    working: string,
+    source-note: string,
+    /// The recorded decision, or empty.
+    decision: string,
+    stale: bool,
+}
+
 /// What the Desk shows about the draft. Mirrors `workspace::SaveState`.
 export enum DeskState { clean, dirty, error }
 
@@ -138,6 +160,9 @@ export component AppWindow inherits WorkspaceShell {
     callback dismiss-save-error();
 
     public function focus-editor() { editor.focus-input(); }
+    /// Put the keyboard focus on the workspace itself, so shortcuts work when
+    /// no control has it (after a project opens, for example).
+    public function focus-workspace() { workspace-keys.focus(); }
 
     // ---- checkpoints
     /// Which panel fills the main area: "desk" or "checkpoints".
@@ -156,6 +181,37 @@ export component AppWindow inherits WorkspaceShell {
     callback show-pending-changes();
     callback browse-restore-destination();
     callback restore-checkpoint(id: string, destination: string);
+
+    // ---- canon and the divergence review
+    in property <[SelectOption]> entity-options;
+    in property <[FactRow]> facts;
+    in-out property <string> entity-name;
+    in-out property <string> entity-kind: "character";
+    /// Empty to add a fact; a fact id to edit that fact.
+    in-out property <string> fact-id;
+    in-out property <string> fact-subject;
+    in-out property <string> fact-predicate;
+    in-out property <string> fact-object;
+    in-out property <string> fact-from: "1.1.1";
+    in-out property <string> fact-revealed: "1.1.1";
+    in-out property <string> fact-note;
+    in-out property <string> fact-source;
+    in property <string> canon-error;
+    callback add-entity(name: string, kind: string);
+    callback save-fact();
+    callback edit-fact(id: string);
+    in property <bool> is-fix-it;
+    in property <string> reference-title;
+    in-out property <string> fork-path;
+    in-out property <string> fork-title;
+    callback fork-project(path: string, title: string);
+    in property <bool> divergence-loaded;
+    in property <[DivergenceRowView]> divergences;
+    in property <string> divergence-error;
+    in-out property <string> divergence-fact;
+    in-out property <string> divergence-reason;
+    callback compare-divergences();
+    callback decide-divergence(fact-id: string, intentional: bool, reason: string);
 
     // ---- kits
     in-out property <string> kit-scope: "translator";
@@ -259,6 +315,7 @@ export component AppWindow inherits WorkspaceShell {
         }
     }
 
+    workspace-keys := FocusScope { }
     HorizontalLayout {
         visible: root.project-open;
         // Scenes, in reading order.
@@ -314,6 +371,146 @@ export component AppWindow inherits WorkspaceShell {
         // The main area shows one panel at a time.
         Rectangle {
         horizontal-stretch: 1;
+        // Canon, the fix-it fork and the divergence review.
+        VerticalLayout {
+            visible: root.view == "canon";
+            PaneTitle {
+                text: "Canon";
+                hint: root.facts.length + " facts" + (root.is-fix-it ? " · fix-it of " + root.reference-title : "") + " · Ctrl+1 back to the Desk";
+            }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "New entity"; placeholder: "Name"; text <=> root.entity-name; }
+                    Select {
+                        width: 150px;
+                        label: "Kind";
+                        value <=> root.entity-kind;
+                        options: [
+                            { value: "character", label: "Character" },
+                            { value: "place", label: "Place" },
+                            { value: "object", label: "Object" },
+                            { value: "faction", label: "Faction" },
+                            { value: "concept", label: "Concept" },
+                            { value: "rule", label: "Rule" },
+                        ];
+                    }
+                    VerticalLayout { alignment: end; Button { text: "Add entity"; variant: ButtonVariant.outline; enabled: root.entity-name != ""; clicked => { root.add-entity(root.entity-name, root.entity-kind); } } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select { width: 170px; label: root.fact-id == "" ? "New fact about" : "Editing a fact about"; value <=> root.fact-subject; options: root.entity-options; }
+                    TextField { width: 130px; label: "Predicate"; placeholder: "rank"; text <=> root.fact-predicate; }
+                    TextField { horizontal-stretch: 1; label: "Is"; placeholder: "cadet"; text <=> root.fact-object; }
+                    TextField { width: 90px; label: "True from"; text <=> root.fact-from; }
+                    TextField { width: 90px; label: "Revealed at"; text <=> root.fact-revealed; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Source citation or note (never leaves in a kit)"; text <=> root.fact-note; }
+                    TextField { width: 200px; label: "Imported from (optional)"; placeholder: "Book 1"; text <=> root.fact-source; }
+                    VerticalLayout {
+                        alignment: end;
+                        Button { text: root.fact-id == "" ? "Add fact" : "Save fact"; enabled: root.fact-subject != "" && root.fact-predicate != ""; clicked => { root.save-fact(); } }
+                    }
+                }
+                if root.canon-error != "": Paragraph { text: root.canon-error; font-size: 12px; color: Theme.color.danger; }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            ListView {
+                vertical-stretch: 1;
+                accessible-label: "Facts, " + root.facts.length + " rows";
+                for row[index] in root.facts: Rectangle {
+                    height: row.note == "" ? 40px : 56px;
+                    background: row.id == root.fact-id ? Theme.color.accent-subtle : fact-touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.statement + ". " + row.detail + (row.note == "" ? "" : ". Source: " + row.note);
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.id == root.fact-id;
+                    accessible-action-default => { root.edit-fact(row.id); }
+                    fact-touch := TouchArea { clicked => { root.edit-fact(row.id); } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: center;
+                        spacing: 2px;
+                        Label { text: row.statement; overflow: elide; accessible-role: none; }
+                        Label { text: row.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+                        if row.note != "": Label { text: "Source: " + row.note; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 8px;
+                if !root.is-fix-it: HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Fork this project as fix-it fiction into (a new folder)"; text <=> root.fork-path; }
+                    TextField { width: 220px; label: "Title of the fix-it"; text <=> root.fork-title; }
+                    VerticalLayout { alignment: end; Button { text: "Fork"; variant: ButtonVariant.outline; enabled: root.fork-path != "" && root.fork-title != ""; clicked => { root.fork-project(root.fork-path, root.fork-title); } } }
+                }
+                if !root.is-fix-it: Paragraph {
+                    text: "Only a fix-it fork is compared with a reference. The fork remembers this project as its source and never changes it.";
+                    font-size: 11px;
+                    color: Theme.color.text-muted;
+                }
+                if root.is-fix-it: HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        Label { text: "Differences from the reference “" + root.reference-title + "”"; font-size: 13px; font-weight: 650; }
+                    }
+                    Button { text: "Compare with the reference"; variant: ButtonVariant.outline; clicked => { root.compare-divergences(); } }
+                }
+                if root.divergence-error != "": Paragraph { text: root.divergence-error; font-size: 12px; color: Theme.color.danger; }
+                if root.is-fix-it && root.divergence-fact != "": HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Why is the selected difference intentional, or not?"; text <=> root.divergence-reason; }
+                    VerticalLayout { alignment: end; Button { text: "Intentional"; clicked => { root.decide-divergence(root.divergence-fact, true, root.divergence-reason); } } }
+                    VerticalLayout { alignment: end; Button { text: "Not intentional"; variant: ButtonVariant.outline; clicked => { root.decide-divergence(root.divergence-fact, false, root.divergence-reason); } } }
+                }
+            }
+            if root.is-fix-it && root.divergence-loaded: ListView {
+                height: 190px;
+                accessible-label: "Differences from the reference, " + root.divergences.length + " rows";
+                for row[index] in root.divergences: Rectangle {
+                    height: 58px;
+                    background: row.fact-id == root.divergence-fact ? Theme.color.accent-subtle : dv-touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.kind + ". Reference: " + row.source + ". Fix-it: " + row.working + (row.decision == "" ? "" : ". " + row.decision);
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.fact-id == root.divergence-fact;
+                    accessible-action-default => { root.divergence-fact = row.fact-id; }
+                    dv-touch := TouchArea { clicked => { root.divergence-fact = row.fact-id; } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        Label { width: 76px; text: row.kind; font-size: 11px; font-weight: 600; color: row.kind == "Unchanged" ? Theme.color.text-muted : Theme.color.warning; vertical-alignment: center; accessible-role: none; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Label { text: "Reference: " + row.source + (row.source-note == "" ? "" : "  (" + row.source-note + ")"); font-size: 11px; overflow: elide; accessible-role: none; }
+                            Label { text: "Fix-it: " + row.working; font-size: 11px; overflow: elide; accessible-role: none; }
+                            if row.decision != "": Label { text: row.decision; font-size: 10px; color: row.stale ? Theme.color.warning : Theme.color.success; overflow: elide; accessible-role: none; }
+                        }
+                    }
+                }
+            }
+        }
         // Kits and publishing.
         VerticalLayout {
             visible: root.view == "kits";
