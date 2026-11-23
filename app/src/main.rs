@@ -176,6 +176,7 @@ impl App {
                 .into(),
         );
         self.sync_canon(&ws);
+        self.sync_returns(&ws);
 
         // Kit bound: the scene choices, and what the export would contain.
         let options: Vec<SelectOption> = ws
@@ -415,6 +416,88 @@ impl App {
         w.set_divergences(ModelRc::new(VecModel::from(rows)));
     }
 
+    /// Translator notes, each with the current state of its target.
+    fn sync_returns(&self, ws: &Workspace) {
+        use byron_studio::translator_returns::TranslatorTargetStatus as Status;
+        let w = &self.window;
+        let returns = ws.translator_returns();
+        let snapshot = ws.snapshot();
+        let rows: Vec<ReturnNoteRow> = returns
+            .notes
+            .iter()
+            .map(|note| {
+                let record = &note.record;
+                let target = if record.target_kind == "fact" {
+                    let fact = snapshot
+                        .and_then(|s| s.facts.iter().find(|f| f.id.as_str() == record.target_id));
+                    match (fact, snapshot) {
+                        (Some(fact), Some(s)) => {
+                            let subject = s
+                                .entities
+                                .iter()
+                                .find(|e| e.id == fact.subject)
+                                .map(|e| e.canonical.as_str())
+                                .unwrap_or("?");
+                            format!("Fact: {subject} · {}", fact.predicate)
+                        }
+                        _ => format!("Fact {}", record.target_id),
+                    }
+                } else {
+                    let position = record
+                        .source
+                        .as_ref()
+                        .and_then(|s| s.get("position"))
+                        .and_then(|p| p.as_str());
+                    match position {
+                        Some(position) => format!("Passage at {position}"),
+                        None => format!("Passage {}", record.target_id),
+                    }
+                };
+                let (status, problem) = match note.target_status {
+                    Status::Verified => ("Matches what the translator saw", false),
+                    Status::Unverified => (
+                        "Exists, but the note carries no proof of what the translator saw",
+                        true,
+                    ),
+                    Status::Edited => ("Changed since the translator saw it", true),
+                    Status::Missing => ("No longer exists in this project", true),
+                };
+                ReturnNoteRow {
+                    id: note.proposal_id.as_str().into(),
+                    target: target.into(),
+                    status: status.into(),
+                    note: record.note.as_str().into(),
+                    decision: match note.decision {
+                        None => "",
+                        Some("accepted") => "Resolved",
+                        Some(_) => "Rejected",
+                    }
+                    .into(),
+                    problem,
+                }
+            })
+            .collect();
+        w.set_return_pending(rows.iter().filter(|r| r.decision.is_empty()).count() as i32);
+        if !rows
+            .iter()
+            .any(|r| r.id == w.get_return_selected() && r.decision.is_empty())
+        {
+            w.set_return_selected(SharedString::default());
+        }
+        w.set_return_notes(ModelRc::new(VecModel::from(rows)));
+        w.set_returns_error(returns.error.as_deref().unwrap_or_default().into());
+        w.set_returns_message(
+            match (&returns.error, returns.imported) {
+                (None, Some(report)) => format!(
+                    "Imported {} of {} notes; {} were already here.",
+                    report.imported, report.total, report.duplicates
+                ),
+                _ => String::new(),
+            }
+            .into(),
+        );
+    }
+
     fn canon_done(&self, result: Result<(), String>) {
         self.window
             .set_canon_error(result.err().unwrap_or_default().into());
@@ -554,6 +637,16 @@ fn commands() -> Rc<Commands> {
             "Go",
             |app| app.window.set_view("canon".into()),
         ),
+        action(
+            "go.returns",
+            "Show translator returns",
+            Some("Ctrl 5"),
+            "Go",
+            |app| {
+                app.act(|ws| ws.refresh_translator_notes());
+                app.window.set_view("returns".into());
+            },
+        ),
     ];
     Rc::new(Commands::new(
         actions,
@@ -572,6 +665,7 @@ fn commands() -> Rc<Commands> {
                     MenuItem::of("go.checkpoints"),
                     MenuItem::of("go.kits"),
                     MenuItem::of("go.canon"),
+                    MenuItem::of("go.returns"),
                     MenuItem::of("go.editor"),
                 ],
             ),
@@ -681,6 +775,35 @@ fn wire(app: &Rc<App>) {
         })
     });
     w.on_kit_bound_changed(|| with_app(App::sync));
+
+    w.on_import_returns(|path| {
+        with_app(|app| {
+            // A failure keeps the typed path, so the author can fix and retry.
+            let _ = app.workspace.borrow_mut().import_translator_notes(&path);
+            app.sync();
+        })
+    });
+    w.on_browse_returns(|| {
+        with_app(|app| {
+            if let Some(file) = rfd::FileDialog::new()
+                .set_title("Choose a translator returns file")
+                .add_filter("Translator returns", &["jsonl"])
+                .pick_file()
+            {
+                app.window
+                    .set_returns_path(file.to_string_lossy().as_ref().into());
+            }
+        })
+    });
+    w.on_decide_return(|id, resolve| {
+        with_app(|app| {
+            let _ = app
+                .workspace
+                .borrow_mut()
+                .decide_translator_note(&id, resolve);
+            app.sync();
+        })
+    });
 
     w.on_add_entity(|name, kind| {
         with_app(|app| {

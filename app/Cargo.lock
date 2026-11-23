@@ -700,6 +700,7 @@ name = "byron-desktop-slint"
 version = "0.1.0"
 dependencies = [
  "byron-app",
+ "byron-formats",
  "byron-studio",
  "png",
  "rfd",

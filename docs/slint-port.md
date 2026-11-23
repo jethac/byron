@@ -39,14 +39,14 @@ in jethaForge's `crates/tools-frontend-slint/Cargo.toml`.
 
 ## Calls are synchronous, and what that removes
 
-The React stores and panels spent much of their code, and 40 of their tests, on one
+The React stores and panels spent much of their code, and 51 of their tests, on one
 problem: a backend call is asynchronous, so its reply can arrive after the
 author has typed more, switched scene, or closed the project. In the Slint
 app a call into `byron-app` is a function call on the UI thread. A save has
 finished by the time the next key is handled. So there is no save in
 flight, nothing to coalesce, no late completion, and no session epoch.
 
-Those 40 tests are marked "does not apply" below, with the reason. They are
+Those 51 tests are marked "does not apply" below, with the reason. They are
 not dropped silently, and the rule each one protected still holds for a
 simpler reason. If a call is ever moved off the UI thread (a slow publish,
 a kit export), the same care comes back for that call.
@@ -70,7 +70,8 @@ asynchronous, with their request identity and cancellation, in
 | Ledger | `LedgerPanel`, `lib/threadLifecycle` | Not started | Services only |
 | Map (plan, phases) | `MapPanel`, `PlanLinkEditor` | Not started | Services only |
 | Divergence review | `DivergenceReview`, `divergenceStore` | Built | `workspace` |
-| Queue, translator returns | `QueuePanel`, `TranslatorReturnPanel` | Not started | Services only |
+| Translator returns | `TranslatorReturnPanel`, `translatorReturnStore` | Built | `workspace` |
+| Queue (findings, proposals) | `QueuePanel` | Not started | Services only |
 | Kits and publishing | `KitsPanel` | Built | `workspace` |
 | Checkpoints and restore | `CheckpointHistory` | Built | `workspace` |
 | Providers (assistance) | `ProvidersPanel`, `providerStore` | Not started | Services only |
@@ -100,14 +101,16 @@ frontend test in its doc comment. Counts are per `it(...)`.
 | `panels/CanonPanel.test.tsx` | 24 | 11 | 0 | 13 |
 | `panels/DivergenceReview.test.tsx` | 13 | 7 | 3 | 3 |
 | `stores/divergenceStore.test.ts` | 14 | 4 | 7 | 3 |
-| All 28 other files | 246 | 0 | 0 | 246 |
-| **Total** | **435** | **91** | **40** | **304** |
+| `stores/translatorReturnStore.test.ts` | 21 | 7 | 9 | 5 |
+| `panels/TranslatorReturnPanel.test.tsx` | 11 | 7 | 2 | 2 |
+| All 26 other files | 214 | 0 | 0 | 214 |
+| **Total** | **435** | **105** | **51** | **279** |
 
-All 91 are in `crates/byron-app/tests/workspace.rs` (35 Rust tests; several
+All 105 are in `crates/byron-app/tests/workspace.rs` (36 Rust tests; several
 carry more than one frontend test). They run against a real project and a
 real journal on disk, where the frontend tests ran against a fake IPC.
 
-### Does not apply (40)
+### Does not apply (51)
 
 | File | Tests | Why |
 |---|---|---|
@@ -117,8 +120,9 @@ real journal on disk, where the frontend tests ran against a fake IPC.
 | `CheckpointHistory.restore.test.tsx` | The eight tests about a delayed or stale restore, checkpoint or pending-changes reply after a project switch | A restore, a checkpoint and a diff have finished before the project can change. |
 | `KitsPanel.test.tsx` | "does not run the operation when a newer draft outlives the awaited save"; "aborts the operation when the project switches during the save"; "aborts the operation when the scene switches during the save" | The save before an operation has finished before anything else can happen. |
 | `DivergenceReview.test.tsx`, `divergenceStore.test.ts` | The ten tests about a pending comparison or a delayed record reply: unmounting, switching project, replies out of order, a dropped reply | A comparison and a decision have finished before the project can change. |
+| `translatorReturnStore.test.ts`, `TranslatorReturnPanel.test.tsx` | The eleven tests about an import, decision or list reply that arrives after a project switch, out of order, or overtaking another request | An import, a decision and a list have finished before anything else can happen. |
 
-### Left in the files already started (58)
+### Left in the files already started (65)
 
 - `editorStore.recovery.test.ts` (6): the compare-and-swap retry after a
   stale generation; `reset` leaving journal entries in place; a discard
@@ -148,6 +152,12 @@ real journal on disk, where the frontend tests ran against a fake IPC.
   keeping the earlier report; keeping the reason after a refusal (done in
   the app, untested in `cargo test`); a failed record; clearing; refusing
   rows of another project (the check exists, untested).
+- `translatorReturnStore.test.ts` (5) and `TranslatorReturnPanel.test.tsx`
+  (2): refusing to refresh or import with no project open; a failed list
+  keeping the earlier notes; a read after a failed change keeping the
+  error; the same-path close and reopen; separating notes from other
+  queue content (there is no Queue panel yet); a refused decision as a
+  visible alert (shown in the app, untested in `cargo test`).
 - `KitsPanel.test.tsx` (4): the format selector as a control; importing a
   manuscript (the call exists, untested); publishing Markdown to a fresh
   destination as its own case; loading the history when the panel opens.
@@ -184,8 +194,11 @@ person". Each check a person would have done becomes an automated test:
   when the harness exists.
 - The Linux build and self-test run in CI.
 
-Today the self-test has 19 steps and covers every step of the #92
-workflow on the real window: canon with citations, the source-preserving
+Today the self-test has 20 steps. Its last step is the author's half of
+the Housecat round trip: it exports a kit, plays the translator with the
+shared reader and writer, imports the returns file through the panel and
+decides the note. The steps cover every step of the #92 workflow on the
+real window: canon with citations, the source-preserving
 fix-it fork, Unicode prose save and reopen, the divergence review, scoped
 kit export and kit diff, Markdown, HTML and DOCX publishing, and checkpoint
 restore. It runs on Windows only so far, on a debug build.

@@ -21,6 +21,9 @@ path = "src/main.rs"
 [dependencies]
 byron-app = { path = "../crates/byron-app" }
 byron-studio = { path = "../crates/byron-studio" }
+# Only the self-test uses it, to play the translator: it reads the kit the
+# app exported and writes a returns file, as Housecat does.
+byron-formats = { path = "../crates/byron-formats" }
 # The jethaForge Slint shell, pinned to jethaForge PR 68 (stacked on PR 67): the
 # long-scene typing fix, undoable replace-range, and the editor and
 # screen-reader fixes. Move to main when those PRs merge.

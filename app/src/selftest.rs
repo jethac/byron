@@ -772,6 +772,113 @@ const STEPS: &[Step] = &[
             ))
         },
     ),
+    (
+        "Translator returns: a note written from the exported kit comes back, is checked against the canon and decided",
+        |app, dir| {
+            // The author exports a kit of the fix-it project.
+            let kit_dir = dir.join("fix-kit");
+            let _ = std::fs::remove_dir_all(&kit_dir);
+            app.window.set_kit_bound_mode("chapter".into());
+            app.window.set_kit_bound_chapter("1".into());
+            app.window.invoke_kit_bound_changed();
+            app.window.invoke_export_kit(
+                "translator".into(),
+                "chapter".into(),
+                kit_dir.to_string_lossy().as_ref().into(),
+            );
+            check(
+                app.window.get_kit_error() == "",
+                format!("export failed: {}", app.window.get_kit_error()),
+            )?;
+
+            // The translator's side, with nothing but the kit folder: the
+            // same reader and writer Housecat uses.
+            let kit = byron_formats::read_kit(&kit_dir).map_err(|e| format!("{e:#}"))?;
+            let fact = kit.facts.first().ok_or("the kit has no fact")?;
+            check(
+                fact.note.is_empty(),
+                "the author's citation left in the kit",
+            )?;
+            let returns = dir.join("returns.jsonl");
+            byron_formats::returns::write_translator_notes(
+                &returns,
+                &[byron_formats::returns::TranslatorNoteRow::for_fact(
+                    "hc-selftest-1",
+                    fact,
+                    "Captain already in chapter 1? 艦長?",
+                )],
+            )
+            .map_err(|e| format!("{e:#}"))?;
+
+            // Back on the author's side.
+            press(app, slint::platform::Key::Control, Some('5'));
+            check(
+                app.window.get_view() == "returns",
+                "Ctrl+5 did not show translator returns",
+            )?;
+            app.window
+                .set_returns_path(dir.join("missing.jsonl").to_string_lossy().as_ref().into());
+            app.window
+                .invoke_import_returns(app.window.get_returns_path());
+            check(
+                app.window.get_returns_error() != "",
+                "a missing file was not reported",
+            )?;
+            check(
+                app.window.get_return_notes().row_count() == 0,
+                "a failed import added notes",
+            )?;
+            app.window
+                .set_returns_path(returns.to_string_lossy().as_ref().into());
+            app.window
+                .invoke_import_returns(app.window.get_returns_path());
+            check(
+                app.window.get_returns_error() == "",
+                format!("import failed: {}", app.window.get_returns_error()),
+            )?;
+            let row = app
+                .window
+                .get_return_notes()
+                .row_data(0)
+                .ok_or("no note row")?;
+            check(
+                row.note == "Captain already in chapter 1? 艦長?",
+                format!("note text is {:?}", row.note),
+            )?;
+            check(
+                row.target == "Fact: Mira · rank",
+                format!("target is {:?}", row.target),
+            )?;
+            check(
+                row.status == "Matches what the translator saw" && !row.problem,
+                format!("status is {:?}", row.status),
+            )?;
+            check(
+                row.decision == "" && app.window.get_return_pending() == 1,
+                "the note did not arrive pending",
+            )?;
+            check(
+                app.window.get_facts().row_count() == 1,
+                "importing notes changed the canon",
+            )?;
+
+            app.window.set_return_selected(row.id.clone());
+            app.window.invoke_decide_return(row.id, true);
+            let row = app
+                .window
+                .get_return_notes()
+                .row_data(0)
+                .ok_or("the decided note vanished")?;
+            check(
+                row.decision == "Resolved" && app.window.get_return_pending() == 0,
+                format!("decision is {:?}", row.decision),
+            )?;
+            Ok(format!(
+                "{}: {} ({}), {}",
+                row.target, row.note, row.status, row.decision
+            ))
+        },
+    ),
 ];
 
 fn screenshot(app: &App, dir: &Path, name: &str) -> Result<(), String> {
