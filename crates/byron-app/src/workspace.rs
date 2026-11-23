@@ -98,6 +98,45 @@ pub struct Workspace {
     returns: TranslatorReturns,
     last_action: Option<ActionOutcome>,
     action_form: Option<ActionForm>,
+    ledger: Ledger,
+}
+
+/// The Ledger: ideas, and the promises the story has made. Everything in
+/// it comes from the `thread_list` action and every button on it runs a
+/// `thread_*` action, so the panel, the palette and an agent see and do
+/// the same things.
+#[derive(Debug, Clone, Default)]
+pub struct Ledger {
+    /// Overdue first, then open, ideas, paid and dropped.
+    pub threads: Vec<LedgerThread>,
+    pub ideas: usize,
+    pub open: usize,
+    pub overdue: usize,
+    pub paid: usize,
+    pub dropped: usize,
+    /// The last refusal, with its next step. A later success clears it.
+    pub error: Option<crate::actions::ActionError>,
+}
+
+/// One row of the Ledger, as `thread_list` returns it.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct LedgerThread {
+    pub id: String,
+    pub title: String,
+    /// "idea", "open", "paid" or "dropped".
+    pub status: String,
+    pub opened_at: Option<String>,
+    pub paid_at: Option<String>,
+    pub max_gap: Option<u32>,
+    #[serde(default)]
+    pub load_bearing: bool,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub overdue: bool,
+    /// What the continuity check says about it, if anything.
+    #[serde(default)]
+    pub attention: Vec<String>,
 }
 
 /// An action chosen from the palette, with what the author has typed for
@@ -245,7 +284,119 @@ impl Workspace {
             returns: TranslatorReturns::default(),
             last_action: None,
             action_form: None,
+            ledger: Ledger::default(),
         }
+    }
+
+    // ------------------------------------------------------------- ledger
+
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    /// Read the Ledger again from the project (the `thread_list` action).
+    pub fn refresh_ledger(&mut self) {
+        let error = self.ledger.error.take();
+        match self.panel_action("thread_list", &serde_json::json!({})) {
+            Ok(list) => {
+                let mut threads: Vec<LedgerThread> =
+                    serde_json::from_value(list["threads"].clone()).unwrap_or_default();
+                let rank = |t: &LedgerThread| match (t.status.as_str(), t.overdue) {
+                    ("open", true) => 0,
+                    ("open", false) => 1,
+                    ("idea", _) => 2,
+                    ("paid", _) => 3,
+                    _ => 4,
+                };
+                threads.sort_by_key(rank);
+                let count = |name: &str| list["counts"][name].as_u64().unwrap_or_default() as usize;
+                self.ledger = Ledger {
+                    threads,
+                    ideas: count("ideas"),
+                    open: count("open"),
+                    overdue: count("overdue"),
+                    paid: count("paid"),
+                    dropped: count("dropped"),
+                    error,
+                };
+            }
+            Err(refused) => {
+                self.ledger = Ledger {
+                    error: Some(refused),
+                    ..Ledger::default()
+                }
+            }
+        }
+    }
+
+    /// Run one of the Ledger's actions and show the Ledger as it left it.
+    fn ledger_action(
+        &mut self,
+        name: &str,
+        args: serde_json::Value,
+    ) -> Result<(), crate::actions::ActionError> {
+        let result = self.panel_action(name, &args).map(|_| ());
+        self.ledger.error = result.clone().err();
+        self.refresh_ledger();
+        result
+    }
+
+    /// B-29: keep an idea that has no place in the story yet.
+    pub fn catch_idea(
+        &mut self,
+        title: &str,
+        notes: &str,
+    ) -> Result<(), crate::actions::ActionError> {
+        self.ledger_action(
+            "thread_idea_add",
+            serde_json::json!({ "title": title, "notes": notes }),
+        )
+    }
+
+    /// B-29: give an idea its place; it becomes an open thread. `max_gap`
+    /// is the number of chapters it may go untouched, or empty for none.
+    pub fn promote_thread(
+        &mut self,
+        id: &str,
+        opened_at: &str,
+        max_gap: &str,
+    ) -> Result<(), crate::actions::ActionError> {
+        let mut args = serde_json::json!({ "thread": id, "opened_at": opened_at });
+        let max_gap = max_gap.trim();
+        if !max_gap.is_empty() {
+            match max_gap.parse::<u32>() {
+                Ok(gap) => args["max_gap"] = serde_json::json!(gap),
+                Err(_) => {
+                    let refused = crate::actions::ActionError::new(
+                        format!("`max_gap` is `{max_gap}`."),
+                        "Type a whole number of chapters, or leave it empty.",
+                    );
+                    self.ledger.error = Some(refused.clone());
+                    return Err(refused);
+                }
+            }
+        }
+        self.ledger_action("thread_promote", args)
+    }
+
+    /// B-30: record where the story keeps the promise.
+    pub fn pay_thread(
+        &mut self,
+        id: &str,
+        paid_at: &str,
+    ) -> Result<(), crate::actions::ActionError> {
+        self.ledger_action(
+            "thread_pay",
+            serde_json::json!({ "thread": id, "paid_at": paid_at }),
+        )
+    }
+
+    pub fn drop_thread(&mut self, id: &str) -> Result<(), crate::actions::ActionError> {
+        self.ledger_action("thread_drop", serde_json::json!({ "thread": id }))
+    }
+
+    pub fn reopen_thread(&mut self, id: &str) -> Result<(), crate::actions::ActionError> {
+        self.ledger_action("thread_reopen", serde_json::json!({ "thread": id }))
     }
 
     // ------------------------------------------------------------ actions
@@ -255,6 +406,27 @@ impl Workspace {
     /// run on saved prose: unsaved text in the editor is saved first, and
     /// afterwards every panel shows the project as the action left it.
     pub fn run_action(
+        &mut self,
+        name: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, crate::actions::ActionError> {
+        let result = self.panel_action(name, args);
+        if let Some(spec) = crate::actions::find(name) {
+            self.last_action = Some(ActionOutcome {
+                name: spec.name.to_string(),
+                title: spec.title.to_string(),
+                result: result.clone(),
+            });
+        }
+        result
+    }
+
+    /// What a panel's button calls: the registry action, on saved prose,
+    /// with the workspace brought up to date afterwards. [`run_action`]
+    /// is this plus a record of the outcome for the action form.
+    ///
+    /// [`run_action`]: Workspace::run_action
+    fn panel_action(
         &mut self,
         name: &str,
         args: &serde_json::Value,
@@ -290,11 +462,6 @@ impl Workspace {
             self.refresh_checkpoints();
             self.refresh_translator_notes();
         }
-        self.last_action = Some(ActionOutcome {
-            name: spec.name.to_string(),
-            title: spec.title.to_string(),
-            result: result.clone(),
-        });
         result
     }
 
@@ -468,6 +635,7 @@ impl Workspace {
         self.kits = Kits::default();
         self.divergences = Divergences::default();
         self.returns = TranslatorReturns::default();
+        self.ledger = Ledger::default();
         self.refresh_checkpoints();
         self.refresh_translator_notes();
     }

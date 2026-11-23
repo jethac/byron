@@ -24,6 +24,7 @@ use std::path::Path;
 
 use crate::actions_checks as c;
 use crate::actions_project as p;
+use crate::actions_threads as t;
 
 use byron_formats::wire::WireFact;
 use byron_studio::{
@@ -605,6 +606,13 @@ const UPTO: ParamSpec = ParamSpec {
     help: "Look no further than this position (book.chapter.scene). It can only narrow the session's scope.",
 };
 
+const THREAD: ParamSpec = ParamSpec {
+    name: "thread",
+    kind: ParamKind::String,
+    required: true,
+    help: "The thread: its id or exact title, from thread_list.",
+};
+
 static REGISTRY: &[ActionSpec] = &[
     ActionSpec {
         name: "project_status",
@@ -749,6 +757,77 @@ static REGISTRY: &[ActionSpec] = &[
         writes: true,
         aliases: &[],
         run: p::archive_import,
+    },
+    ActionSpec {
+        name: "thread_list",
+        title: "Threads and ideas",
+        journey: "B-30",
+        description: "Every promise the story has made: open, overdue, paid and dropped threads, with counts. An Author session also sees ideas not yet placed, notes, and what the continuity check says is overdue.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: t::thread_list,
+    },
+    ActionSpec {
+        name: "thread_idea_add",
+        title: "Catch an idea",
+        journey: "B-29",
+        description: "Keep an idea before it has a place in the story. It is the author's alone: no kit, reader or translator scope can see it.",
+        params: &[
+            ParamSpec { name: "title", kind: ParamKind::String, required: true, help: "The idea, in a line." },
+            ParamSpec { name: "notes", kind: ParamKind::String, required: false, help: "Anything else about it. Never leaves an Author scope." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: t::thread_idea_add,
+    },
+    ActionSpec {
+        name: "thread_promote",
+        title: "Promote an idea to a thread",
+        journey: "B-29",
+        description: "Give an idea the position where the story first raises it. From then on it is an open thread: a promise to the reader.",
+        params: &[
+            THREAD,
+            ParamSpec { name: "opened_at", kind: ParamKind::String, required: true, help: "Position where the story raises it (book.chapter.scene)." },
+            ParamSpec { name: "max_gap", kind: ParamKind::Integer, required: false, help: "Chapters it may go untouched before the check calls it overdue." },
+            ParamSpec { name: "load_bearing", kind: ParamKind::Boolean, required: false, help: "Whether the plot depends on it being paid." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: t::thread_promote,
+    },
+    ActionSpec {
+        name: "thread_pay",
+        title: "Mark a thread paid",
+        journey: "B-30",
+        description: "Record where the story keeps a promise.",
+        params: &[
+            THREAD,
+            ParamSpec { name: "paid_at", kind: ParamKind::String, required: true, help: "Position where it is paid (book.chapter.scene)." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: t::thread_pay,
+    },
+    ActionSpec {
+        name: "thread_drop",
+        title: "Drop a thread",
+        journey: "B-30",
+        description: "Record that the story will not pay this promise. The thread is kept, as dropped.",
+        params: &[THREAD],
+        writes: true,
+        aliases: &[],
+        run: t::thread_drop,
+    },
+    ActionSpec {
+        name: "thread_reopen",
+        title: "Reopen a thread",
+        journey: "B-30",
+        description: "Make a paid or dropped thread open again.",
+        params: &[THREAD],
+        writes: true,
+        aliases: &[],
+        run: t::thread_reopen,
     },
     ActionSpec {
         name: "canon_true_at",

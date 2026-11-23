@@ -21,6 +21,7 @@
 pub mod actions;
 mod actions_checks;
 mod actions_project;
+mod actions_threads;
 pub mod divergences;
 pub mod mcp;
 pub mod provider;

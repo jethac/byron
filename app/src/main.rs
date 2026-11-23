@@ -189,6 +189,7 @@ impl App {
         self.sync_canon(&ws);
         self.sync_returns(&ws);
         self.sync_action(&ws);
+        self.sync_ledger(&ws);
         // The registry actions are available only with a project open; the
         // shell reads availability when the commands are published.
         let open = snapshot.is_some();
@@ -255,6 +256,98 @@ impl App {
         }
     }
 
+    /// The Ledger: what `thread_list` returned, in words.
+    fn sync_ledger(&self, ws: &Workspace) {
+        let w = &self.window;
+        let ledger = ws.ledger();
+        let rows: Vec<LedgerRow> = ledger
+            .threads
+            .iter()
+            .map(|thread| {
+                let state = match (thread.status.as_str(), thread.overdue) {
+                    ("open", true) => "Overdue",
+                    ("open", false) => "Open",
+                    ("idea", _) => "Idea",
+                    ("paid", _) => "Paid",
+                    _ => "Dropped",
+                };
+                let mut place = match (&thread.opened_at, &thread.paid_at) {
+                    (None, _) => "No place in the story yet".to_string(),
+                    (Some(opened), None) => format!("Opens at {opened}"),
+                    (Some(opened), Some(paid)) => format!("Opens at {opened}, paid at {paid}"),
+                };
+                if let (Some(gap), "open") = (thread.max_gap, thread.status.as_str()) {
+                    place.push_str(&format!(
+                        " · overdue after {gap} quiet chapter{}",
+                        if gap == 1 { "" } else { "s" }
+                    ));
+                }
+                LedgerRow {
+                    id: thread.id.as_str().into(),
+                    title: thread.title.as_str().into(),
+                    status: thread.status.as_str().into(),
+                    state: state.into(),
+                    r#where: place.into(),
+                    attention: thread.attention.join(" ").into(),
+                    notes: thread.notes.as_str().into(),
+                    overdue: thread.overdue,
+                }
+            })
+            .collect();
+        let plural =
+            |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        w.set_ledger_summary(
+            format!(
+                "{} · {} open · {} overdue · {} paid · {} dropped",
+                plural(ledger.ideas, "idea", "ideas"),
+                ledger.open,
+                ledger.overdue,
+                ledger.paid,
+                ledger.dropped
+            )
+            .into(),
+        );
+        let selected = w.get_ledger_selected();
+        let status = ledger
+            .threads
+            .iter()
+            .find(|thread| thread.id.as_str() == selected.as_str())
+            .map(|thread| thread.status.clone());
+        if status.is_none() {
+            w.set_ledger_selected(SharedString::default());
+        }
+        w.set_ledger_selected_status(status.unwrap_or_default().into());
+        w.set_ledger_rows(ModelRc::new(VecModel::from(rows)));
+        let (error, next) = ledger
+            .error
+            .as_ref()
+            .map(|e| (e.message.clone(), e.next.clone()))
+            .unwrap_or_default();
+        w.set_ledger_error(error.into());
+        w.set_ledger_next(next.into());
+    }
+
+    /// Run one of the Ledger's buttons, then say what happened.
+    fn ledger_button(
+        &self,
+        done: &str,
+        run: impl FnOnce(&mut Workspace) -> Result<(), byron_app::actions::ActionError>,
+    ) -> bool {
+        let result = run(&mut self.workspace.borrow_mut());
+        self.sync();
+        match &result {
+            Ok(()) => {
+                let summary = self.window.get_ledger_summary();
+                self.window
+                    .set_announce(format!("{done}. {summary}").into());
+            }
+            Err(refused) => self
+                .window
+                .set_announce(format!("{} {}", refused.message, refused.next).into()),
+        }
+        result.is_ok()
+    }
+
     /// The action form: built from the registry's parameter list for the
     /// chosen action, with what it last returned.
     fn sync_action(&self, ws: &Workspace) {
@@ -309,6 +402,46 @@ impl App {
         let _ = self.workspace.borrow_mut().open_action(name);
         self.window.set_view("action".into());
         self.sync();
+        self.announce_action();
+    }
+
+    /// Say what the last action returned, in a line: the result is JSON on
+    /// screen, which a screen reader should not have to read through to
+    /// learn whether anything happened.
+    fn announce_action(&self) {
+        let ws = self.workspace.borrow();
+        let Some(last) = ws.last_action() else {
+            return;
+        };
+        let words = match &last.result {
+            Err(refused) => format!("{}: {} {}", last.title, refused.message, refused.next),
+            Ok(value) => {
+                let preview = value["dry_run"] == true;
+                let lists: Vec<String> = value
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(key, value)| {
+                        value
+                            .as_array()
+                            .map(|list| format!("{key}: {}", list.len()))
+                    })
+                    .collect();
+                let what = match value["changed"].as_bool() {
+                    Some(true) if preview => "would change the project".to_string(),
+                    Some(true) => "done".to_string(),
+                    Some(false) => "nothing to change".to_string(),
+                    None if lists.is_empty() => "done".to_string(),
+                    None => lists.join(", "),
+                };
+                format!(
+                    "{}{}: {what}",
+                    last.title,
+                    if preview { ", preview" } else { "" }
+                )
+            }
+        };
+        self.window.set_announce(words.into());
     }
 
     fn act(&self, action: impl FnOnce(&mut Workspace)) {
@@ -734,7 +867,13 @@ fn commands() -> Rc<Commands> {
             },
         ),
         action("go.desk", "Show the Desk", Some("Ctrl 1"), "Go", |app| {
-            app.window.set_view("desk".into())
+            app.window.set_view("desk".into());
+            // Back at the Desk the keys go to the scene, if one is open.
+            if app.window.get_active_scene() != "" {
+                app.window.invoke_focus_editor();
+            } else {
+                app.window.invoke_focus_workspace();
+            }
         }),
         action(
             "go.checkpoints",
@@ -768,6 +907,16 @@ fn commands() -> Rc<Commands> {
             |app| {
                 app.act(|ws| ws.refresh_translator_notes());
                 app.window.set_view("returns".into());
+            },
+        ),
+        action(
+            "go.ledger",
+            "Show the Ledger: ideas and threads",
+            Some("Ctrl 6"),
+            "Go",
+            |app| {
+                app.act(|ws| ws.refresh_ledger());
+                app.window.set_view("ledger".into());
             },
         ),
     ];
@@ -817,6 +966,7 @@ fn commands() -> Rc<Commands> {
                     MenuItem::of("go.kits"),
                     MenuItem::of("go.canon"),
                     MenuItem::of("go.returns"),
+                    MenuItem::of("go.ledger"),
                     MenuItem::of("go.editor"),
                 ],
             ),
@@ -910,6 +1060,43 @@ fn wire(app: &Rc<App>) {
     w.on_discard_recovery(|| with_app(|app| app.act(|ws| ws.discard_recovery())));
     w.on_dismiss_save_error(|| with_app(|app| app.act(|ws| ws.clear_error())));
 
+    w.on_select_thread(|id| {
+        with_app(|app| {
+            app.window.set_ledger_selected(id);
+            app.sync();
+        })
+    });
+    w.on_catch_idea(|title, notes| {
+        with_app(|app| {
+            if app.ledger_button("Idea kept", |ws| ws.catch_idea(title.trim(), notes.trim())) {
+                app.window.set_idea_title(SharedString::default());
+                app.window.set_idea_notes(SharedString::default());
+            }
+        })
+    });
+    w.on_promote_thread(|id, opened_at, max_gap| {
+        with_app(|app| {
+            app.ledger_button("Promoted to a thread", |ws| {
+                ws.promote_thread(&id, opened_at.trim(), &max_gap)
+            });
+        })
+    });
+    w.on_pay_thread(|id, paid_at| {
+        with_app(|app| {
+            app.ledger_button("Marked paid", |ws| ws.pay_thread(&id, paid_at.trim()));
+        })
+    });
+    w.on_drop_thread(|id| {
+        with_app(|app| {
+            app.ledger_button("Dropped", |ws| ws.drop_thread(&id));
+        })
+    });
+    w.on_reopen_thread(|id| {
+        with_app(|app| {
+            app.ledger_button("Reopened", |ws| ws.reopen_thread(&id));
+        })
+    });
+
     w.on_action_field_edited(|index, value| {
         with_app(|app| {
             app.workspace
@@ -921,6 +1108,7 @@ fn wire(app: &Rc<App>) {
         with_app(|app| {
             let _ = app.workspace.borrow_mut().submit_action(preview);
             app.sync();
+            app.announce_action();
         })
     });
     w.on_close_action(|| with_app(|app| app.act(|ws| ws.close_action())));

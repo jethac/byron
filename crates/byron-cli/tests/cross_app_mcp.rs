@@ -323,16 +323,34 @@ fn an_agent_drives_the_kit_round_trip_across_both_apps() {
     }
 
     // ---- X-02 Ask the author a question --------------------------------
-    // The agent finds the segment through Housecat's own tools.
-    let harbour = segments
+    // The agent finds what to ask about through Housecat's own tools: the
+    // kit's segments with their Byron chunk ids, and its fact records.
+    let kit_segments = housecat.ok("kit_segment_list", json!({"kit_id": kit_id}));
+    let kit_segments = kit_segments["segments"]
         .as_array()
-        .or_else(|| segments["segments"].as_array())
-        .unwrap_or_else(|| panic!("segment_list: {segments}"))
-        .iter()
-        .find(|s| s["source"].as_str() == Some("The harbour was full."))
-        .unwrap_or_else(|| panic!("no harbour segment in {segments}"))
+        .unwrap_or_else(|| panic!("kit_segment_list: {kit_segments}"))
         .clone();
-    let harbour_id = harbour["id"].as_str().unwrap().to_string();
+    assert_eq!(kit_segments.len(), 2, "{kit_segments:?}");
+    let harbour = kit_segments
+        .iter()
+        .find(|s| s["position"] == json!("1.2.1.1"))
+        .unwrap_or_else(|| panic!("no segment at 1.2.1.1 in {kit_segments:?}"))
+        .clone();
+    let harbour_id = harbour["segment_id"].as_str().unwrap().to_string();
+    let harbour_chunk = harbour["chunk_id"].as_str().unwrap().to_string();
+    let records = housecat.ok("kit_record_list", json!({"kit_id": kit_id}));
+    let fact_ids: Vec<&str> = records["records"]
+        .as_array()
+        .unwrap_or_else(|| panic!("kit_record_list: {records}"))
+        .iter()
+        .filter(|r| r["kind"] == json!("fact"))
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        fact_ids,
+        [rank.as_str()],
+        "the translator's side knows the one fact, by Byron's id"
+    );
 
     let ask = json!({"kit_id": kit_id, "text": "Full of what?", "segment_id": harbour_id});
     let mut dry = ask.clone();
@@ -430,14 +448,8 @@ fn an_agent_drives_the_kit_round_trip_across_both_apps() {
     // ---- X-03 Update the translator after a retcon ---------------------
     // The translator delivers both segments; the author then answers the
     // question by rewriting the harbour scene, and sends a second kit.
-    for (n, segment) in segments
-        .as_array()
-        .or_else(|| segments["segments"].as_array())
-        .unwrap()
-        .iter()
-        .enumerate()
-    {
-        let id = segment["id"].as_str().unwrap();
+    for (n, segment) in kit_segments.iter().enumerate() {
+        let id = segment["segment_id"].as_str().unwrap();
         let current = housecat.ok("segment_get", json!({"id": id}));
         housecat.ok(
             "segment_update",
@@ -487,7 +499,11 @@ fn an_agent_drives_the_kit_round_trip_across_both_apps() {
         .filter(|c| c["in_new_kit"] == json!(false))
         .map(|c| c["chunk"].as_str().unwrap())
         .collect();
-    assert_eq!(gone.len(), 1, "{authors}");
+    assert_eq!(
+        gone,
+        [harbour_chunk.as_str()],
+        "the chunk Byron reports gone is the one Housecat bound the segment to: {authors}"
+    );
 
     let translators = housecat.ok("kit_diff", json!({"kit_id": kit_id, "new": text(&kit_2)}));
     assert_eq!(

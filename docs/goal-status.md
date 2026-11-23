@@ -3,15 +3,16 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-24 (agent actions in the app; step 2 continues).
+Last updated: 2026-11-24 (Ledger panel and NVDA steps; step 2 continues).
 
 ## Resume here
 
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
   action registry, the MCP server), #112 (the cross-app scenario and the
-  last CLI commands onto the registry), and the PR that carries this
-  update (actions in the desktop app).
+  last CLI commands onto the registry), #113 (actions in the desktop
+  app), #114 (re-pin to jethaForge `085e26f`), and the PR that carries
+  this update (the Ledger, NVDA steps).
 - **Merging:** Jetha's standing authorization (2026-11-23, relayed by the
   coordinator): merge your own PRs when the local gates pass, with the
   gate results in the PR or merge commit; close issues the merged work
@@ -29,15 +30,23 @@ Last updated: 2026-11-24 (agent actions in the app; step 2 continues).
   (`sg-byron`, machine `stadia-testbed`). Until they are installed the
   `rust` and `app` CI jobs stop at their first step. Linux CI has never
   passed.
-- **Waiting on the Housecat lane:** a Housecat CI job that runs Byron's
-  cross-app test (it pins a Byron commit), and its `kit_segment_list` and
-  `kit_record_list` tools, after which the test should use them.
-- **Next, in order:** re-pin `app/` to jethaForge main `085e26f` (Slint
-  `53d838e`; it adds editor marks, find and replace, `Announcement`);
-  NVDA steps; then the panels in the order the coordinator gave: Ledger
-  and bunnies (B-29, B-30), markers (B-16, B-31), notebook (B-18), aliases
-  and the Reader-position preview (B-21, B-22), wider fact form (B-20),
-  Map and plan context (B-17, B-32), checker queue (B-35), voice phases
+- **Waiting on the Housecat lane:** the result of its CI job `cross-app`,
+  which runs Byron's cross-app test on Linux at a pinned Byron commit.
+  After this PR merges, send it the new commit: the test now uses
+  Housecat's `kit_segment_list` and `kit_record_list` (Housecat master
+  `1a44bf5` or later).
+- **Waiting on the jethaForge lane:** the main commit that pins Slint
+  `3818b09` (fixes the IME candidate list straight after a layout switch).
+  When re-pinning to it, `app/ui/app.slint` must export `EditorMark` and
+  `MarkStyle` from `@jethaforge`. Also asked for: an accessible name on
+  `TextField`.
+- **Panels route through actions.** The coordinator's rule (2026-11-24):
+  a panel's buttons call the registry actions, so the panel, the palette
+  and MCP are one code path. The Ledger does. Desk, Checkpoints, Kits,
+  Canon and Returns are to be moved when they are next worked on.
+- **Next, in order:** markers (B-16, B-31), notebook (B-18), aliases and
+  the Reader-position preview (B-21, B-22), wider fact form (B-20), Map
+  and plan context (B-17, B-32), checker queue (B-35), voice phases
   (B-34), canon sidebar and early-name warning (B-14, B-15), settings
   (B-47), docking (B-49). The Story Lines map (B-33) waits for the Map.
 
@@ -47,15 +56,18 @@ Reference: `docs/agents.md`.
 
 | What | Evidence |
 |---|---|
-| `byron_app::actions`: 28 actions, each with a name after its journey, a parameter list, a dry run if it writes, idempotent writes, and errors that say what to do next. `byron actions`, `byron do` and `byron mcp` read it. | `cargo test -p byron-app --test actions --locked`: 10 passed (2026-11-24). |
+| `byron_app::actions`: 34 actions, each with a name after its journey, a parameter list, a dry run if it writes, idempotent writes, and errors that say what to do next. `byron actions`, `byron do` and `byron mcp` read it. | `cargo test -p byron-app --test actions --locked`: 10 passed (2026-11-24). |
 | A-04: nothing past a session's scope comes back from any read tool, for every bound of a 12-chapter series; an entity is found by a name only where the scope knows it. The store's scope property tests also run through the tools. | Same suite, and `scope_properties_mcp.rs`. |
 | Every older command (`init`, `import`, `canon add`, `canon sync`, `facts-at`, `kit export`, `kit diff`, `check`, `leaktest`, `publish`) runs a registry action. The command line has no canon or kit code of its own. | `crates/byron-cli/tests/cli_smoke.rs` passes unchanged. |
 | A-05: X-01, X-02 and X-03 driven across `byron mcp` and Housecat's `housecat-headless mcp`, tools only. | `HOUSECAT_HEADLESS=... cargo test -p byron-cli --test cross_app_mcp -- --ignored`: 1 passed on Windows against Housecat master `37c8b73` (2026-11-24). Not run on Linux, not in CI. |
 | The desktop app: every registry action is in Ctrl+K and an Actions menu, generated from the registry. An action that needs parameters opens a form built from its parameter list, with Preview for writes. `Workspace::run_action` calls the same `actions::call` as `byron do` and MCP. | `cargo test -p byron-app --test workspace --locked`: 43 passed. Self-test steps 27 to 31: the palette runs the continuity check and `byron do` returns the same JSON. |
 
-Not done here: the panels still call the workspace's own methods and not
-the actions; the action form is text fields and a JSON result; no action
-yet for threads and ideas, markers, the plan or voice phases.
+| The Ledger (B-29, B-30): ideas, promotion to a thread, open / overdue / paid / dropped with counts. Six `thread_*` actions; the panel (Ctrl+6) lists what `thread_list` returns and its buttons run the actions. Overdue is whatever the continuity check reports for the thread. A reader's session never sees an idea, a note or a warning. | `actions.rs::ideas_become_threads_and_the_ledger_shows_what_is_owed`, `workspace.rs::the_ledger_catches_ideas_and_tracks_promises_through_the_actions`; self-test steps 32 to 35. |
+| Screen reader (B-48): NVDA steps for panels, the editor, save, the Ledger, the palette and an action. | `app/checks/byron-nvda.psd1`: 26 passed, 0 failed, 1 known gap (2026-11-24). Real IME: 21 passed, 1 failed, the failure a shell bug fixed in jethaForge's next pin. Both in `app/checks/README.md`. |
+
+Not done here: the five older panels still call the workspace's own
+methods and not the actions; the action form is text fields and a JSON
+result; no action yet for markers, the notebook, the plan or voice phases.
 
 ## Step 0: housekeeping
 
@@ -481,16 +493,18 @@ Byron's plan for each.
 
 ## Latest gate run (2026-11-24, Windows 11)
 
-On the branch `ax/workspace-actions`, before it merged.
+On the branch `ledger/threads`, before it merged.
 
 | Gate | Command | Result |
 |---|---|---|
 | Format | `cargo fmt --all -- --check`, and the same in `app/` | clean |
-| Rust tests | `cargo test --workspace --locked` | 458 passed, 0 failed, 2 ignored |
+| Rust tests | `cargo test --workspace --locked` | 460 passed, 0 failed, 2 ignored |
 | Cross-app | `cargo test -p byron-cli --test cross_app_mcp --locked -- --ignored` with `HOUSECAT_HEADLESS` set | 1 passed |
 | Clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` | clean |
 | App clippy | `cargo clippy --locked -- -D warnings` in `app/` | clean |
-| Self-test | `byron-studio.exe --selftest <dir>` with `BYRON_CLI` set | 23 of 23 journeys, 31 of 31 steps |
+| Self-test | `byron-studio.exe --selftest <dir>` with `BYRON_CLI` set | 25 of 25 journeys, 35 of 35 steps |
+| Screen reader | `Test-Nvda.ps1` with `app/checks/byron-nvda.psd1` | 26 passed, 0 failed, 1 known gap |
+| Japanese IME | `Test-Ime.ps1` on the Desk (run on the re-pin, before the Ledger) | 21 passed, 1 failed (shell bug, fixed upstream) |
 
 Not run in this pass: the frontend gates (no frontend file changed), any
 Linux build, a release build.
