@@ -13,6 +13,8 @@ env:
 jobs:
   rust:
     runs-on: [self-hosted, Linux, X64]
+    # A hung step must not hold the only runner.
+    timeout-minutes: 60
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/../cargo-target
       # A toolchain directory of this repository's own, kept beside the
@@ -29,9 +31,10 @@ jobs:
           BYRON_SHARED_STACK_DEPLOY_KEY: ${{ secrets.BYRON_SHARED_STACK_DEPLOY_KEY }}
         run: bash scripts/configure-shared-stack-auth.sh
       - uses: actions/setup-node@v4
+        # No `cache: npm`: its post-job save to GitHub's cache service hung
+        # and held the only runner. The self-hosted runner keeps ~/.npm.
         with:
           node-version: 24
-          cache: npm
       # The desktop is part of the workspace. Tauri embeds these assets when
       # compiling its default custom-protocol feature, including clippy/tests.
       - run: npm ci
@@ -48,6 +51,7 @@ jobs:
 
   frontend:
     runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Authenticate private shared-stack dependency
@@ -57,9 +61,10 @@ jobs:
           BYRON_SHARED_STACK_DEPLOY_KEY: ${{ secrets.BYRON_SHARED_STACK_DEPLOY_KEY }}
         run: bash scripts/configure-shared-stack-auth.sh
       - uses: actions/setup-node@v4
+        # No `cache: npm`: its post-job save to GitHub's cache service hung
+        # and held the only runner. The self-hosted runner keeps ~/.npm.
         with:
           node-version: 24
-          cache: npm
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
