@@ -50,9 +50,17 @@ fn init_creates_project_and_refuses_clobber() {
     );
     assert!(!tmp.path().join("series/.byron").exists());
 
+    // The same request again is not an error and changes nothing; a
+    // different project in the same folder is refused.
+    let (code, out, _) = run(tmp.path(), &["init", "series", "--title", "Zoë's 故事"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("already have"), "{out}");
     let (code, _, err) = run(tmp.path(), &["init", "series", "--title", "again"]);
     assert_ne!(code, 0);
-    assert!(err.contains("exists") || err.contains("non-empty"), "{err}");
+    assert!(
+        err.contains("already a project") && err.contains("Next:"),
+        "{err}"
+    );
 
     // Project kinds are the facade set; unknown kinds are refused.
     let (code, _, err) = run(
@@ -464,13 +472,20 @@ fn publish_html_and_docx_through_cli() {
         .join("pub-md/prose/book-01/ch-000001/scene-0001.md")
         .exists());
 
-    // Refusals: non-empty destination and unknown format.
-    let (code, _, err) = run(
+    // Publishing the same thing to the same place again changes nothing;
+    // a destination that holds something else is never overwritten.
+    let (code, out, _) = run(
         tmp.path(),
         &["publish", "html", "--project", "proj", "--out", "pub-html"],
     );
-    assert_eq!(code, 1, "non-empty destination refused");
-    assert!(err.contains("non-empty"), "{err}");
+    assert_eq!(code, 0, "the same publication twice is fine");
+    assert!(out.contains("already holds"), "{out}");
+    let (code, _, err) = run(
+        tmp.path(),
+        &["publish", "docx", "--project", "proj", "--out", "pub-html"],
+    );
+    assert_eq!(code, 1, "a destination holding something else is refused");
+    assert!(err.contains("something else"), "{err}");
 
     let (code, _, err) = run(
         tmp.path(),

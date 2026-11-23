@@ -519,20 +519,33 @@ pub fn checkpoint_project(
     state: &StudioState,
 ) -> Result<CheckpointReport, String> {
     let message = string_arg(&message, "message")?;
-    state.with_project(|project| {
-        let archive = refresh_derived_dir(project.path(), "archive", |out| {
-            byron_formats::export_series(project.store(), &byron_studio::Scope::Author, out)
-        })?;
-        let manuscript = refresh_derived_dir(project.path(), "manuscript", |out| {
-            byron_formats::publish_markdown(project.store(), out)
-        })?;
-        let id = byron_git::checkpoint(project.path(), &message)?;
-        Ok(CheckpointReport {
-            id,
-            archive_path: archive.to_string_lossy().into(),
-            manuscript_path: manuscript.to_string_lossy().into(),
-        })
+    state.with_project(|project| checkpoint_of(project, &message))
+}
+
+/// Refresh the human-readable exports and record them as a checkpoint.
+pub(crate) fn checkpoint_of(
+    project: &StudioProject,
+    message: &str,
+) -> anyhow::Result<CheckpointReport> {
+    let archive = refresh_derived_dir(project.path(), "archive", |out| {
+        byron_formats::export_series(project.store(), &byron_studio::Scope::Author, out)
+    })?;
+    let manuscript = refresh_derived_dir(project.path(), "manuscript", |out| {
+        byron_formats::publish_markdown(project.store(), out)
+    })?;
+    let id = byron_git::checkpoint(project.path(), message)?;
+    Ok(CheckpointReport {
+        id,
+        archive_path: archive.to_string_lossy().into(),
+        manuscript_path: manuscript.to_string_lossy().into(),
     })
+}
+
+pub(crate) fn checkpoint_log_of(
+    project: &StudioProject,
+    limit: usize,
+) -> anyhow::Result<Vec<byron_git::Checkpoint>> {
+    byron_git::log(project.path(), limit)
 }
 
 /// Up to `limit` checkpoints, newest first.
@@ -553,23 +566,25 @@ pub fn checkpoint_log(
 /// side effect of a failing diff. Excluded paths (databases, secrets) never
 /// appear.
 pub fn checkpoint_diff(state: &StudioState) -> Result<String, String> {
-    state.with_project(|project| {
-        // byron-git roots the repository exactly at the project path
-        // (`path/.git`); matching that contract keeps a diff-without-
-        // checkpoint from leaving anything behind.
-        anyhow::ensure!(
-            project.path().join(".git").exists(),
-            "no repository at {}; run init or checkpoint first",
-            project.path().display()
-        );
-        refresh_derived_dir(project.path(), "archive", |out| {
-            byron_formats::export_series(project.store(), &byron_studio::Scope::Author, out)
-        })?;
-        refresh_derived_dir(project.path(), "manuscript", |out| {
-            byron_formats::publish_markdown(project.store(), out)
-        })?;
-        byron_git::diff(project.path())
-    })
+    state.with_project(checkpoint_diff_of)
+}
+
+pub(crate) fn checkpoint_diff_of(project: &StudioProject) -> anyhow::Result<String> {
+    // byron-git roots the repository exactly at the project path
+    // (`path/.git`); matching that contract keeps a diff-without-
+    // checkpoint from leaving anything behind.
+    anyhow::ensure!(
+        project.path().join(".git").exists(),
+        "no repository at {}; run init or checkpoint first",
+        project.path().display()
+    );
+    refresh_derived_dir(project.path(), "archive", |out| {
+        byron_formats::export_series(project.store(), &byron_studio::Scope::Author, out)
+    })?;
+    refresh_derived_dir(project.path(), "manuscript", |out| {
+        byron_formats::publish_markdown(project.store(), out)
+    })?;
+    byron_git::diff(project.path())
 }
 
 #[cfg(test)]

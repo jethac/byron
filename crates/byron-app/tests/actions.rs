@@ -429,3 +429,459 @@ fn the_server_speaks_only_json_rpc_and_lists_the_registry() {
         .contains("upto"));
     assert_eq!(replies[6]["result"], json!({}));
 }
+
+// ---- A-02 / A-05: the author's journeys, end to end through the tools ------
+
+fn author_tool(session: &AgentSession, name: &str, arguments: Value) -> Value {
+    let (value, is_error) = tool(session, name, arguments);
+    assert!(!is_error, "{name} failed: {value}");
+    value
+}
+
+/// Start a project, write, checkpoint, publish, send a kit, take notes back,
+/// and move the project to another folder: every step through a tool, every
+/// write with a dry run that changes nothing and a repeat that changes
+/// nothing.
+#[test]
+fn an_agent_walks_the_authors_journeys_with_dry_runs_and_repeats() {
+    use byron_formats::returns::{write_translator_notes, TranslatorNoteRow};
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    let path = dir.path().join("book.byron");
+
+    // B-01: before any project exists.
+    let create = json!({"path": path.to_str().unwrap(), "title": "The Book", "kind": "original"});
+    let dry = actions::call_without_project(
+        "project_create",
+        &json!({"path": path.to_str().unwrap(), "title": "The Book", "dry_run": true}),
+    )
+    .unwrap();
+    assert_eq!(dry["changed"], json!(true));
+    assert!(!path.exists(), "a dry run created the project");
+    assert_eq!(
+        actions::call_without_project("project_create", &create).unwrap()["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        actions::call_without_project("init", &create).unwrap()["changed"],
+        json!(false),
+        "the old name still works, and twice is once"
+    );
+    let wrong = actions::call_without_project(
+        "project_create",
+        &json!({"path": path.to_str().unwrap(), "title": "Other"}),
+    )
+    .unwrap_err();
+    assert!(wrong.next.contains("another folder"));
+    assert!(actions::call_without_project("scene_add", &json!({}))
+        .unwrap_err()
+        .next
+        .contains("project_create"));
+
+    let session = author(&path);
+    let all = |session: &AgentSession| {
+        serde_json::to_string(&author_tool(session, "prose_read", json!({}))).unwrap()
+    };
+
+    // B-10: scenes.
+    let add = json!({"title": "Arrival", "chapter": 1, "scene": 1});
+    let mut dry = add.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&session, "scene_add", dry)["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "project_status", json!({}))["visible"]["scenes"],
+        0,
+        "a dry run added a scene"
+    );
+    assert_eq!(
+        author_tool(&session, "scene_add", add.clone())["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "scene_add", add)["changed"],
+        json!(false)
+    );
+    let (taken, is_error) = tool(
+        &session,
+        "scene_add",
+        json!({"title": "Other", "chapter": 1, "scene": 1}),
+    );
+    assert!(
+        is_error
+            && taken["next"]
+                .as_str()
+                .unwrap()
+                .contains("next free scene number")
+    );
+    let (zero, is_error) = tool(
+        &session,
+        "scene_add",
+        json!({"title": "Zero", "chapter": 0, "scene": 1}),
+    );
+    assert!(is_error && zero["next"].as_str().unwrap().contains("start at 1"));
+    author_tool(
+        &session,
+        "scene_add",
+        json!({"title": "Harbour", "chapter": 2, "scene": 1}),
+    );
+
+    let prose = "  She came in on the tide. 東京 🌊\n\nSecond paragraph.  ";
+    let save = json!({"scene": "1.1.1", "text": prose});
+    let mut dry = save.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&session, "scene_save", dry)["changed"],
+        json!(true)
+    );
+    assert!(!all(&session).contains("tide"), "a dry run saved the text");
+    assert_eq!(
+        author_tool(&session, "scene_save", save.clone())["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "scene_save", save)["changed"],
+        json!(false)
+    );
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.2.1", "text": "The harbour was empty."}),
+    );
+    let scenes = StudioProject::open(&path)
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .scenes;
+    assert_eq!(
+        scenes.iter().find(|s| s.title == "Arrival").unwrap().text,
+        prose,
+        "stored exactly as given"
+    );
+
+    // B-40: checkpoints.
+    assert_eq!(
+        author_tool(&session, "checkpoint_list", json!({}))["checkpoints"],
+        json!([])
+    );
+    assert_eq!(
+        author_tool(&session, "checkpoint_pending", json!({}))["has_checkpoint"],
+        json!(false)
+    );
+    let dry = author_tool(
+        &session,
+        "checkpoint_record",
+        json!({"message": "first", "dry_run": true}),
+    );
+    assert_eq!(dry["changed"], json!(true));
+    assert_eq!(
+        author_tool(&session, "checkpoint_list", json!({}))["checkpoints"],
+        json!([]),
+        "a dry run recorded a checkpoint"
+    );
+    let first = author_tool(&session, "checkpoint_record", json!({"message": "first"}));
+    assert_eq!(first["changed"], json!(true));
+    let again = author_tool(
+        &session,
+        "checkpoint_record",
+        json!({"message": "nothing new"}),
+    );
+    assert_eq!(
+        (again["changed"].clone(), again["id"].clone()),
+        (json!(false), first["id"].clone())
+    );
+    assert_eq!(
+        author_tool(
+            &session,
+            "checkpoint_record",
+            json!({"message": "x", "dry_run": true})
+        )["changed"],
+        json!(false)
+    );
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.2.1", "text": "The harbour was full."}),
+    );
+    let pending = author_tool(&session, "checkpoint_pending", json!({}));
+    let patch = pending["patch"].as_str().unwrap();
+    assert!(
+        patch.contains("+The harbour was full.") && patch.contains("-The harbour was empty."),
+        "{patch}"
+    );
+    author_tool(&session, "checkpoint_record", json!({"message": "second"}));
+    let list = author_tool(&session, "checkpoint_list", json!({}));
+    let messages: Vec<&str> = list["checkpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages, ["second", "first"]);
+
+    // B-45: publishing.
+    let html = at("html");
+    assert_eq!(
+        author_tool(
+            &session,
+            "publish",
+            json!({"format": "html", "dry_run": true})
+        )["scenes"],
+        2
+    );
+    assert!(!std::path::Path::new(&html).exists());
+    assert_eq!(
+        author_tool(&session, "publish", json!({"format": "html", "out": html}))["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "publish", json!({"format": "html", "out": html}))["changed"],
+        json!(false)
+    );
+    let (other, is_error) = tool(&session, "publish", json!({"format": "docx", "out": html}));
+    assert!(
+        is_error
+            && other["next"]
+                .as_str()
+                .unwrap()
+                .contains("does not exist yet")
+    );
+    assert!(
+        std::fs::read_to_string(dir.path().join("html/manuscript.html"))
+            .unwrap()
+            .contains("The harbour was full.")
+    );
+
+    // B-42, B-43, B-44: a kit out, notes back, a second kit, the difference.
+    let (kit1, kit2) = (at("kit-1"), at("kit-2"));
+    author_tool(
+        &session,
+        "kit_export",
+        json!({"through_chapter": 2, "out": kit1}),
+    );
+    let kit = byron_formats::read_kit(std::path::Path::new(&kit1)).unwrap();
+    let chunk = kit.chunks().last().unwrap();
+    let returns = dir.path().join("returns.jsonl");
+    write_translator_notes(
+        &returns,
+        &[TranslatorNoteRow::for_chunk(
+            "hc-1",
+            &chunk.id,
+            "Full of what?",
+        )],
+    )
+    .unwrap();
+    let import = json!({"path": returns.to_str().unwrap()});
+    let dry = author_tool(
+        &session,
+        "returns_import",
+        json!({"path": returns.to_str().unwrap(), "dry_run": true}),
+    );
+    assert_eq!(
+        (dry["changed"].clone(), dry["imported"].clone()),
+        (json!(true), json!(1))
+    );
+    assert_eq!(
+        author_tool(&session, "returns_list", json!({}))["notes"],
+        json!([]),
+        "a dry run imported the notes"
+    );
+    assert_eq!(
+        author_tool(&session, "returns_import", import.clone())["imported"],
+        1
+    );
+    let repeat = author_tool(&session, "returns_import", import);
+    assert_eq!(
+        (repeat["changed"].clone(), repeat["duplicates"].clone()),
+        (json!(false), json!(1))
+    );
+    let notes = author_tool(&session, "returns_list", json!({}));
+    let note = &notes["notes"][0];
+    assert_eq!(
+        (
+            note["note"].clone(),
+            note["target_status"].clone(),
+            note["decision"].clone()
+        ),
+        (json!("Full of what?"), json!("verified"), Value::Null)
+    );
+    let decide = json!({"id": note["id"], "decision": "resolve"});
+    let mut dry = decide.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&session, "returns_decide", dry)["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "returns_list", json!({}))["notes"][0]["decision"],
+        Value::Null
+    );
+    assert_eq!(
+        author_tool(&session, "returns_decide", decide.clone())["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "returns_decide", decide)["changed"],
+        json!(false)
+    );
+    let (flip, is_error) = tool(
+        &session,
+        "returns_decide",
+        json!({"id": note["id"], "decision": "reject"}),
+    );
+    assert!(is_error && flip["error"].as_str().unwrap().contains("already resolved"));
+
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.2.1", "text": "The harbour was full of grey ships."}),
+    );
+    author_tool(
+        &session,
+        "kit_export",
+        json!({"through_chapter": 2, "out": kit2}),
+    );
+    let same = author_tool(&session, "kit_diff", json!({"old": kit1, "new": kit1}));
+    assert_eq!(same["identical"], json!(true));
+    let diff = author_tool(&session, "kit_diff", json!({"old": kit1, "new": kit2}));
+    assert_eq!(
+        diff["changes"],
+        json!([{"change": "~", "table": "prose", "id": "prose/book-01/ch-000002/scene-0001.md"}])
+    );
+    let affected = diff["affected_chunks"].as_array().unwrap();
+    assert!(
+        affected
+            .iter()
+            .any(|c| c["chunk"] == chunk.id.as_str() && c["in_new_kit"] == json!(false)),
+        "the old chunk is reported as gone"
+    );
+    assert_eq!(
+        author_tool(&session, "returns_list", json!({}))["notes"][0]["target_status"],
+        "missing",
+        "the passage the note points at was rewritten"
+    );
+    let (not_a_kit, is_error) = tool(&session, "kit_diff", json!({"old": kit1, "new": html}));
+    assert!(is_error && not_a_kit["next"].as_str().unwrap().contains("kit_export"));
+
+    // B-04: Markdown chapters, in a second project.
+    let chapters = dir.path().join("chapters");
+    std::fs::create_dir_all(&chapters).unwrap();
+    std::fs::write(
+        chapters.join("01.md"),
+        "# One\n\nFirst.\n\n# Two\n\nSecond. 港\n",
+    )
+    .unwrap();
+    let md_path = dir.path().join("md.byron");
+    actions::call_without_project(
+        "project_create",
+        &json!({"path": md_path.to_str().unwrap(), "title": "From Markdown"}),
+    )
+    .unwrap();
+    let md = author(&md_path);
+    let import = json!({"path": chapters.to_str().unwrap()});
+    let dry = author_tool(
+        &md,
+        "manuscript_import",
+        json!({"path": chapters.to_str().unwrap(), "dry_run": true}),
+    );
+    assert_eq!(
+        (dry["changed"].clone(), dry["imported"]["scenes"].clone()),
+        (json!(true), json!(2))
+    );
+    assert_eq!(
+        author_tool(&md, "project_status", json!({}))["visible"]["scenes"],
+        0,
+        "a dry run imported"
+    );
+    assert_eq!(
+        author_tool(&md, "manuscript_import", import.clone())["changed"],
+        json!(true)
+    );
+    let repeat = author_tool(&md, "import", import);
+    assert_eq!(
+        repeat["changed"],
+        json!(false),
+        "the same folder twice does not double the manuscript: {repeat}"
+    );
+    assert_eq!(
+        author_tool(&md, "project_status", json!({}))["visible"]["scenes"],
+        2
+    );
+
+    // B-46: the whole project to another folder, through an Author archive.
+    let archive = at("archive");
+    byron_formats::export_series(
+        StudioProject::open(&path).unwrap().store(),
+        &Scope::Author,
+        std::path::Path::new(&archive),
+    )
+    .unwrap();
+    let moved_path = dir.path().join("moved.byron");
+    actions::call_without_project(
+        "project_create",
+        &json!({"path": moved_path.to_str().unwrap(), "title": "Moved"}),
+    )
+    .unwrap();
+    let moved = author(&moved_path);
+    let dry = author_tool(
+        &moved,
+        "archive_import",
+        json!({"path": archive, "dry_run": true}),
+    );
+    assert_eq!(
+        (dry["changed"].clone(), dry["imported"]["scenes"].clone()),
+        (json!(true), json!(2))
+    );
+    assert_eq!(
+        author_tool(&moved, "project_status", json!({}))["visible"]["scenes"],
+        0
+    );
+    assert_eq!(
+        author_tool(&moved, "archive_import", json!({"path": archive}))["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&moved, "archive_import", json!({"path": archive}))["changed"],
+        json!(false)
+    );
+    assert!(all(&moved).contains("東京 🌊"));
+    let (scoped, is_error) = tool(&moved, "archive_import", json!({"path": kit1}));
+    assert!(
+        is_error
+            && scoped["error"]
+                .as_str()
+                .unwrap()
+                .contains("Cannot merge a scoped kit")
+    );
+
+    // None of it from a reader session.
+    let reader = reader(&path, 2);
+    for name in actions::registry()
+        .iter()
+        .filter(|a| a.writes)
+        .map(|a| a.name)
+    {
+        let (refused, is_error) = tool(&reader, name, json!({}));
+        assert!(
+            is_error
+                && refused["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Author session"),
+            "{name}: {refused}"
+        );
+    }
+    for name in ["checkpoint_list", "checkpoint_pending", "returns_list"] {
+        let (refused, is_error) = tool(&reader, name, json!({}));
+        assert!(
+            is_error
+                && refused["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Author session"),
+            "{name}: {refused}"
+        );
+    }
+}

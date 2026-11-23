@@ -28,11 +28,31 @@ action's argument schema.
 
 | Action | Journey | Changes the project | What it does |
 |---|---|---|---|
+| `project_create` (also `init`) | B-01 | yes | Create a project folder; runs before any project exists |
 | `project_status` | B-02 | no | Title, kind, the session's scope, and how much that scope can see |
-| `canon_at` | B-22, A-04 | no | Entities by the name the reader knows, aliases and facts, as of the scope or an earlier position |
+| `manuscript_import` (also `import`) | B-04 | yes | Import a folder of Markdown chapters; the same folder twice adds nothing |
+| `scene_add` | B-10 | yes | Add an empty scene at a chapter and scene number |
+| `scene_save` | B-10 | yes | Replace a scene's text, stored exactly as given |
 | `prose_read` | B-10 | no | The manuscript as chunks with ids and positions, within the scope |
 | `canon_record_fact` | B-20 | yes | Record or correct a fact, with its two positions and its source |
+| `canon_at` | B-22, A-04 | no | Entities by the name the reader knows, aliases and facts, as of the scope or an earlier position |
+| `checkpoint_record` | B-40 | yes | Record the saved state; with nothing new, nothing is recorded |
+| `checkpoint_list` | B-40 | no | Checkpoints, newest first |
+| `checkpoint_pending` | B-40 | no | Saved changes since the last checkpoint, as a patch |
 | `kit_export` | B-42 | yes | Write a Translator or Reader kit through a chapter; the dry run reports what it would hold |
+| `kit_diff` | B-43 | no | What changed between two kits, and which chunks a translator should revisit |
+| `returns_import` | B-44 | yes | Import a translator's notes into the review queue |
+| `returns_list` | B-44 | no | The notes, each with whether its target still matches what the translator saw |
+| `returns_decide` | B-44 | yes | Resolve or reject a pending note |
+| `publish` | B-45 | yes | Write the manuscript as Markdown, HTML or DOCX into a new folder |
+| `archive_import` | B-46 | yes | Import a whole project from an Author archive; a scoped kit is refused |
+
+The older commands `byron init`, `byron import md` and `byron publish` now
+run these actions. They kept their names and arguments; two behaviours
+changed with the idempotence rule. `init` on a folder that already holds
+the same project succeeds and changes nothing (it used to fail), and
+`publish` into a folder that already holds the same publication succeeds
+and changes nothing; a destination holding anything else is still refused.
 
 ## Command line
 
@@ -99,11 +119,17 @@ cannot read what has not been revealed, whatever it is asked.
 
 ## Not done
 
-- Five actions exist. The Ship journeys need many more (scenes, aliases,
-  threads, markers, checkpoints, publishing, divergences, translator
-  returns); each new panel is to register its actions here first.
+- Ship journeys with no action yet: checkpoint restore (B-41), the fix-it
+  fork and divergence review (B-27, B-28), entities and aliases (B-20,
+  B-21), and everything whose panel is not built (threads, markers, plan,
+  checker, voice phases).
+- `byron canon`, `byron facts-at`, `byron kit`, `byron check` and
+  `byron leaktest` are still their own code, not registry actions.
 - The Slint app's palette and menus are still written by hand in
   `app/src/main.rs`. They do not read the registry.
-- The older `byron` subcommands (`init`, `import`, `canon`, `kit`, `check`,
-  `publish`) predate the registry and are separate code.
-- No MCP scenario runs in the app's `--selftest`.
+- No MCP scenario runs in the app's `--selftest`, and the cross-app round
+  trip (A-05) waits for Housecat's kit tools.
+- Two actions are not safely repeatable in every case and say so in their
+  results only through `changed`: `manuscript_import` recognises a repeat
+  by title and text of the scenes it just added, and a project created
+  elsewhere is not adopted by `project_create`.
