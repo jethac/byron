@@ -1317,3 +1317,185 @@ fn a_fix_it_fork_keeps_its_source_and_reviews_its_divergences() {
         "the report belonged to the fork"
     );
 }
+
+// ---- translatorReturnStore.test.ts, TranslatorReturnPanel.test.tsx ----------
+
+/// The Housecat round trip on the author side, through the model: export a
+/// kit, a translator-side producer writes a returns file from it, the
+/// author imports and decides.
+///
+/// translatorReturnStore "loads the typed list bound to the open project",
+/// "imports through the bound command, hydrates the snapshot and refreshes
+/// statuses", "decides through the bound command and refreshes the list",
+/// "keeps a failed import visible with working reset", "surfaces a failed
+/// decision and keeps working reset", "a successful mutation clears the
+/// error (store-level M4)" and "drops the old project list at the store
+/// level without React cleanup"; TranslatorReturnPanel "lists pending notes
+/// with their text, target and derived status", "keeps decided notes
+/// visible as history, separated from pending", "resolves a pending note
+/// through the bound typed command", "imports through the typed command
+/// with the project binding and shows the report", "saves unsaved prose
+/// before importing (confirmed-save guard)", "shows a failed import as a
+/// visible error and keeps the typed path" and "clears an old import error
+/// after a successful decision".
+#[test]
+fn translator_returns_are_imported_reviewed_and_decided() {
+    use byron_formats::returns::{write_translator_notes, TranslatorNoteRow};
+    use byron_studio::translator_returns::TranslatorTargetStatus;
+    let (dir, mut ws, _mira, rank, _) = reference_project();
+    ws.create_scene("Arrival", 1, 1).unwrap();
+    let scene = ws.scenes()[0].id.clone();
+    assert!(ws.open_scene(&scene));
+    ws.edit("Cadet Mira reported aboard the Halcyon.");
+    assert!(ws.save());
+    assert!(ws.translator_returns().notes.is_empty());
+
+    // The translator's side: nothing but the kit folder.
+    let kit_dir = dir.path().join("kit");
+    ws.export_kit_through(
+        "translator",
+        &KitBound::ThroughChapter(1),
+        kit_dir.to_str().unwrap(),
+    )
+    .unwrap();
+    let kit = byron_formats::read_kit(&kit_dir).unwrap();
+    let returns = dir.path().join("returns.jsonl");
+    write_translator_notes(
+        &returns,
+        &[
+            TranslatorNoteRow::for_fact(
+                "hc-1",
+                kit.fact(&rank).unwrap(),
+                "Rank, or job title? 階級?",
+            ),
+            TranslatorNoteRow::for_chunk(
+                "hc-2",
+                &kit.chunks().next().unwrap().id,
+                "Which ship is this?",
+            ),
+        ],
+    )
+    .unwrap();
+
+    // A bad file is refused, shown, and imports nothing.
+    let bad = dir.path().join("bad.jsonl");
+    std::fs::write(&bad, "not json\n").unwrap();
+    let error = ws
+        .import_translator_notes(bad.to_str().unwrap())
+        .unwrap_err();
+    assert_eq!(
+        ws.translator_returns().error.as_deref(),
+        Some(error.as_str())
+    );
+    assert!(ws.translator_returns().notes.is_empty());
+
+    // Unsaved prose is saved before the import; the import clears the error.
+    ws.edit("Cadet Mira reported aboard the Halcyon. She was early.");
+    ws.import_translator_notes(returns.to_str().unwrap())
+        .unwrap();
+    assert_eq!(ws.desk().save_state, SaveState::Clean);
+    let state = ws.translator_returns().clone();
+    assert_eq!(state.error, None);
+    let report = state.imported.unwrap();
+    assert_eq!(
+        (report.total, report.imported, report.duplicates),
+        (2, 2, 0)
+    );
+    assert_eq!(state.notes.len(), 2);
+    assert!(
+        state.notes.iter().all(|n| n.decision.is_none()),
+        "notes arrive pending"
+    );
+    let fact_note = state
+        .notes
+        .iter()
+        .find(|n| n.record.note_id == "hc-1")
+        .unwrap();
+    assert_eq!(fact_note.record.note, "Rank, or job title? 階級?");
+    assert_eq!(fact_note.target_status, TranslatorTargetStatus::Verified);
+    // The chunk the note points at was edited by the save above, so the
+    // note keeps its target but it no longer resolves.
+    let chunk_note = state
+        .notes
+        .iter()
+        .find(|n| n.record.note_id == "hc-2")
+        .unwrap();
+    assert_eq!(chunk_note.target_status, TranslatorTargetStatus::Missing);
+    // Importing wrote no canon.
+    assert_eq!(ws.snapshot().unwrap().facts.len(), 2);
+
+    // Replaying the file imports nothing new.
+    ws.import_translator_notes(returns.to_str().unwrap())
+        .unwrap();
+    let report = ws.translator_returns().imported.unwrap();
+    assert_eq!((report.imported, report.duplicates), (0, 2));
+    assert_eq!(ws.translator_returns().notes.len(), 2);
+
+    // Decide one: it stays visible as history, the other stays pending.
+    let id = fact_note.proposal_id.clone();
+    ws.decide_translator_note(&id, true).unwrap();
+    let notes = &ws.translator_returns().notes;
+    assert_eq!(notes.len(), 2);
+    assert_eq!(
+        notes.iter().find(|n| n.proposal_id == id).unwrap().decision,
+        Some("accepted")
+    );
+    assert_eq!(notes.iter().filter(|n| n.decision.is_none()).count(), 1);
+
+    // Deciding it again is refused and shown; a later success clears that.
+    let refused = ws.decide_translator_note(&id, false).unwrap_err();
+    assert_eq!(
+        ws.translator_returns().error.as_deref(),
+        Some(refused.as_str())
+    );
+    let other = chunk_note.proposal_id.clone();
+    ws.decide_translator_note(&other, false).unwrap();
+    assert_eq!(ws.translator_returns().error, None);
+    assert_eq!(
+        ws.translator_returns()
+            .notes
+            .iter()
+            .find(|n| n.proposal_id == other)
+            .unwrap()
+            .decision,
+        Some("rejected")
+    );
+
+    // The fact is edited afterwards: the decided note shows that too.
+    ws.save_fact(&FactInput {
+        id: Some(rank.clone()),
+        subject: ws
+            .snapshot()
+            .unwrap()
+            .facts
+            .iter()
+            .find(|f| f.id.as_str() == rank)
+            .unwrap()
+            .subject
+            .as_str()
+            .to_string(),
+        predicate: "rank".into(),
+        object: "ensign".into(),
+        true_from: "1.1.1".into(),
+        revealed_at: "1.1.1".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+    ws.refresh_translator_notes();
+    assert_eq!(
+        ws.translator_returns()
+            .notes
+            .iter()
+            .find(|n| n.proposal_id == id)
+            .unwrap()
+            .target_status,
+        TranslatorTargetStatus::Edited
+    );
+
+    // Notes belong to their project.
+    let other_project = dir.path().join("other.byron");
+    ws.create_project(other_project.to_str().unwrap(), "Other", "original")
+        .unwrap();
+    assert!(ws.translator_returns().notes.is_empty());
+    assert!(ws.translator_returns().imported.is_none());
+}

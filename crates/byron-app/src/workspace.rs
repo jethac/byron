@@ -74,6 +74,21 @@ pub struct Workspace {
     checkpoints: Checkpoints,
     kits: Kits,
     divergences: Divergences,
+    returns: TranslatorReturns,
+}
+
+/// The translator-returns review: notes a translator sent back about a
+/// kit, each shown with the current state of what it points at. Pending
+/// notes wait for a decision; decided ones stay as history. Belongs to the
+/// open project.
+#[derive(Debug, Clone, Default)]
+pub struct TranslatorReturns {
+    pub notes: Vec<byron_studio::translator_returns::TranslatorNoteView>,
+    /// What the last import did.
+    pub imported: Option<byron_studio::translator_returns::TranslatorImportReport>,
+    /// The last failed import or decision. A later successful import or
+    /// decision clears it; a list refresh does not.
+    pub error: Option<String>,
 }
 
 /// A canon fact as the author enters or edits it. Positions are `b.c.s`
@@ -184,6 +199,7 @@ impl Workspace {
             checkpoints: Checkpoints::default(),
             kits: Kits::default(),
             divergences: Divergences::default(),
+            returns: TranslatorReturns::default(),
         }
     }
 
@@ -244,7 +260,9 @@ impl Workspace {
         self.checkpoints = Checkpoints::default();
         self.kits = Kits::default();
         self.divergences = Divergences::default();
+        self.returns = TranslatorReturns::default();
         self.refresh_checkpoints();
+        self.refresh_translator_notes();
     }
 
     /// Create a project and open it. Refused while the Desk is dirty.
@@ -284,6 +302,7 @@ impl Workspace {
         self.checkpoints = Checkpoints::default();
         self.kits = Kits::default();
         self.divergences = Divergences::default();
+        self.returns = TranslatorReturns::default();
         Ok(())
     }
 
@@ -1123,6 +1142,92 @@ impl Workspace {
             }
             Err(error) => {
                 self.divergences.error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    // -------------------------------------------------- translator returns
+
+    pub fn translator_returns(&self) -> &TranslatorReturns {
+        &self.returns
+    }
+
+    /// Reload the notes with their current target status. A failed reload
+    /// keeps the notes already shown.
+    pub fn refresh_translator_notes(&mut self) {
+        let Some(path) = self.project_path().map(str::to_string) else {
+            self.returns = TranslatorReturns::default();
+            return;
+        };
+        match crate::translator_returns::list_translator_notes(path, &self.studio) {
+            Ok(notes) => self.returns.notes = notes,
+            Err(error) => self.returns.error = Some(error),
+        }
+    }
+
+    /// Import a translator-returns file into the review queue. Unsaved
+    /// prose is saved first. Importing writes no canon and no prose; the
+    /// notes arrive pending. On failure nothing is imported and the error
+    /// is kept for the panel.
+    pub fn import_translator_notes(&mut self, file: &str) -> Result<(), String> {
+        let path = self
+            .project_path()
+            .map(str::to_string)
+            .ok_or_else(|| "No project open".to_string())?;
+        let result = self.ensure_saved().and_then(|()| {
+            crate::translator_returns::import_translator_notes(
+                file.trim().to_string(),
+                path,
+                &self.studio,
+            )
+        });
+        match result {
+            Ok(imported) => {
+                self.returns.imported = Some(imported.report);
+                self.returns.error = None;
+                self.snapshot = Some(imported.snapshot);
+                self.refresh_translator_notes();
+                Ok(())
+            }
+            Err(error) => {
+                self.returns.error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// Resolve (`true`) or reject (`false`) a pending note, by its queue
+    /// id. A decision changes only the note's status.
+    pub fn decide_translator_note(
+        &mut self,
+        proposal_id: &str,
+        resolve: bool,
+    ) -> Result<(), String> {
+        use crate::translator_returns::TranslatorDecisionWire;
+        let path = self
+            .project_path()
+            .map(str::to_string)
+            .ok_or_else(|| "No project open".to_string())?;
+        let decision = if resolve {
+            TranslatorDecisionWire::Resolve
+        } else {
+            TranslatorDecisionWire::Reject
+        };
+        match crate::translator_returns::decide_translator_note(
+            proposal_id.to_string(),
+            decision,
+            path,
+            &self.studio,
+        ) {
+            Ok(snapshot) => {
+                self.snapshot = Some(snapshot);
+                self.returns.error = None;
+                self.refresh_translator_notes();
+                Ok(())
+            }
+            Err(error) => {
+                self.returns.error = Some(error.clone());
                 Err(error)
             }
         }
