@@ -24,10 +24,10 @@ byron-studio = { path = "../crates/byron-studio" }
 # Only the self-test uses it, to play the translator: it reads the kit the
 # app exported and writes a returns file, as Housecat does.
 byron-formats = { path = "../crates/byron-formats" }
-# The jethaForge Slint shell, pinned to jethaForge PR 68 (stacked on PR 67): the
+# The jethaForge Slint shell, pinned to main. It carries the
 # long-scene typing fix, undoable replace-range, and the editor and
-# screen-reader fixes. Move to main when those PRs merge.
-tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "2dc940387792bea89c0e8e4d102e93aac4c8fc50" }
+# screen-reader fixes.
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "57d2af0da8e7bddb3dd378222490a74568a6ad81" }
 # The same Slint the shell is built against: the jethac/slint fork revision
 # and feature set from tools-frontend-slint's Cargo.toml. Keep the two in step.
 slint = { git = "https://github.com/jethac/slint.git", rev = "cf25089e686ad6b5c9a28241796d764959ff6ff2", default-features = false, features = [

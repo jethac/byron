@@ -965,7 +965,7 @@ impl Workspace {
         let entity = byron_studio::Entity {
             id: id
                 .map(byron_studio::EntityId::from_string)
-                .unwrap_or_else(byron_studio::EntityId::new),
+                .unwrap_or_default(),
             kind,
             canonical: canonical.trim().to_string(),
             notes: notes.to_string(),
@@ -993,7 +993,7 @@ impl Workspace {
         let alias = byron_studio::Alias {
             id: id
                 .map(byron_studio::AliasId::from_string)
-                .unwrap_or_else(byron_studio::AliasId::new),
+                .unwrap_or_default(),
             entity: byron_studio::EntityId::from_string(entity),
             name: name.trim().to_string(),
             known_from: Self::canon_position(known_from, "Known from")?,
@@ -1011,7 +1011,7 @@ impl Workspace {
     /// Create or edit a fact. See [`FactInput`]. Returns the fact's id. On
     /// failure nothing changes and the caller keeps its form input.
     pub fn save_fact(&mut self, input: &FactInput) -> Result<String, String> {
-        use byron_studio::{Confidence, EntityId, Fact, FactId, FactObject, Provenance};
+        use byron_studio::{Confidence, EntityId, Fact, FactObject, Provenance};
         if input.predicate.trim().is_empty() {
             return Err("A fact needs a predicate".to_string());
         }
@@ -1038,10 +1038,7 @@ impl Workspace {
             (None, None) => Provenance::Author,
         };
         let fact = Fact {
-            id: existing
-                .as_ref()
-                .map(|f| f.id.clone())
-                .unwrap_or_else(FactId::new),
+            id: existing.as_ref().map(|f| f.id.clone()).unwrap_or_default(),
             subject: EntityId::from_string(input.subject.clone()),
             predicate: input.predicate.trim().to_string(),
             object,

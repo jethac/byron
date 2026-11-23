@@ -854,7 +854,7 @@ const STEPS: &[Step] = &[
                 format!("status is {:?}", row.status),
             )?;
             check(
-                row.decision == "" && app.window.get_return_pending() == 1,
+                row.decision.is_empty() && app.window.get_return_pending() == 1,
                 "the note did not arrive pending",
             )?;
             check(

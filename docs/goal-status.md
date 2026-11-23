@@ -8,8 +8,11 @@ Last updated: 2026-11-23 (step 2 under way).
 
 ## Resume here
 
-- **Branches:** `integration/kit-reader` (PR #103, steps 0 and 4), based on
-  `origin/main` `58b4bee`; `slint/port` (step 2) stacked on it.
+- **Branches:** PR #103 (steps 0 and 4) is merged to `main` as `bec0123`.
+  Step 2 continues on `slint/port`.
+- **Merging:** Jetha's standing authorization (2026-11-23, relayed by the
+  coordinator): merge your own PRs when the local gates pass, with the
+  gate results in the PR or merge commit. No force-push to main.
 - **Peers:** messages go through `SendMessage` (the agent bus was dropped,
   because all lanes shared one bus session). `main` is the coordinator.
   The agent-bus reclaim token for the name `byron` on topic `6cd9e12930`
@@ -20,9 +23,9 @@ Last updated: 2026-11-23 (step 2 under way).
   it is.
 - **Build output:** `CARGO_TARGET_DIR=D:/build-cache/byron-target`. The B:
   drive had 21 GB free, which a Tauri debug build does not fit in.
-- **Waiting on:** a green CI run on PR #103 (the deploy-key secret was added
-  on 2026-11-23), after which the coordinator has approved merging it;
-  Jetha's answer on deleting superseded branches.
+- **Waiting on:** `gnome-keyring` on the CI runner (`sg-byron`, machine
+  `stadia-testbed`), which the keychain test needs. Until it is installed
+  the Rust CI job stops at its first step.
 - **Slint build output:** `CARGO_TARGET_DIR=D:/build-cache/byron-slint-target`.
 
 ## Step 0: housekeeping
@@ -184,8 +187,8 @@ its test or commit: #3, #5, #6, #13, #14, #38, #42, #50, #55, #92, #93,
 #97, #101, #102, and (backend complete, UI to be redone) #94, #95, #98,
 #99, #100. Opened #104 to track the Slint port, with those five UIs on its
 list. Rewrote #21, #89 and #90 as Slint tasks and left them open. The 14
-"unsure" issues are untouched. #53 and #57 wait for PR #103 to merge.
-Open issues: 83.
+"unsure" issues are untouched. #53 and #57 were closed when PR #103
+merged. Open issues: 81.
 
 Evidence for the 14:
 
@@ -395,7 +398,7 @@ merged) and the `jethac/slint` fork at `f40541c`.
 | The five Tauri command modules moved into a shell-free crate, `crates/byron-app`. The code is moved, not rewritten; `src-tauri` keeps its 50 commands as generated one-line adapters. | After the move, on Windows: `cargo test --workspace --locked` 402 passed, 0 failed, 1 ignored; the 66 `src-tauri` integration tests run unchanged against `byron-app`; clippy clean. |
 | `byron_app::workspace`: the snapshot and the Desk editor state machine in Rust (save and retry, unsaved-work guards, discard-and-switch, draft journal, recovery offers). | `cargo test -p byron-app --test workspace --locked`: 36 passed. They carry 105 of the frontend tests, each named in a doc comment. |
 | Translator returns: import, review against current canon, resolve or reject; a panel on Ctrl+5. | One of those 36 tests, which plays both sides with the shared reader and writer; self-test step 20. |
-| Pinned to jethaForge `2dc9403` (PR 68) and `jethac/slint` `cf25089`: an edit reshapes only its paragraph (jethaForge measured 12,000 words at about 9 ms per key, from 51), and restoring a draft is one undoable edit. | Self-test passes on it. Byron has no long-scene typing measurement of its own yet. |
+| Pinned to jethaForge main `57d2af0` and `jethac/slint` `cf25089`: an edit reshapes only its paragraph (jethaForge measured 12,000 words at about 9 ms per key, from 51), and restoring a draft is one undoable edit. | Self-test passes on it. Byron has no long-scene typing measurement of its own yet. |
 | Canon (entities, cited facts, edit in place), the fix-it fork and the divergence review, in the model and as a panel on Ctrl+4. Kit bounds by scene or chapter with a preview. | Five of those 35 tests; self-test steps 14 and 17 to 19. |
 | Real Japanese IME on the Desk, through the jethaForge harness. | 17 of 17 checks, 2026-11-23; `app/checks/README.md`. |
 | Kits and publishing: scoped export, kit diff, Markdown / HTML / DOCX, import; a panel on Ctrl+3. File operations save unsaved prose first, as the React guard did. | Six of those 30 tests; self-test steps 14 to 16. |
