@@ -254,11 +254,37 @@ No id changed, so existing projects need no migration:
   CJK, emoji). It passed on rustc 1.98.1. It is `#[ignore]`d, because it
   depends on std's current behaviour; run it with `--include-ignored`.
 
+### Housecat's half (reported by the housecat lane, 2026-11-23)
+
+Housecat pinned rev `2c078d2` and reports that its side of TDD §9.1 passes:
+nine tests in `crates/housecat-core/tests/byron_round_trip.rs` on its
+branch `byron/kit-integration`, covering steps 2 to 6. It needed no API
+change. This is the housecat lane's report; those tests were not run from
+this repo.
+
+- Housecat's TBX parser used to drop any `termEntry` with a single
+  `langSet`, so Byron's glossary imported as nothing. Housecat fixed its
+  parser. Byron's `glossary.tbx` is source-language only by design: one
+  `langSet` per entry.
+- Housecat puts the kit's scope in `source.scope` as the serialised scope
+  object. Byron stores `source` verbatim and never reads it.
+- The fixture in `byron_formats::fixture` is frozen from rev `2c078d2`.
+  Housecat commits a returns file produced from it, and both repos test
+  against that file, so a change to the fixture has to be agreed first.
+
+Not built on the Housecat side: importing a newer kit over an older one
+(carrying translations across by chunk id; only the diff report exists),
+and any UI for kit records and notes (CLI only,
+`housecat-headless byron ...`).
+
 ### Still open in step 4
 
-- Housecat pins the rev and builds its half (import, diff, returns export).
-- The cross-repo run of TDD §9.1 steps 2 to 6 in Housecat's CI.
-- Housecat's CI needs read access to this repository if it is private.
+- A Byron test that imports the returns file Housecat produced from the
+  fixture kit (3 rows) and asserts every note is `verified`. Waiting for
+  Housecat to push the file
+  (`crates/housecat-core/tests/fixtures/byron/housecat-returns-v1.jsonl`).
+- The cross-repo run in CI. Housecat's CI needs read access to this
+  private repository, and Byron's CI needs its own secret first.
 
 ## Step 2: port to the Slint shell
 
