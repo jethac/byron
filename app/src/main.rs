@@ -41,6 +41,27 @@ pub struct App {
     journal_timer: Timer,
 }
 
+/// `YYYY-MM-DD HH:MM` in UTC for a Unix timestamp, without a date crate.
+fn utc_minute(timestamp: i64) -> String {
+    let days = timestamp.div_euclid(86_400);
+    let seconds = timestamp.rem_euclid(86_400);
+    // Civil-from-days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        seconds / 3_600,
+        seconds % 3_600 / 60
+    )
+}
+
 fn words(text: &str) -> i32 {
     text.split_whitespace().count() as i32
 }
@@ -121,6 +142,42 @@ impl App {
                 .into(),
         );
         w.set_journal_error(desk.journal_error.as_deref().unwrap_or_default().into());
+
+        let cp = ws.checkpoints();
+        let rows: Vec<CheckpointRow> = cp
+            .history
+            .iter()
+            .map(|c| CheckpointRow {
+                id: c.id.as_str().into(),
+                short_id: c.id.chars().take(8).collect::<String>().into(),
+                message: c.message.as_str().into(),
+                when: utc_minute(c.timestamp).into(),
+            })
+            .collect();
+        w.set_checkpoints(ModelRc::new(VecModel::from(rows)));
+        w.set_checkpoints_empty(!cp.has_history);
+        w.set_checkpoint_error(cp.error.as_deref().unwrap_or_default().into());
+        w.set_checkpoint_recorded(
+            cp.last
+                .as_ref()
+                .map(|report| {
+                    format!(
+                        "Recorded checkpoint {}",
+                        report.id.chars().take(8).collect::<String>()
+                    )
+                })
+                .unwrap_or_default()
+                .into(),
+        );
+        w.set_pending_loaded(cp.pending.is_some());
+        w.set_pending_changes(cp.pending.as_deref().unwrap_or_default().into());
+        if !cp
+            .history
+            .iter()
+            .any(|c| c.id.as_str() == w.get_restore_id().as_str())
+        {
+            w.set_restore_id(SharedString::default());
+        }
     }
 
     fn act(&self, action: impl FnOnce(&mut Workspace)) {
@@ -230,7 +287,23 @@ fn commands() -> Rc<Commands> {
             "Focus the scene editor",
             Some("Ctrl E"),
             "Go",
-            |app| app.window.invoke_focus_editor(),
+            |app| {
+                app.window.set_view("desk".into());
+                app.window.invoke_focus_editor();
+            },
+        ),
+        action("go.desk", "Show the Desk", Some("Ctrl 1"), "Go", |app| {
+            app.window.set_view("desk".into())
+        }),
+        action(
+            "go.checkpoints",
+            "Show Checkpoints",
+            Some("Ctrl 2"),
+            "Go",
+            |app| {
+                app.act(|ws| ws.refresh_checkpoints());
+                app.window.set_view("checkpoints".into());
+            },
         ),
     ];
     Rc::new(Commands::new(
@@ -242,7 +315,15 @@ fn commands() -> Rc<Commands> {
                 vec![MenuItem::of("file.save"), MenuItem::of("file.close")],
             ),
             Menu::new("view", "View", vec![MenuItem::of("view.theme")]),
-            Menu::new("go", "Go", vec![MenuItem::of("go.editor")]),
+            Menu::new(
+                "go",
+                "Go",
+                vec![
+                    MenuItem::of("go.desk"),
+                    MenuItem::of("go.checkpoints"),
+                    MenuItem::of("go.editor"),
+                ],
+            ),
         ],
     ))
 }
@@ -319,6 +400,51 @@ fn wire(app: &Rc<App>) {
     w.on_restore_recovery(|| with_app(|app| app.act(|ws| ws.restore_recovery())));
     w.on_discard_recovery(|| with_app(|app| app.act(|ws| ws.discard_recovery())));
     w.on_dismiss_save_error(|| with_app(|app| app.act(|ws| ws.clear_error())));
+
+    w.on_record_checkpoint(|message| {
+        with_app(|app| {
+            let result = app.workspace.borrow_mut().checkpoint(message.trim());
+            match result {
+                Ok(()) => app.window.set_checkpoint_message(SharedString::default()),
+                Err(error) => {
+                    app.toasts.error(error);
+                }
+            }
+            app.sync();
+        })
+    });
+    w.on_show_pending_changes(|| with_app(|app| app.act(|ws| ws.load_pending_changes())));
+    w.on_browse_restore_destination(|| {
+        with_app(|app| {
+            if let Some(folder) = rfd::FileDialog::new()
+                .set_title("Choose an empty folder for the restored copy")
+                .pick_folder()
+            {
+                app.window
+                    .set_restore_destination(folder.to_string_lossy().as_ref().into());
+            }
+        })
+    });
+    w.on_restore_checkpoint(|id, destination| {
+        with_app(|app| {
+            let result = app
+                .workspace
+                .borrow_mut()
+                .restore_checkpoint(&id, &destination);
+            match result {
+                Ok(()) => {
+                    app.window.set_restore_destination(SharedString::default());
+                    app.window.set_view("desk".into());
+                    app.toasts
+                        .success("Restored. You are now working in the restored copy.");
+                }
+                Err(error) => {
+                    app.toasts.error(error);
+                }
+            }
+            app.sync();
+        })
+    });
 
     // Closing the window never drops prose silently: the draft is journaled
     // first, and a dirty Desk keeps the window open and says why.

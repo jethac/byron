@@ -71,6 +71,26 @@ pub struct Workspace {
     journal: DraftJournalState,
     snapshot: Option<ProjectSnapshot>,
     desk: Desk,
+    checkpoints: Checkpoints,
+}
+
+/// The Checkpoints panel: the project's history and what the last action
+/// did. It belongs to the open project and is cleared whenever the project
+/// changes, so one project's report, diff or error is never shown on
+/// another.
+#[derive(Debug, Clone, Default)]
+pub struct Checkpoints {
+    /// Newest first. Empty before the first checkpoint.
+    pub history: Vec<byron_git::Checkpoint>,
+    /// False until the project has its first checkpoint. That is an
+    /// ordinary empty state, not an error.
+    pub has_history: bool,
+    /// The checkpoint recorded most recently in this session.
+    pub last: Option<session::CheckpointReport>,
+    /// Saved changes since the last checkpoint, as a patch; `Some("")` when
+    /// there are none. `None` until asked for.
+    pub pending: Option<String>,
+    pub error: Option<String>,
 }
 
 impl Workspace {
@@ -80,6 +100,7 @@ impl Workspace {
             journal,
             snapshot: None,
             desk: Desk::default(),
+            checkpoints: Checkpoints::default(),
         }
     }
 
@@ -137,6 +158,8 @@ impl Workspace {
     fn adopt_project(&mut self, snapshot: ProjectSnapshot) {
         self.snapshot = Some(snapshot);
         self.desk = Desk::default();
+        self.checkpoints = Checkpoints::default();
+        self.refresh_checkpoints();
     }
 
     /// Create a project and open it. Refused while the Desk is dirty.
@@ -173,6 +196,7 @@ impl Workspace {
         session::close_series(&self.studio)?;
         self.snapshot = None;
         self.desk = Desk::default();
+        self.checkpoints = Checkpoints::default();
         Ok(())
     }
 
@@ -502,6 +526,111 @@ impl Workspace {
             }
             Ok(false) => self.offer_recovery(),
             Err(error) => self.desk.journal_error = Some(error),
+        }
+    }
+
+    // -------------------------------------------------------- checkpoints
+
+    pub fn checkpoints(&self) -> &Checkpoints {
+        &self.checkpoints
+    }
+
+    fn has_repository(&self) -> bool {
+        self.project_path()
+            .is_some_and(|path| std::path::Path::new(path).join(".git").exists())
+    }
+
+    /// Reload the history. A project with no checkpoint yet has no
+    /// repository; that shows as an empty history, not as an error.
+    pub fn refresh_checkpoints(&mut self) {
+        if self.snapshot.is_none() {
+            self.checkpoints = Checkpoints::default();
+            return;
+        }
+        if !self.has_repository() {
+            self.checkpoints.history.clear();
+            self.checkpoints.has_history = false;
+            self.checkpoints.error = None;
+            return;
+        }
+        match session::checkpoint_log(None, &self.studio) {
+            Ok(history) => {
+                self.checkpoints.has_history = !history.is_empty();
+                self.checkpoints.history = history;
+                self.checkpoints.error = None;
+            }
+            Err(error) => self.checkpoints.error = Some(error),
+        }
+    }
+
+    /// Record the saved state of the project as a checkpoint. A checkpoint
+    /// holds saved text only, so it is refused while the Desk has unsaved
+    /// prose: the author saves or discards first and knows what went in.
+    pub fn checkpoint(&mut self, message: &str) -> Result<(), String> {
+        self.refuse_if_dirty("record a checkpoint")?;
+        match session::checkpoint_project(message.to_string(), &self.studio) {
+            Ok(report) => {
+                self.checkpoints.last = Some(report);
+                self.checkpoints.pending = None;
+                self.refresh_checkpoints();
+                Ok(())
+            }
+            Err(error) => {
+                self.checkpoints.error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// Compute the saved changes since the last checkpoint. Before the
+    /// first checkpoint there is nothing to compare with; that is an empty
+    /// result, not an error.
+    pub fn load_pending_changes(&mut self) {
+        if self.snapshot.is_none() {
+            return;
+        }
+        if !self.has_repository() {
+            self.checkpoints.pending = Some(String::new());
+            self.checkpoints.error = None;
+            return;
+        }
+        match session::checkpoint_diff(&self.studio) {
+            Ok(patch) => {
+                self.checkpoints.pending = Some(patch);
+                self.checkpoints.error = None;
+            }
+            Err(error) => self.checkpoints.error = Some(error),
+        }
+    }
+
+    /// Restore a checkpoint into `destination` as a new project and switch
+    /// to that copy. The open project is never modified. Refused without a
+    /// destination, and while the Desk has unsaved prose. On failure the
+    /// current project stays open and the error is recorded.
+    pub fn restore_checkpoint(&mut self, commit_id: &str, destination: &str) -> Result<(), String> {
+        if destination.trim().is_empty() {
+            return Err("Choose an empty folder to restore the checkpoint into".to_string());
+        }
+        self.refuse_if_dirty("restore a checkpoint")?;
+        let Some(path) = self.project_path().map(str::to_string) else {
+            return Err("No project open".to_string());
+        };
+        match recovery::restore_checkpoint(
+            path,
+            commit_id.to_string(),
+            destination.trim().to_string(),
+            &self.studio,
+        ) {
+            Ok(snapshot) => {
+                // The restored copy is the open project now, with its own
+                // history.
+                self.adopt_project(snapshot);
+                Ok(())
+            }
+            Err(error) => {
+                self.checkpoints.error = Some(error.clone());
+                Err(error)
+            }
         }
     }
 }

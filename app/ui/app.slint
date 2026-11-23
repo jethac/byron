@@ -15,6 +15,13 @@ export struct SceneRow {
     words: int,
 }
 
+export struct CheckpointRow {
+    id: string,
+    short-id: string,
+    message: string,
+    when: string,
+}
+
 /// What the Desk shows about the draft. Mirrors `workspace::SaveState`.
 export enum DeskState { clean, dirty, error }
 
@@ -128,6 +135,24 @@ export component AppWindow inherits WorkspaceShell {
     callback dismiss-save-error();
 
     public function focus-editor() { editor.focus-input(); }
+
+    // ---- checkpoints
+    /// Which panel fills the main area: "desk" or "checkpoints".
+    in-out property <string> view: "desk";
+    in property <[CheckpointRow]> checkpoints;
+    in property <bool> checkpoints-empty;
+    in property <string> checkpoint-error;
+    in property <string> checkpoint-recorded;
+    /// The pending changes patch, once asked for.
+    in property <bool> pending-loaded;
+    in property <string> pending-changes;
+    in-out property <string> checkpoint-message;
+    in-out property <string> restore-id;
+    in-out property <string> restore-destination;
+    callback record-checkpoint(message: string);
+    callback show-pending-changes();
+    callback browse-restore-destination();
+    callback restore-checkpoint(id: string, destination: string);
 
     Rectangle {
     VerticalLayout {
@@ -251,9 +276,98 @@ export component AppWindow inherits WorkspaceShell {
             }
         }
         Rectangle { width: 1px; background: Theme.color.border; }
+        // The main area shows one panel at a time.
+        Rectangle {
+        horizontal-stretch: 1;
+        // Checkpoints.
+        VerticalLayout {
+            visible: root.view == "checkpoints";
+            PaneTitle {
+                text: "Checkpoints";
+                hint: root.checkpoints-empty ? "No checkpoint yet" : root.checkpoints.length + " recorded · Ctrl+1 back to the Desk";
+            }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 10px;
+                Paragraph {
+                    text: "A checkpoint records the saved state of the whole project. Restoring one makes a copy in a new folder; this project is never changed.";
+                    font-size: 12px;
+                    color: Theme.color.text-muted;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Checkpoint message"; placeholder: "What changed"; text <=> root.checkpoint-message; }
+                    VerticalLayout {
+                        alignment: end;
+                        Button { text: "Record checkpoint"; enabled: root.checkpoint-message != ""; clicked => { root.record-checkpoint(root.checkpoint-message); } }
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        Button { text: "Show pending changes"; variant: ButtonVariant.outline; clicked => { root.show-pending-changes(); } }
+                    }
+                }
+                if root.checkpoint-recorded != "": Label { text: root.checkpoint-recorded; font-size: 11px; color: Theme.color.success; }
+                if root.checkpoint-error != "": Paragraph { text: root.checkpoint-error; font-size: 12px; color: Theme.color.danger; }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            if root.checkpoints-empty: VerticalLayout {
+                padding: 12px;
+                Paragraph { text: "This project has no checkpoint yet. Record one to start its history."; font-size: 12px; color: Theme.color.text-muted; }
+            }
+            ListView {
+                vertical-stretch: 1;
+                accessible-label: "Checkpoints, " + root.checkpoints.length + " rows";
+                for row[index] in root.checkpoints: Rectangle {
+                    height: 40px;
+                    background: row.id == root.restore-id ? Theme.color.accent-subtle : cp-touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.message + ", " + row.when + ", " + row.short-id;
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.id == root.restore-id;
+                    accessible-action-default => { root.restore-id = row.id; }
+                    cp-touch := TouchArea { clicked => { root.restore-id = row.id; } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 10px;
+                        Label { width: 64px; text: row.short-id; font-size: 10px; font-family: Theme.font-mono; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
+                        Label { horizontal-stretch: 1; text: row.message; overflow: elide; vertical-alignment: center; accessible-role: none; }
+                        Label { text: row.when; font-size: 10px; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
+                    }
+                }
+            }
+            if root.restore-id != "": VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Rectangle { height: 1px; background: Theme.color.border; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { horizontal-stretch: 1; label: "Restore the selected checkpoint into (an empty folder)"; text <=> root.restore-destination; }
+                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-restore-destination(); } } }
+                    VerticalLayout { alignment: end; Button { text: "Restore as a copy"; clicked => { root.restore-checkpoint(root.restore-id, root.restore-destination); } } }
+                }
+            }
+            if root.pending-loaded: VerticalLayout {
+                height: 220px;
+                Rectangle { height: 1px; background: Theme.color.border; }
+                PaneTitle { text: "Saved changes since the last checkpoint"; hint: root.pending-changes == "" ? "None" : ""; }
+                ProseEditor {
+                    label: "Pending changes";
+                    read-only: true;
+                    font-size: 12px;
+                    content-padding: 10px;
+                    measure: 4000px;
+                    text: root.pending-changes == "" ? "No saved changes since the last checkpoint." : root.pending-changes;
+                }
+            }
+        }
         // The Desk.
         VerticalLayout {
-            horizontal-stretch: 1;
+            visible: root.view == "desk";
             PaneTitle {
                 text: root.active-scene == "" ? "Desk" : root.active-title == "" ? "Untitled" : root.active-title;
                 hint: root.active-scene == "" ? "Choose a scene to write" : "Ctrl+S save";
@@ -315,6 +429,7 @@ export component AppWindow inherits WorkspaceShell {
                     clicked => { root.save(); }
                 }
             }
+        }
         }
     }
     }

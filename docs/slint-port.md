@@ -39,14 +39,14 @@ in jethaForge's `crates/tools-frontend-slint/Cargo.toml`.
 
 ## Calls are synchronous, and what that removes
 
-The React stores spent much of their code, and 19 of their tests, on one
+The React stores and panels spent much of their code, and 27 of their tests, on one
 problem: a backend call is asynchronous, so its reply can arrive after the
 author has typed more, switched scene, or closed the project. In the Slint
 app a call into `byron-app` is a function call on the UI thread. A save has
 finished by the time the next key is handled. So there is no save in
 flight, nothing to coalesce, no late completion, and no session epoch.
 
-Those 19 tests are marked "does not apply" below, with the reason. They are
+Those 27 tests are marked "does not apply" below, with the reason. They are
 not dropped silently, and the rule each one protected still holds for a
 simpler reason. If a call is ever moved off the UI thread (a slow publish,
 a kit export), the same care comes back for that call.
@@ -71,7 +71,7 @@ asynchronous, with their request identity and cancellation, in
 | Map (plan, phases) | `MapPanel`, `PlanLinkEditor` | Not started | Services only |
 | Queue, translator returns, divergences | `QueuePanel`, `TranslatorReturnPanel`, `DivergenceReview` | Not started | Services only |
 | Kits and publishing | `KitsPanel` | Not started | Services only |
-| Checkpoints and restore | `CheckpointHistory` | Not started | Services only |
+| Checkpoints and restore | `CheckpointHistory` | Built | `workspace` |
 | Providers (assistance) | `ProvidersPanel`, `providerStore` | Not started | Services only |
 | Docked panels, saved layouts | `registry`, jethaForge React | Not started (one fixed layout) | — |
 
@@ -93,22 +93,25 @@ frontend test in its doc comment. Counts are per `it(...)`.
 | `panels/DeskPanel.test.tsx` | 16 | 5 | 0 | 11 |
 | `panels/DeskPanel.recovery.test.tsx` | 7 | 3 | 0 | 4 |
 | `App.test.tsx` | 13 | 2 | 0 | 11 |
-| All 34 other files | 342 | 0 | 0 | 342 |
-| **Total** | **435** | **41** | **19** | **375** |
+| `panels/CheckpointHistory.restore.test.tsx` | 13 | 5 | 8 | 0 |
+| `panels/CheckpointHistory.identity.test.tsx` | 5 | 3 | 0 | 2 |
+| All 32 other files | 324 | 0 | 0 | 324 |
+| **Total** | **435** | **49** | **27** | **359** |
 
-All 41 are in `crates/byron-app/tests/workspace.rs` (21 Rust tests; several
+All 49 are in `crates/byron-app/tests/workspace.rs` (25 Rust tests; several
 carry more than one frontend test). They run against a real project and a
 real journal on disk, where the frontend tests ran against a fake IPC.
 
-### Does not apply (19)
+### Does not apply (27)
 
 | File | Tests | Why |
 |---|---|---|
 | `editorStore.test.ts` | "keeps a newer draft dirty when the save resolves after more typing"; "does not let a stale save result cross into another open project"; "coalesces a second save during flight and persists the newest draft"; "blocks the navigation guards while a save is in flight" | A save cannot be in flight. |
 | `editorStore.recovery.test.ts` | "newer typing during an in-flight save is journaled immediately after it"; "a queued post-save write never targets another scene after navigation"; "a journal completion after reset lands the entry but cannot leak its token into a fresh session"; "a late journal failure after reset and same-scope reopen cannot flip the new session (M-A)"; "a late successful discard for a previous scene cannot hide the current scene offer (M-B)"; "a refused late discard for a previous scene cannot replace the current scene offer (M-B)"; "a late successful discard after reset and same-scope reopen cannot hide the reopened offer (M-B/M-A)" | Journal writes are not queued and cannot complete late. |
 | `editorStore.saveOrigin.test.ts` | The eight "a late save failure…" and "a late SUCCESSFUL save…" tests | A save reply cannot arrive after a navigation, a project switch, a close or a reopen. |
+| `CheckpointHistory.restore.test.tsx` | The eight tests about a delayed or stale restore, checkpoint or pending-changes reply after a project switch | A restore, a checkpoint and a diff have finished before the project can change. |
 
-### Left in the files already started (33)
+### Left in the files already started (35)
 
 - `editorStore.recovery.test.ts` (6): the compare-and-swap retry after a
   stale generation; `reset` leaving journal entries in place; a discard
@@ -127,6 +130,9 @@ real journal on disk, where the frontend tests ran against a fake IPC.
 - `DeskPanel.recovery.test.tsx` (4): the conflict notice when the saved
   scene changed (the text is shown, untested), and the three tests about
   other scenes' recovered drafts.
+- `CheckpointHistory.identity.test.tsx` (2): reloading history when the
+  open project changes (it happens in `adopt_project`; no dedicated test),
+  and surfacing a real history failure as an error.
 - `App.test.tsx` (11): create and open by kind, fork, close and its
   failure, restore on boot, the panel registry, notebook capture, the
   status line.
@@ -141,7 +147,8 @@ cargo run   --manifest-path app/Cargo.toml -- --selftest <empty dir>
 `--selftest` opens the real window, creates a scratch project in the given
 directory, and drives it: create scenes, type with real key events, check
 the journal, the unsaved-work prompt, Ctrl+S, a Unicode save / close /
-reopen, and discard-and-switch. It writes `report.txt` and a screenshot per
+reopen, discard-and-switch, and the checkpoint workflow (record, pending
+changes, restore as a copy). It writes `report.txt` and a screenshot per
 step, and exits non-zero if a step fails. It keeps its journal in the
 scratch directory and never touches the author's.
 
@@ -156,7 +163,10 @@ person". Each check a person would have done becomes an automated test:
   when the harness exists.
 - The Linux build and self-test run in CI.
 
-Today the self-test covers the launcher and the Desk only.
+Today the self-test covers the launcher, the Desk and Checkpoints (13
+steps). Of the #92 workflow that is Unicode save and reopen, and
+checkpoint restore; canon with citations, the fix-it fork, divergence
+review, kit export and diff, and publishing are still to come.
 
 ## What the Slint shell does not give us
 

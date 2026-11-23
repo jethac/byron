@@ -532,3 +532,140 @@ fn a_save_with_no_open_project_refuses_without_flagging() {
     assert_eq!(ws.desk().draft, "");
     assert!(!ws.is_dirty());
 }
+
+// ---- CheckpointHistory.identity.test.tsx / CheckpointHistory.restore.test.tsx
+
+/// CheckpointHistory.identity "presents no-checkpoint-yet (no git
+/// repository) as an ordinary empty state"; CheckpointHistory.restore
+/// "pending changes on a project without a first checkpoint is an ordinary
+/// empty state (M-C)".
+#[test]
+fn a_project_with_no_checkpoint_yet_is_an_empty_state_not_an_error() {
+    let mut f = fixture();
+    let cp = f.ws.checkpoints();
+    assert!(cp.history.is_empty() && !cp.has_history);
+    assert_eq!(cp.error, None);
+    f.ws.load_pending_changes();
+    assert_eq!(f.ws.checkpoints().pending.as_deref(), Some(""));
+    assert_eq!(f.ws.checkpoints().error, None);
+    // Asking for a diff created nothing in the project folder.
+    let root = std::path::Path::new(f.ws.project_path().unwrap()).to_path_buf();
+    assert!(!root.join(".git").exists() && !root.join("archive").exists());
+}
+
+/// The checkpoint workflow of #92: record, see pending changes, record
+/// again, newest first. And the guard: a checkpoint holds saved text only.
+#[test]
+fn checkpoints_record_saved_state_and_list_newest_first() {
+    let mut f = fixture();
+    f.ws.checkpoint("first").unwrap();
+    assert!(f.ws.checkpoints().has_history);
+    assert_eq!(f.ws.checkpoints().history.len(), 1);
+    let first = f.ws.checkpoints().last.clone().unwrap();
+    assert_eq!(f.ws.checkpoints().history[0].id, first.id);
+    f.ws.load_pending_changes();
+    assert_eq!(f.ws.checkpoints().pending.as_deref(), Some(""));
+
+    f.ws.edit("Saved one, revised.");
+    let refused = f.ws.checkpoint("with a draft").unwrap_err();
+    assert!(refused.contains("unsaved scene"), "{refused}");
+    assert_eq!(f.ws.checkpoints().history.len(), 1);
+    assert!(f.ws.save());
+
+    f.ws.load_pending_changes();
+    let patch = f.ws.checkpoints().pending.clone().unwrap();
+    assert!(patch.contains("+Saved one, revised."), "{patch}");
+    assert!(patch.contains("-Saved one."), "{patch}");
+
+    f.ws.checkpoint("second").unwrap();
+    let messages: Vec<&str> =
+        f.ws.checkpoints()
+            .history
+            .iter()
+            .map(|c| c.message.as_str())
+            .collect();
+    assert_eq!(messages, ["second", "first"]);
+    assert_eq!(
+        f.ws.checkpoints().pending,
+        None,
+        "a new checkpoint clears the shown diff"
+    );
+    assert_eq!(
+        f.ws.checkpoint("  ").unwrap_err(),
+        "message must not be empty"
+    );
+}
+
+/// CheckpointHistory.restore "restores a selected checkpoint into an empty
+/// destination and adopts the copy"; CheckpointHistory.identity "reloads the
+/// restored copy own history after a successful restore" and "clears the
+/// recorded report, diff and error state when the project changes".
+#[test]
+fn restoring_a_checkpoint_adopts_the_copy_and_leaves_the_original_alone() {
+    let mut f = fixture();
+    let original = f.ws.project_path().unwrap().to_string();
+    f.ws.checkpoint("before the rewrite").unwrap();
+    let old = f.ws.checkpoints().history[0].id.clone();
+    f.ws.edit("Rewritten.");
+    assert!(f.ws.save());
+    f.ws.checkpoint("after the rewrite").unwrap();
+    f.ws.load_pending_changes();
+
+    let dest = f._dir.path().join("restored.byron");
+    f.ws.restore_checkpoint(&old, dest.to_str().unwrap())
+        .unwrap();
+
+    assert_ne!(f.ws.project_path().unwrap(), original);
+    let texts: Vec<&str> = f.ws.scenes().iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(
+        texts[0], "Saved one.",
+        "the copy holds the checkpointed text"
+    );
+    assert_eq!(f.ws.desk().active_scene, None);
+    // The copy starts with its own state: nothing carried over.
+    let cp = f.ws.checkpoints();
+    assert!(cp.last.is_none() && cp.pending.is_none() && cp.error.is_none());
+
+    // The original still has the rewrite and both checkpoints.
+    f.ws.open_project(&original).unwrap();
+    assert_eq!(f.ws.scenes()[0].text, "Rewritten.");
+    assert_eq!(f.ws.checkpoints().history.len(), 2);
+}
+
+/// CheckpointHistory.restore "refuses to run without a destination and
+/// keeps the dialog open", "a failed restore keeps the current project and
+/// shows the error" and "an unsaved desk draft blocks the restore with the
+/// confirmed-save guard".
+#[test]
+fn a_restore_that_cannot_run_keeps_the_current_project() {
+    let mut f = fixture();
+    let original = f.ws.project_path().unwrap().to_string();
+    f.ws.checkpoint("only").unwrap();
+    let id = f.ws.checkpoints().history[0].id.clone();
+
+    assert_eq!(
+        f.ws.restore_checkpoint(&id, "  ").unwrap_err(),
+        "Choose an empty folder to restore the checkpoint into"
+    );
+
+    // A destination that is not empty is refused by the backend.
+    let occupied = f._dir.path().join("occupied");
+    std::fs::create_dir_all(&occupied).unwrap();
+    std::fs::write(occupied.join("keep.txt"), b"mine").unwrap();
+    let error =
+        f.ws.restore_checkpoint(&id, occupied.to_str().unwrap())
+            .unwrap_err();
+    assert_eq!(f.ws.checkpoints().error.as_deref(), Some(error.as_str()));
+    assert_eq!(f.ws.project_path().unwrap(), original);
+    assert_eq!(std::fs::read(occupied.join("keep.txt")).unwrap(), b"mine");
+
+    f.ws.edit("Unsaved.");
+    let dest = f._dir.path().join("dest.byron");
+    let refused =
+        f.ws.restore_checkpoint(&id, dest.to_str().unwrap())
+            .unwrap_err();
+    assert!(refused.contains("unsaved scene"), "{refused}");
+    assert!(!dest.exists());
+    assert_eq!(f.ws.desk().draft, "Unsaved.");
+    assert_eq!(f.ws.project_path().unwrap(), original);
+}

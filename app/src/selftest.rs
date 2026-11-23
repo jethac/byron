@@ -314,6 +314,137 @@ const STEPS: &[Step] = &[
             Ok("switched; abandoned scene untouched".into())
         },
     ),
+    (
+        "Checkpoints: empty state, then record one through the panel",
+        |app, _| {
+            press(app, slint::platform::Key::Control, Some('2'));
+            check(
+                app.window.get_view() == "checkpoints",
+                "Ctrl+2 did not show Checkpoints",
+            )?;
+            check(
+                app.window.get_checkpoints_empty(),
+                "a new project already has history",
+            )?;
+            check(
+                app.window.get_checkpoint_error() == "",
+                format!(
+                    "empty state shown as an error: {}",
+                    app.window.get_checkpoint_error()
+                ),
+            )?;
+            app.window.invoke_show_pending_changes();
+            check(
+                app.window.get_pending_loaded() && app.window.get_pending_changes() == "",
+                "pending changes before the first checkpoint is not an empty result",
+            )?;
+            app.window.invoke_record_checkpoint("first draft".into());
+            check(
+                app.window.get_checkpoints().row_count() == 1,
+                format!(
+                    "history has {} rows: {}",
+                    app.window.get_checkpoints().row_count(),
+                    app.window.get_checkpoint_error()
+                ),
+            )?;
+            let row = app.window.get_checkpoints().row_data(0).ok_or("no row")?;
+            check(row.message == "first draft", "wrong message in the history")?;
+            Ok(format!("{} {} ({})", row.short_id, row.message, row.when))
+        },
+    ),
+    (
+        "a saved edit shows as pending changes with added and removed lines",
+        |app, _| {
+            let id = scene_id(app, "Arrival")?;
+            app.window.invoke_select_scene(id);
+            let revised = "She came in on the evening tide. 東京";
+            app.window.set_draft_text(revised.into());
+            app.window.invoke_draft_edited(revised.into());
+            app.window
+                .invoke_record_checkpoint("with unsaved text".into());
+            check(
+                app.window.get_checkpoints().row_count() == 1,
+                "a checkpoint was recorded over unsaved text",
+            )?;
+            app.window.invoke_save();
+            app.window.invoke_show_pending_changes();
+            let patch = app.window.get_pending_changes();
+            check(
+                patch.contains("+She came in on the evening tide. 東京"),
+                "the patch lacks the added line",
+            )?;
+            check(
+                patch.contains("-She came in on the tide. 東京"),
+                "the patch lacks the removed line",
+            )?;
+            app.window.invoke_record_checkpoint("evening tide".into());
+            let messages: Vec<String> = app
+                .window
+                .get_checkpoints()
+                .iter()
+                .map(|row| row.message.to_string())
+                .collect();
+            check(
+                messages == ["evening tide", "first draft"],
+                format!("history is {messages:?}"),
+            )?;
+            Ok(format!(
+                "{} lines of patch; history newest first",
+                patch.lines().count()
+            ))
+        },
+    ),
+    (
+        "restoring the first checkpoint opens a copy and leaves this project alone",
+        |app, dir| {
+            let original = app.window.get_project_path();
+            let first = app
+                .window
+                .get_checkpoints()
+                .row_data(1)
+                .ok_or("no first checkpoint")?
+                .id;
+            app.window
+                .invoke_restore_checkpoint(first.clone(), "".into());
+            check(
+                app.window.get_project_path() == original,
+                "a restore ran without a destination",
+            )?;
+            let dest = dir.join("restored.byron");
+            let _ = std::fs::remove_dir_all(&dest);
+            app.window
+                .invoke_restore_checkpoint(first, dest.to_string_lossy().as_ref().into());
+            check(
+                app.window.get_project_path() != original,
+                format!(
+                    "the restore did not switch projects: {}",
+                    app.window.get_checkpoint_error()
+                ),
+            )?;
+            let restored = scene_id(app, "Arrival")?;
+            app.window.invoke_select_scene(restored);
+            check(
+                app.window.get_draft_text() == "She came in on the tide. 東京",
+                format!("the copy shows {:?}", app.window.get_draft_text()),
+            )?;
+            app.window.invoke_open_project(original.clone());
+            check(
+                app.window.get_project_path() == original,
+                "could not return to the original project",
+            )?;
+            let id = scene_id(app, "Arrival")?;
+            app.window.invoke_select_scene(id);
+            check(
+                app.window.get_draft_text() == "She came in on the evening tide. 東京",
+                "the original project changed",
+            )?;
+            check(
+                app.window.get_checkpoints().row_count() == 2,
+                "the original lost its history",
+            )?;
+            Ok("copy holds the old text; original untouched".into())
+        },
+    ),
 ];
 
 fn screenshot(app: &App, dir: &Path, name: &str) -> Result<(), String> {
@@ -342,6 +473,7 @@ pub fn run(app: Rc<App>, dir: String, outcome: Rc<RefCell<Option<bool>>>) {
     if project_dir(&dir).exists() {
         let _ = std::fs::remove_dir_all(project_dir(&dir));
     }
+    let _ = std::fs::remove_dir_all(dir.join("restored.byron"));
     let _ = std::fs::remove_dir_all(dir.join("journal"));
     std::fs::create_dir_all(&dir).expect("create the self-test directory");
 
