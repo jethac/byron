@@ -259,7 +259,10 @@ export component AppWindow inherits WorkspaceShell {
     changed view => {
         if (root.view == "ledger") {
             idea-field.focus-input();
-        } else if (root.view != "desk") {
+        } else if (root.view == "desk" && root.active-scene != "") {
+            // Back at the Desk the keys go to the scene.
+            editor.focus-input();
+        } else {
             workspace-keys.focus();
         }
     }

@@ -15,7 +15,7 @@
 
         # The Ledger: one shortcut, then type the idea.
         @{ Name = 'Ctrl+6 announces the Ledger with its counts and lands in a text field'; Press = 'ctrl+6'; Expect = 'Ledger', 'idea', 'open', 'edit' }
-        @{ Name = 'the field says its name'; Press = 'tab', 'shift+tab'; Expect = 'New idea'; KnownGap = 'jethaForge TextField gives its input no accessible name, so NVDA says "edit, blank" for every text field' }
+        @{ Name = 'the field says its name'; Press = 'tab', 'shift+tab'; Expect = 'New idea' }
         @{ Name = 'typing an idea is echoed'; Type = 'Lamp'; Expect = 'p' }
         @{ Name = 'Enter keeps the idea and says so, with the new counts'; Press = 'enter'; Expect = 'Idea kept', 'idea' }
 

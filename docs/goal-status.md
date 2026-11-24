@@ -7,29 +7,20 @@ Last updated: 2026-11-24 (Ledger panel and NVDA steps; step 2 continues).
 
 ## Resume here
 
-**Paused on Jetha's instruction, 2026-11-24.** Where it stopped:
+**Resumed 2026-11-24.** `app/` is pinned to jethaForge `86fa16e` and Slint
+`3818b09`. Checked on that pin, Windows debug: build, clippy and fmt
+clean; self-test 25 of 25 journeys, 35 of 35 steps; real Japanese IME 23
+passed, 0 failed; NVDA steps 27 passed, 0 failed.
 
-- Main is `e9f34fd` (PR #115: the Ledger and the NVDA steps). Nothing
-  after it is merged.
-- Branch `app/repin-7c98cd5` (pushed, no PR) holds one unverified change:
-  `app/` pinned to jethaForge `7c98cd5` and Slint `3818b09`, with
-  `EditorMark` and `MarkStyle` exported from `app/ui/app.slint`. It
-  builds on Windows (debug, 12m 36s, no warnings). Nothing else was run on
-  it: the self-test was started and stopped part-way for the pause, and
-  clippy, fmt, the IME check and the NVDA steps were not started.
-- Next step: on that branch, with nothing else building, run
-  `byron-studio --selftest` (with `BYRON_CLI`), `cargo clippy --locked
-  -- -D warnings` and `cargo fmt -- --check` in `app/`, then `Test-Ime.ps1`
-  (the candidate-list check should now pass) and `Test-Nvda.ps1` with
-  `app/checks/byron-nvda.psd1`, one at a time. Update
-  `app/checks/README.md` with the results, open the PR and merge if all
-  pass. Then markers (B-16, B-31).
-- The jethaForge working tree at `B:\devtelier-ws\jethaforge` was on
-  branch `controls/field-names` (`280f003`) when the pause came, so a
-  harness run from it uses that branch's harness, not main's.
-- Still open with other lanes: the Linux result of Housecat's `cross-app`
-  CI job (pin sent: `e9f34fd`); the jethaForge commit that gives
-  `TextField` an accessible name.
+- jethaForge main has moved on to `72e41e1` (Slint `688a805`): shortcuts
+  keep working after the focused control goes away, so the re-focus on
+  every panel change in `app/ui/app.slint` can probably be reduced. Not
+  taken yet; it is a separate re-pin.
+- Housecat reported Byron's cross-app test green on Linux in Housecat's
+  CI (Housecat master `2dc0b7e`, run 45242805990, Byron `e9f34fd`). Not
+  checked from this side.
+- Next: markers (B-16, B-31), with the panel's buttons on registry
+  actions.
 
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
@@ -59,11 +50,6 @@ Last updated: 2026-11-24 (Ledger panel and NVDA steps; step 2 continues).
   After this PR merges, send it the new commit: the test now uses
   Housecat's `kit_segment_list` and `kit_record_list` (Housecat master
   `1a44bf5` or later).
-- **Waiting on the jethaForge lane:** the main commit that pins Slint
-  `3818b09` (fixes the IME candidate list straight after a layout switch).
-  When re-pinning to it, `app/ui/app.slint` must export `EditorMark` and
-  `MarkStyle` from `@jethaforge`. Also asked for: an accessible name on
-  `TextField`.
 - **Panels route through actions.** The coordinator's rule (2026-11-24):
   a panel's buttons call the registry actions, so the panel, the palette
   and MCP are one code path. The Ledger does. Desk, Checkpoints, Kits,
@@ -527,8 +513,8 @@ On the branch `ledger/threads`, before it merged.
 | Clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` | clean |
 | App clippy | `cargo clippy --locked -- -D warnings` in `app/` | clean |
 | Self-test | `byron-studio.exe --selftest <dir>` with `BYRON_CLI` set | 25 of 25 journeys, 35 of 35 steps |
-| Screen reader | `Test-Nvda.ps1` with `app/checks/byron-nvda.psd1` | 26 passed, 0 failed, 1 known gap |
-| Japanese IME | `Test-Ime.ps1` on the Desk (run on the re-pin, before the Ledger) | 21 passed, 1 failed (shell bug, fixed upstream) |
+| Screen reader | `Test-Nvda.ps1` with `app/checks/byron-nvda.psd1` | 26 passed, 0 failed, 1 known gap; on the `86fa16e` pin afterwards, 27 passed, 0 failed |
+| Japanese IME | `Test-Ime.ps1` on the Desk | 21 passed, 1 failed on `085e26f`; on the `86fa16e` pin afterwards, 23 passed, 0 failed |
 
 Not run in this pass: the frontend gates (no frontend file changed), any
 Linux build, a release build.
