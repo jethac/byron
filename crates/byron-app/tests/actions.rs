@@ -145,6 +145,8 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
                 "canon_true_at",
                 json!({"entity": "Alias-01", "at": "1.1.1"}),
             ),
+            ("marker_list", json!({})),
+            ("thread_list", json!({})),
         ] {
             let (value, is_error) = tool(&session, name, arguments);
             assert!(!is_error, "{name} failed at N={n}: {value}");
@@ -1592,4 +1594,229 @@ fn ideas_become_threads_and_the_ledger_shows_what_is_owed() {
         author_tool(&session, "thread_reopen", name)["changed"],
         json!(false)
     );
+}
+
+// ---- B-16, B-31: markers -----------------------------------------------------
+
+/// Words are marked by quoting them; the marker carries a kind, a note and
+/// a link. When the words are rewritten the marker waits, with its note
+/// and link, until the author reattaches or rejects it. A reader's session
+/// sees a marker only on prose it can read, and never the author's note.
+#[test]
+fn prose_is_marked_and_a_marker_survives_a_rewrite_by_waiting() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.8.1", "text": "The lamp was lit. Nobody saw the lamp go out."}),
+    );
+    let thread = author_tool(
+        &session,
+        "thread_idea_add",
+        json!({"title": "Who put out the lamp"}),
+    )["thread"]["id"]
+        .clone();
+    author_tool(
+        &session,
+        "thread_promote",
+        json!({"thread": thread, "opened_at": "1.8.1"}),
+    );
+
+    // Quoted words that occur twice need to be told apart.
+    let (twice, is_error) = tool(
+        &session,
+        "marker_add",
+        json!({"scene": "1.8.1", "kind": "foreshadow", "text": "lamp"}),
+    );
+    assert!(is_error && twice["next"].as_str().unwrap().contains("occurrence"));
+    for (arguments, says) in [
+        (
+            json!({"scene": "1.8.1", "kind": "foreshadow", "text": "the lantern"}),
+            "does not contain",
+        ),
+        (
+            json!({"scene": "1.8.1", "kind": "omen", "text": "Nobody"}),
+            "`kind` is `omen`",
+        ),
+        (
+            json!({"scene": "1.8.1", "kind": "note"}),
+            "Nothing says which words",
+        ),
+        (
+            json!({"scene": "1.8.1", "kind": "note", "text": "Nobody", "start": 1, "end": 2}),
+            "together with",
+        ),
+        (
+            json!({"scene": "1.8.1", "kind": "note", "start": 5, "end": 500}),
+            "not a selection",
+        ),
+        (
+            json!({"scene": "9.9.9", "kind": "note", "text": "Nobody"}),
+            "There is no scene",
+        ),
+    ] {
+        let (refused, is_error) = tool(&session, "marker_add", arguments);
+        assert!(
+            is_error && refused["error"].as_str().unwrap().contains(says),
+            "{refused}"
+        );
+        assert!(!refused["next"].as_str().unwrap().is_empty());
+    }
+
+    let mark = json!({
+        "scene": "1.8.1", "kind": "foreshadow", "text": "lamp", "occurrence": 2,
+        "note": "MARKER-PRIVATE: pays off in the finale", "thread": thread
+    });
+    let mut dry = mark.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&session, "marker_add", dry)["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "marker_list", json!({}))["markers"],
+        json!([]),
+        "a dry run marked the prose"
+    );
+    assert_eq!(
+        author_tool(&session, "marker_add", mark.clone())["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "marker_add", mark)["changed"],
+        json!(false),
+        "the same words marked the same way are one marker"
+    );
+    // The first occurrence is a different marker.
+    assert_eq!(
+        author_tool(
+            &session,
+            "marker_add",
+            json!({"scene": "1.8.1", "kind": "motif", "text": "lamp", "occurrence": 1})
+        )["changed"],
+        json!(true)
+    );
+    let listed = author_tool(&session, "marker_list", json!({"scene": "1.8.1"}));
+    let markers = listed["markers"].as_array().unwrap();
+    assert_eq!(markers.len(), 2, "{listed}");
+    let foreshadow = markers.iter().find(|m| m["kind"] == "foreshadow").unwrap();
+    assert_eq!(
+        (
+            foreshadow["text"].clone(),
+            foreshadow["thread"].clone(),
+            foreshadow["note"].clone()
+        ),
+        (
+            json!("lamp"),
+            thread.clone(),
+            json!("MARKER-PRIVATE: pays off in the finale")
+        )
+    );
+    assert_eq!(listed["needs_reattaching"], json!([]));
+    assert_eq!(
+        author_tool(&session, "marker_list", json!({"scene": "1.2.1"}))["markers"],
+        json!([])
+    );
+
+    // A reader before chapter 8 sees no marker; one after sees the words
+    // and the kind, and never the note or what waits.
+    let (before, _) = tool(&reader(&path, 7), "marker_list", json!({}));
+    assert_eq!(before["markers"], json!([]));
+    let (after, is_error) = tool(&reader(&path, 9), "marker_list", json!({}));
+    assert!(!is_error);
+    assert_eq!(after["markers"].as_array().unwrap().len(), 2, "{after}");
+    let shown = after.to_string();
+    assert!(!shown.contains("MARKER-PRIVATE") && !shown.contains("needs_reattaching"));
+    for name in ["marker_add", "marker_reattach", "marker_reject"] {
+        let (refused, is_error) = tool(
+            &reader(&path, 9),
+            name,
+            json!({"scene": "1.8.1", "kind": "note", "text": "Nobody", "proposal": "x"}),
+        );
+        assert!(is_error, "{name} ran in a reader session: {refused}");
+    }
+
+    // B-31: the scene is rewritten. Both markers wait; nothing is guessed.
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.8.1", "text": "The lantern was lit. Nobody saw it go out."}),
+    );
+    let listed = author_tool(&session, "marker_list", json!({}));
+    assert_eq!(listed["markers"], json!([]));
+    let waiting = listed["needs_reattaching"].as_array().unwrap().clone();
+    assert_eq!(waiting.len(), 2, "{listed}");
+    let moved = waiting.iter().find(|w| w["kind"] == "foreshadow").unwrap();
+    assert_eq!(
+        (moved["was_on"].clone(), moved["note"].clone()),
+        (
+            json!("lamp"),
+            json!("MARKER-PRIVATE: pays off in the finale")
+        )
+    );
+    let other = waiting.iter().find(|w| w["kind"] == "motif").unwrap();
+
+    let reattach = json!({"proposal": moved["proposal"], "text": "it go out"});
+    let mut dry = reattach.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&session, "marker_reattach", dry)["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "marker_list", json!({}))["markers"],
+        json!([]),
+        "a dry run reattached the marker"
+    );
+    author_tool(&session, "marker_reattach", reattach.clone());
+    let (again, is_error) = tool(&session, "marker_reattach", reattach);
+    assert!(
+        is_error && again["next"].as_str().unwrap().contains("marker_list"),
+        "{again}"
+    );
+    let listed = author_tool(&session, "marker_list", json!({}));
+    let back = &listed["markers"][0];
+    assert_eq!(
+        (
+            back["text"].clone(),
+            back["kind"].clone(),
+            back["note"].clone(),
+            back["thread"].clone()
+        ),
+        (
+            json!("it go out"),
+            json!("foreshadow"),
+            json!("MARKER-PRIVATE: pays off in the finale"),
+            thread
+        ),
+        "the note and the link came with it"
+    );
+
+    let reject = json!({"proposal": other["proposal"]});
+    let mut dry = reject.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&session, "marker_reject", dry)["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "marker_list", json!({}))["needs_reattaching"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "a dry run rejected the marker"
+    );
+    assert_eq!(
+        author_tool(&session, "marker_reject", reject.clone())["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "marker_reject", reject)["changed"],
+        json!(false)
+    );
+    let listed = author_tool(&session, "marker_list", json!({}));
+    assert_eq!(listed["needs_reattaching"], json!([]));
+    assert_eq!(listed["markers"].as_array().unwrap().len(), 1);
 }

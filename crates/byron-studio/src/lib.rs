@@ -9,7 +9,7 @@ mod divergences;
 pub mod journal;
 mod restore;
 pub use restore::{restore_checkpoint_files, RestoreInput, RestoredFile};
-mod selection;
+pub mod selection;
 pub mod translator_returns;
 
 pub use divergences::{

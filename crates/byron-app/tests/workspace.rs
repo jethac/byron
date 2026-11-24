@@ -1889,3 +1889,95 @@ fn the_ledger_catches_ideas_and_tracks_promises_through_the_actions() {
     // Ideas are listed after open threads.
     assert_eq!(f.ws.ledger().threads.last().unwrap().title, "A second idea");
 }
+
+// ---- markers on the Desk (B-16, B-31) ----------------------------------------
+
+/// The Desk's marker model: mark the selection (given as the editor gives
+/// it, in bytes), see it over its words, rewrite the words and reattach or
+/// reject what waits. Every step is a registry action.
+#[test]
+fn the_desk_marks_a_selection_and_reattaches_it_after_a_rewrite() {
+    let mut f = fixture();
+    // S2 holds CJK and an emoji before its second paragraph, so byte and
+    // UTF-16 offsets differ.
+    assert!(f.ws.open_scene(&f.s2));
+    let text = f.ws.desk().saved_text.clone();
+    let from = text.find("second paragraph").unwrap();
+    let until = from + "second".len();
+    assert!(f.ws.markers().marks.is_empty());
+
+    // An unsaved edit before the selection is saved first, and the marker
+    // lands on the words that were selected in what is then on disk.
+    f.ws.mark_selection(until, from, "foreshadow", "comes back later", None)
+        .unwrap();
+    let marks = f.ws.markers().marks.clone();
+    assert_eq!(marks.len(), 1);
+    assert_eq!(
+        (
+            marks[0].kind.as_str(),
+            marks[0].text.as_str(),
+            marks[0].note.as_str()
+        ),
+        ("foreshadow", "second", "comes back later")
+    );
+    assert_eq!(
+        &text[marks[0].start..marks[0].end],
+        "second",
+        "the mark is drawn over the words it marks"
+    );
+    // The same selection marked the same way is the same marker.
+    f.ws.mark_selection(from, until, "foreshadow", "comes back later", None)
+        .unwrap();
+    assert_eq!(f.ws.markers().marks.len(), 1);
+
+    // A refusal is kept with its next step.
+    let refused =
+        f.ws.mark_selection(from, until, "omen", "", None)
+            .unwrap_err();
+    assert!(refused.next.contains("foreshadow"));
+    assert_eq!(f.ws.markers().error, Some(refused));
+    assert!(f.ws.mark_selection(from, from, "note", "", None).is_err());
+    assert_eq!(f.ws.markers().marks.len(), 1);
+
+    // Markers belong to their scene.
+    assert!(f.ws.open_scene(&f.s1));
+    assert!(f.ws.markers().marks.is_empty() && f.ws.markers().waiting.is_empty());
+    assert!(f.ws.open_scene(&f.s2));
+    assert_eq!(f.ws.markers().marks.len(), 1);
+
+    // B-31: the words are rewritten on the Desk. The marker waits.
+    f.ws.edit("  Saved two — 東京 🌊\n\n  another paragraph  ");
+    assert!(f.ws.save());
+    let markers = f.ws.markers().clone();
+    assert!(markers.marks.is_empty());
+    assert_eq!(markers.waiting.len(), 1);
+    assert_eq!(
+        (
+            markers.waiting[0].was_on.as_str(),
+            markers.waiting[0].note.as_str(),
+            markers.waiting[0].kind.as_str()
+        ),
+        ("second", "comes back later", "foreshadow")
+    );
+    let text = f.ws.desk().saved_text.clone();
+    let from = text.find("another").unwrap();
+    f.ws.reattach_marker(&markers.waiting[0].proposal, from, from + "another".len())
+        .unwrap();
+    let markers = f.ws.markers().clone();
+    assert!(markers.waiting.is_empty() && markers.error.is_none());
+    assert_eq!(
+        (
+            markers.marks[0].text.as_str(),
+            markers.marks[0].note.as_str()
+        ),
+        ("another", "comes back later")
+    );
+
+    // Rewritten again, and this time let go.
+    f.ws.edit("  Saved two — 東京 🌊\n\n  a third paragraph  ");
+    assert!(f.ws.save());
+    let proposal = f.ws.markers().waiting[0].proposal.clone();
+    f.ws.reject_marker(&proposal).unwrap();
+    assert!(f.ws.markers().waiting.is_empty() && f.ws.markers().marks.is_empty());
+    f.ws.reject_marker(&proposal).unwrap();
+}

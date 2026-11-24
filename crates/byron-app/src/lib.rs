@@ -20,6 +20,7 @@
 
 pub mod actions;
 mod actions_checks;
+mod actions_markers;
 mod actions_project;
 mod actions_threads;
 pub mod divergences;

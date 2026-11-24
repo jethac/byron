@@ -52,6 +52,10 @@ action's argument schema.
 | `returns_decide` | B-44 | yes | Resolve or reject a pending note |
 | `publish` | B-45 | yes | Write the manuscript as Markdown, HTML or DOCX into a new folder |
 | `archive_export` | B-46 | yes | Write an Author archive of everything, to carry the project elsewhere |
+| `marker_list` | B-16 | no | Marked stretches of prose the scope can read, with kind, words and note; an Author session also sees the markers that wait to be reattached |
+| `marker_add` | B-16 | yes | Mark words in a scene (quoted, or by offsets) with a kind, a note and a thread or fact link |
+| `marker_reattach` | B-31 | yes | Attach a marker whose words were rewritten to a new selection; its note and links come with it |
+| `marker_reject` | B-31 | yes | Let a waiting marker go |
 | `thread_list` | B-30 | no | Threads with their status and counts; an Author session also sees ideas, notes and what the continuity check calls overdue |
 | `thread_idea_add` | B-29 | yes | Keep an idea that has no place in the story yet; only the author can ever see it |
 | `thread_promote` | B-29 | yes | Give an idea the position where the story raises it, making it an open thread |
@@ -192,9 +196,11 @@ own.
 ## Not done
 
 - Ship journeys with no action yet are the ones whose panel is not built
-  either: markers, the notebook, the plan, voice phases.
+  either: the notebook, the plan, voice phases. There is no action to
+  delete or edit a marker; the store has no such operation yet.
 - The Ledger panel's buttons run registry actions (`thread_*`), and what
-  it lists is what `thread_list` returns. The older panels (Desk,
+  it lists is what `thread_list` returns. The Desk's marker bar does the
+  same with `marker_*`. The older panels (Desk,
   Checkpoints, Kits, Canon, Returns) still call the workspace's own
   methods, which sit beside the actions and not on top of them; each is to
   be moved onto the actions when it is next worked on.

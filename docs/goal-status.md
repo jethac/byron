@@ -19,8 +19,15 @@ passed, 0 failed; NVDA steps 27 passed, 0 failed.
 - Housecat reported Byron's cross-app test green on Linux in Housecat's
   CI (Housecat master `2dc0b7e`, run 45242805990, Byron `e9f34fd`). Not
   checked from this side.
-- Next: markers (B-16, B-31), with the panel's buttons on registry
-  actions.
+- Markers (B-16, B-31) are in: four `marker_*` actions, a marker bar on
+  the Desk, marks drawn over the text, and waiting markers as notices.
+  Self-test 27 of 27 journeys, 38 of 38 steps.
+  Follow-ups recorded, not built: no way to edit or remove a marker (the
+  store has no such operation); no thread or fact picker on the marker
+  bar (the action takes both); no list of waiting markers across scenes.
+- Next: re-pin to jethaForge `72e41e1` (Slint `688a805`) with the full
+  checks, including `Test-Ime.ps1 -JapaneseIme Microsoft`; then the
+  notebook (B-18).
 
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
@@ -54,7 +61,7 @@ passed, 0 failed; NVDA steps 27 passed, 0 failed.
   a panel's buttons call the registry actions, so the panel, the palette
   and MCP are one code path. The Ledger does. Desk, Checkpoints, Kits,
   Canon and Returns are to be moved when they are next worked on.
-- **Next, in order:** markers (B-16, B-31), notebook (B-18), aliases and
+- **Next, in order:** notebook (B-18), aliases and
   the Reader-position preview (B-21, B-22), wider fact form (B-20), Map
   and plan context (B-17, B-32), checker queue (B-35), voice phases
   (B-34), canon sidebar and early-name warning (B-14, B-15), settings
@@ -66,13 +73,14 @@ Reference: `docs/agents.md`.
 
 | What | Evidence |
 |---|---|
-| `byron_app::actions`: 34 actions, each with a name after its journey, a parameter list, a dry run if it writes, idempotent writes, and errors that say what to do next. `byron actions`, `byron do` and `byron mcp` read it. | `cargo test -p byron-app --test actions --locked`: 10 passed (2026-11-24). |
+| `byron_app::actions`: 38 actions, each with a name after its journey, a parameter list, a dry run if it writes, idempotent writes, and errors that say what to do next. `byron actions`, `byron do` and `byron mcp` read it. | `cargo test -p byron-app --test actions --locked`: 10 passed (2026-11-24). |
 | A-04: nothing past a session's scope comes back from any read tool, for every bound of a 12-chapter series; an entity is found by a name only where the scope knows it. The store's scope property tests also run through the tools. | Same suite, and `scope_properties_mcp.rs`. |
 | Every older command (`init`, `import`, `canon add`, `canon sync`, `facts-at`, `kit export`, `kit diff`, `check`, `leaktest`, `publish`) runs a registry action. The command line has no canon or kit code of its own. | `crates/byron-cli/tests/cli_smoke.rs` passes unchanged. |
 | A-05: X-01, X-02 and X-03 driven across `byron mcp` and Housecat's `housecat-headless mcp`, tools only. | `HOUSECAT_HEADLESS=... cargo test -p byron-cli --test cross_app_mcp -- --ignored`: 1 passed on Windows against Housecat master `37c8b73` (2026-11-24). Not run on Linux, not in CI. |
 | The desktop app: every registry action is in Ctrl+K and an Actions menu, generated from the registry. An action that needs parameters opens a form built from its parameter list, with Preview for writes. `Workspace::run_action` calls the same `actions::call` as `byron do` and MCP. | `cargo test -p byron-app --test workspace --locked`: 43 passed. Self-test steps 27 to 31: the palette runs the continuity check and `byron do` returns the same JSON. |
 
 | The Ledger (B-29, B-30): ideas, promotion to a thread, open / overdue / paid / dropped with counts. Six `thread_*` actions; the panel (Ctrl+6) lists what `thread_list` returns and its buttons run the actions. Overdue is whatever the continuity check reports for the thread. A reader's session never sees an idea, a note or a warning. | `actions.rs::ideas_become_threads_and_the_ledger_shows_what_is_owed`, `workspace.rs::the_ledger_catches_ideas_and_tracks_promises_through_the_actions`; self-test steps 32 to 35. |
+| Markers (B-16, B-31): words are marked by quoting them or by selection; a marker whose words are rewritten waits with its note and links until it is reattached or let go. A reader's session sees a marker only on prose it can read, and never the author's note. | `actions.rs::prose_is_marked_and_a_marker_survives_a_rewrite_by_waiting`, `workspace.rs::the_desk_marks_a_selection_and_reattaches_it_after_a_rewrite`; self-test steps 36 to 38. |
 | Screen reader (B-48): NVDA steps for panels, the editor, save, the Ledger, the palette and an action. | `app/checks/byron-nvda.psd1`: 26 passed, 0 failed, 1 known gap (2026-11-24). Real IME: 21 passed, 1 failed, the failure a shell bug fixed in jethaForge's next pin. Both in `app/checks/README.md`. |
 
 Not done here: the five older panels still call the workspace's own

@@ -74,3 +74,37 @@ pub fn locate(text: &str, chunks: &[Chunk], start: u32, end: u32) -> Result<(Spa
     }
     bail!("Select text within one prose chunk, excluding trimmed paragraph-edge whitespace")
 }
+
+/// The reverse of [`locate`]: where a span of a chunk lies in the scene's
+/// saved text, as a byte range. `None` when the chunk is not one of the
+/// scene's, or the chunks no longer match the text.
+pub fn scene_range(text: &str, chunks: &[Chunk], span: &Span) -> Option<(usize, usize)> {
+    let mut source = 0;
+    for chunk in chunks {
+        let wanted = chunk.id == span.chunk;
+        let (mut from, mut until) = (None, None);
+        for (offset, ch) in chunk.text.char_indices() {
+            loop {
+                let original = text[source..].chars().next()?;
+                if original == ch {
+                    break;
+                }
+                if !original.is_whitespace() {
+                    return None;
+                }
+                source += original.len_utf8();
+            }
+            if wanted && offset == span.byte_start {
+                from = Some(source);
+            }
+            source += ch.len_utf8();
+            if wanted && offset + ch.len_utf8() == span.byte_end {
+                until = Some(source);
+            }
+        }
+        if wanted {
+            return from.zip(until);
+        }
+    }
+    None
+}
