@@ -1981,3 +1981,33 @@ fn the_desk_marks_a_selection_and_reattaches_it_after_a_rewrite() {
     assert!(f.ws.markers().waiting.is_empty() && f.ws.markers().marks.is_empty());
     f.ws.reject_marker(&proposal).unwrap();
 }
+
+// ---- the notebook (B-18) -------------------------------------------------------
+
+/// Jotting a note keeps it, newest first, and leaves the scene being
+/// edited exactly as it was: unsaved, undisturbed.
+#[test]
+fn jotting_a_note_does_not_touch_the_scene_being_written() {
+    let mut f = fixture();
+    f.ws.refresh_notebook();
+    assert!(f.ws.notebook().notes.is_empty());
+    f.ws.edit("Half a sentence");
+    f.ws.jot_note("ask what the lamp means").unwrap();
+    f.ws.jot_note("second thought").unwrap();
+    f.ws.jot_note("ask what the lamp means").unwrap();
+    let bodies: Vec<&str> =
+        f.ws.notebook()
+            .notes
+            .iter()
+            .map(|n| n.body.as_str())
+            .collect();
+    assert_eq!(bodies, ["second thought", "ask what the lamp means"]);
+    assert_eq!(f.ws.desk().save_state, SaveState::Dirty);
+    assert_eq!(f.ws.desk().draft, "Half a sentence");
+    assert_eq!(f.ws.desk().saved_text, "Saved one.");
+
+    let refused = f.ws.jot_note("  ").unwrap_err();
+    assert!(refused.next.contains("`body`"));
+    assert_eq!(f.ws.notebook().error, Some(refused));
+    assert_eq!(f.ws.notebook().notes.len(), 2);
+}

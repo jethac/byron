@@ -191,6 +191,21 @@ impl App {
         self.sync_action(&ws);
         self.sync_ledger(&ws);
         self.sync_markers(&ws);
+        let notes: Vec<SharedString> = ws
+            .notebook()
+            .notes
+            .iter()
+            .map(|note| note.body.as_str().into())
+            .collect();
+        w.set_notebook_notes(ModelRc::new(VecModel::from(notes)));
+        w.set_notebook_error(
+            ws.notebook()
+                .error
+                .as_ref()
+                .map(|e| format!("{} {}", e.message, e.next))
+                .unwrap_or_default()
+                .into(),
+        );
         // The registry actions are available only with a project open; the
         // shell reads availability when the commands are published.
         let open = snapshot.is_some();
@@ -993,6 +1008,16 @@ fn commands() -> Rc<Commands> {
             },
         ),
         action(
+            "go.notebook",
+            "Jot a note in the notebook",
+            Some("Ctrl 7"),
+            "Go",
+            |app| {
+                app.act(|ws| ws.refresh_notebook());
+                app.window.set_view("notebook".into());
+            },
+        ),
+        action(
             "go.ledger",
             "Show the Ledger: ideas and threads",
             Some("Ctrl 6"),
@@ -1050,6 +1075,7 @@ fn commands() -> Rc<Commands> {
                     MenuItem::of("go.canon"),
                     MenuItem::of("go.returns"),
                     MenuItem::of("go.ledger"),
+                    MenuItem::of("go.notebook"),
                     MenuItem::of("go.editor"),
                 ],
             ),
@@ -1169,6 +1195,29 @@ fn wire(app: &Rc<App>) {
     w.on_reject_marker(|proposal| {
         with_app(|app| {
             app.marker_button("Marker let go", |ws| ws.reject_marker(&proposal));
+        })
+    });
+
+    w.on_jot_note(|body| {
+        with_app(|app| {
+            let result = app.workspace.borrow_mut().jot_note(body.trim());
+            app.sync();
+            match result {
+                Ok(()) => {
+                    app.window.set_note_draft(SharedString::default());
+                    let count = app.workspace.borrow().notebook().notes.len();
+                    app.window.set_announce(
+                        format!(
+                            "Note kept. {count} {}",
+                            if count == 1 { "note" } else { "notes" }
+                        )
+                        .into(),
+                    );
+                }
+                Err(refused) => app
+                    .window
+                    .set_announce(format!("{} {}", refused.message, refused.next).into()),
+            }
         })
     });
 

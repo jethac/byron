@@ -24,6 +24,7 @@ use std::path::Path;
 
 use crate::actions_checks as c;
 use crate::actions_markers as m;
+use crate::actions_notebook as n;
 use crate::actions_project as p;
 use crate::actions_threads as t;
 
@@ -758,6 +759,26 @@ static REGISTRY: &[ActionSpec] = &[
         writes: true,
         aliases: &[],
         run: p::archive_import,
+    },
+    ActionSpec {
+        name: "note_list",
+        title: "Notebook",
+        journey: "B-18",
+        description: "The author's notebook, oldest first. Only an Author session has one: any other session gets an empty list.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: n::note_list,
+    },
+    ActionSpec {
+        name: "note_add",
+        title: "Jot a note",
+        journey: "B-18",
+        description: "Keep a line in the notebook. It is the author's alone: no kit, reader or translator scope carries it.",
+        params: &[ParamSpec { name: "body", kind: ParamKind::String, required: true, help: "The note." }],
+        writes: true,
+        aliases: &[],
+        run: n::note_add,
     },
     ActionSpec {
         name: "marker_list",

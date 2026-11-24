@@ -52,6 +52,8 @@ action's argument schema.
 | `returns_decide` | B-44 | yes | Resolve or reject a pending note |
 | `publish` | B-45 | yes | Write the manuscript as Markdown, HTML or DOCX into a new folder |
 | `archive_export` | B-46 | yes | Write an Author archive of everything, to carry the project elsewhere |
+| `note_list` | B-18 | no | The author's notebook; any session but an Author's gets an empty list |
+| `note_add` | B-18 | yes | Keep a line in the notebook; no kit or other scope carries it |
 | `marker_list` | B-16 | no | Marked stretches of prose the scope can read, with kind, words and note; an Author session also sees the markers that wait to be reattached |
 | `marker_add` | B-16 | yes | Mark words in a scene (quoted, or by offsets) with a kind, a note and a thread or fact link |
 | `marker_reattach` | B-31 | yes | Attach a marker whose words were rewritten to a new selection; its note and links come with it |
@@ -196,11 +198,11 @@ own.
 ## Not done
 
 - Ship journeys with no action yet are the ones whose panel is not built
-  either: the notebook, the plan, voice phases. There is no action to
+  either: the plan, voice phases. There is no action to
   delete or edit a marker; the store has no such operation yet.
 - The Ledger panel's buttons run registry actions (`thread_*`), and what
   it lists is what `thread_list` returns. The Desk's marker bar does the
-  same with `marker_*`. The older panels (Desk,
+  same with `marker_*`, and the notebook with `note_*`. The older panels (Desk,
   Checkpoints, Kits, Canon, Returns) still call the workspace's own
   methods, which sit beside the actions and not on top of them; each is to
   be moved onto the actions when it is next worked on.
