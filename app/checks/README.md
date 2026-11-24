@@ -35,19 +35,15 @@ Pass `-Arguments` as a PowerShell array. From another shell use
 the launcher.
 
 Last run: 2026-11-24, Windows 11, Google Japanese Input, app on jethaForge
-`085e26f`, harness at jethaForge `eb23fce`: 21 passed, 1 failed. The harness
-gained candidate-list checks since the previous run (2026-11-23, harness
-`eb635f9`: 17 passed, 0 failed); those 17 still pass. The failure is "straight
-after switching to Japanese, the candidate list of Google Japanese Input opens
-on the second Space". The same check passes once the caret has moved.
+`86fa16e` (Slint `3818b09`), harness from jethaForge main `72e41e1`:
+23 passed, 0 failed.
 
-That failure is a shell bug, confirmed by the jethaForge lane on 2026-11-24:
-Windows forgets the IME's candidate position when the input language is
-switched, and Slint `53d838e` gives it again only on a caret move or a text
-change. It fails the same way in jethaForge's own spike on this pin and is
-fixed in the next one (jethaForge PR 75, Slint `3818b09`). Byron has nothing
-to change. Until the re-pin, `-CandidateListKnownMissing` turns the check
-into a known-gap note.
+The run before it, on jethaForge `085e26f` (Slint `53d838e`), was 21 passed,
+1 failed: the candidate list did not open straight after switching to
+Japanese. That was a Slint bug (Windows forgets the IME's candidate position
+on a layout switch) and is fixed from Slint `3818b09`.
+
+Not run: the harness's `-JapaneseIme Microsoft` variant.
 
 ## Screen reader
 
@@ -70,18 +66,20 @@ Everything NVDA said is in `<WorkDirectory>\speech.txt`. The run adds an
 idea called "Lamp" to the scratch project; running it again on the same
 project is fine.
 
-Last run: 2026-11-24, Windows 11, app on jethaForge `085e26f`, harness at
-jethaForge `eb23fce`: 26 passed, 0 failed, 1 known gap.
+Last run: 2026-11-24, Windows 11, app on jethaForge `86fa16e`, harness
+from jethaForge main `72e41e1`: 27 passed, 0 failed, no known gaps. Text
+fields now say their names ("New idea"); on `085e26f` they were read as
+"edit, blank", which jethaForge fixed in `86fa16e`.
 
-The known gap: a text field does not say its name. NVDA says "edit, blank"
-for the Ledger's "New idea" field, because the shell's `TextField` gives
-its input no accessible name. Reported to the jethaForge lane; the step
-will report when it starts passing.
+The harness stops if another window takes the foreground, so a run can end
+early on a busy desktop ("the app under test is not in the foreground").
+Run it again when the machine is quiet.
 
 What the first runs found and Byron fixed: after a shortcut swapped the
 editor for another panel, nothing had the focus and every later shortcut
-was dead. The focus now goes to the workspace on a panel change, and to
-the idea field when the Ledger opens.
+was dead. The focus now goes to the workspace on a panel change, to the
+idea field when the Ledger opens, and back to the scene editor on return
+to the Desk.
 
 Seen and not fixed: the "Scene saved" toast is read again, several times,
 when the panel changes after a save. That is the shell's toast region.
