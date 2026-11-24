@@ -27,10 +27,10 @@ byron-formats = { path = "../crates/byron-formats" }
 # The jethaForge Slint shell, pinned to main. It carries the
 # long-scene typing fix, undoable replace-range, the editor and
 # screen-reader fixes, editor marks (decorations), and find and replace.
-tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "085e26ff8921faa4f72e530504d49e0612363b35" }
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "7c98cd5ccaa7cbaffb09a8d0edd5308c681780cf" }
 # The same Slint the shell is built against: the jethac/slint fork revision
 # and feature set from tools-frontend-slint's Cargo.toml. Keep the two in step.
-slint = { git = "https://github.com/jethac/slint.git", rev = "53d838e34f5a67270765d7342e7efc963e107b01", default-features = false, features = [
+slint = { git = "https://github.com/jethac/slint.git", rev = "3818b09095564898074a97957694f32e17803914", default-features = false, features = [
   "std",
   "compat-1-2",
   "backend-winit",
@@ -45,7 +45,7 @@ png = "0.18"
 serde_json = "1"
 
 [build-dependencies]
-slint-build = { git = "https://github.com/jethac/slint.git", rev = "53d838e34f5a67270765d7342e7efc963e107b01" }
+slint-build = { git = "https://github.com/jethac/slint.git", rev = "3818b09095564898074a97957694f32e17803914" }
 
 [profile.dev]
 debug = 1

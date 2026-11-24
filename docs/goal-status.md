@@ -7,6 +7,30 @@ Last updated: 2026-11-24 (Ledger panel and NVDA steps; step 2 continues).
 
 ## Resume here
 
+**Paused on Jetha's instruction, 2026-11-24.** Where it stopped:
+
+- Main is `e9f34fd` (PR #115: the Ledger and the NVDA steps). Nothing
+  after it is merged.
+- Branch `app/repin-7c98cd5` (pushed, no PR) holds one unverified change:
+  `app/` pinned to jethaForge `7c98cd5` and Slint `3818b09`, with
+  `EditorMark` and `MarkStyle` exported from `app/ui/app.slint`. It
+  builds on Windows (debug, 12m 36s, no warnings). Nothing else was run on
+  it: the self-test was started and stopped part-way for the pause, and
+  clippy, fmt, the IME check and the NVDA steps were not started.
+- Next step: on that branch, with nothing else building, run
+  `byron-studio --selftest` (with `BYRON_CLI`), `cargo clippy --locked
+  -- -D warnings` and `cargo fmt -- --check` in `app/`, then `Test-Ime.ps1`
+  (the candidate-list check should now pass) and `Test-Nvda.ps1` with
+  `app/checks/byron-nvda.psd1`, one at a time. Update
+  `app/checks/README.md` with the results, open the PR and merge if all
+  pass. Then markers (B-16, B-31).
+- The jethaForge working tree at `B:\devtelier-ws\jethaforge` was on
+  branch `controls/field-names` (`280f003`) when the pause came, so a
+  harness run from it uses that branch's harness, not main's.
+- Still open with other lanes: the Linux result of Housecat's `cross-app`
+  CI job (pin sent: `e9f34fd`); the jethaForge commit that gives
+  `TextField` an accessible name.
+
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
   action registry, the MCP server), #112 (the cross-app scenario and the
