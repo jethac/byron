@@ -101,6 +101,23 @@ pub struct Workspace {
     ledger: Ledger,
     markers: Markers,
     notebook: Notebook,
+    names: Names,
+}
+
+/// Names the reader learns (B-21) and what a reader knows at a position
+/// (B-22). The preview is what the `canon_at` action returns for that
+/// position: the same scoped view a kit is cut from.
+#[derive(Debug, Clone, Default)]
+pub struct Names {
+    /// The position the preview was asked for; empty before the first.
+    pub previewed_at: String,
+    /// One line per entity the reader has met, by the name they know it
+    /// by, with its other known names.
+    pub known_entities: Vec<String>,
+    /// One line per fact the reader has been told.
+    pub known_facts: Vec<String>,
+    /// The last refusal, with its next step. A later success clears it.
+    pub error: Option<crate::actions::ActionError>,
 }
 
 /// The notebook, as the `note_list` action returns it, newest first.
@@ -359,7 +376,104 @@ impl Workspace {
             ledger: Ledger::default(),
             markers: Markers::default(),
             notebook: Notebook::default(),
+            names: Names::default(),
         }
+    }
+
+    // -------------------------------------------------- names and preview
+
+    pub fn names(&self) -> &Names {
+        &self.names
+    }
+
+    /// B-21: record a name for an entity and where the reader learns it.
+    /// `entity` is an id or a name. Empty `register` means none.
+    pub fn record_alias(
+        &mut self,
+        entity: &str,
+        name: &str,
+        known_from: &str,
+        register: &str,
+    ) -> Result<(), crate::actions::ActionError> {
+        let mut args = serde_json::json!({
+            "entity": entity, "name": name, "known_from": known_from,
+        });
+        if !register.trim().is_empty() {
+            args["register"] = serde_json::json!(register.trim());
+        }
+        let result = self.panel_action("canon_record_alias", &args).map(|_| ());
+        self.names.error = result.clone().err();
+        // A preview on screen would now be out of date.
+        if result.is_ok() && !self.names.previewed_at.is_empty() {
+            let at = self.names.previewed_at.clone();
+            let _ = self.preview_reader_at(&at);
+        }
+        result
+    }
+
+    /// B-22: what a reader knows at `position`.
+    pub fn preview_reader_at(&mut self, position: &str) -> Result<(), crate::actions::ActionError> {
+        let seen = match self.panel_action("canon_at", &serde_json::json!({ "upto": position })) {
+            Ok(seen) => seen,
+            Err(refused) => {
+                self.names.error = Some(refused.clone());
+                return Err(refused);
+            }
+        };
+        let list = |key: &str| seen[key].as_array().cloned().unwrap_or_default();
+        let name_of = |id: &serde_json::Value| {
+            list("entities")
+                .iter()
+                .find(|e| &e["id"] == id)
+                .and_then(|e| e["name"].as_str().map(str::to_string))
+                .unwrap_or_else(|| "someone".to_string())
+        };
+        let known_entities = list("entities")
+            .iter()
+            .map(|entity| {
+                let name = entity["name"].as_str().unwrap_or_default();
+                let others: Vec<String> = list("aliases")
+                    .iter()
+                    .filter(|a| a["entity"] == entity["id"] && a["name"] != entity["name"])
+                    .map(|a| {
+                        format!(
+                            "{} (from {})",
+                            a["name"].as_str().unwrap_or_default(),
+                            a["known_from"].as_str().unwrap_or_default()
+                        )
+                    })
+                    .collect();
+                let kind = entity["kind"].as_str().unwrap_or_default();
+                if others.is_empty() {
+                    format!("{name} ({kind})")
+                } else {
+                    format!("{name} ({kind}), also {}", others.join(", "))
+                }
+            })
+            .collect();
+        let known_facts = list("facts")
+            .iter()
+            .map(|fact| {
+                let object = match (&fact["object"]["literal"], &fact["object"]["entity"]) {
+                    (serde_json::Value::String(text), _) => text.clone(),
+                    (_, id) => name_of(id),
+                };
+                format!(
+                    "{} · {} · {} (told at {})",
+                    name_of(&fact["subject"]),
+                    fact["predicate"].as_str().unwrap_or_default(),
+                    object,
+                    fact["revealed_at"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        self.names = Names {
+            previewed_at: seen["as_of"].as_str().unwrap_or(position).to_string(),
+            known_entities,
+            known_facts,
+            error: None,
+        };
+        Ok(())
     }
 
     // ----------------------------------------------------------- notebook
@@ -869,6 +983,7 @@ impl Workspace {
         self.ledger = Ledger::default();
         self.markers = Markers::default();
         self.notebook = Notebook::default();
+        self.names = Names::default();
         self.refresh_checkpoints();
         self.refresh_translator_notes();
     }
@@ -1553,16 +1668,10 @@ impl Workspace {
 
     // -------------------------------------------------------------- canon
 
-    fn canon_position(text: &str, what: &str) -> Result<byron_studio::Position, String> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(format!("{what} needs a position (b.c.s)"));
-        }
-        byron_studio::Position::parse(text).map_err(|e| format!("{what}: {e}"))
-    }
-
-    /// Create an entity, or edit the one with `id`. Returns its id. Two
-    /// entities may share a canonical name; that is the author's data.
+    /// Add an entity, or rename the one with `id`: the
+    /// `canon_record_entity` action. A name and kind that is already taken
+    /// is refused; [`Workspace::add_namesake`] is the author saying a
+    /// second one is meant. Returns the entity's id.
     pub fn save_entity(
         &mut self,
         id: Option<&str>,
@@ -1570,110 +1679,106 @@ impl Workspace {
         canonical: &str,
         notes: &str,
     ) -> Result<String, String> {
-        if canonical.trim().is_empty() {
-            return Err("An entity needs a name".to_string());
-        }
-        let entity = byron_studio::Entity {
-            id: id
-                .map(byron_studio::EntityId::from_string)
-                .unwrap_or_default(),
-            kind,
-            canonical: canonical.trim().to_string(),
-            notes: notes.to_string(),
-        };
-        let id = entity.id.as_str().to_string();
-        let snapshot = session::upsert_entity(entity, &self.studio)?;
-        self.hydrate(snapshot);
-        Ok(id)
+        self.record_entity(id, kind, canonical, notes, false)
+            .map_err(|refused| refused.to_string())
     }
 
-    /// Create an alias, or edit the one with `id`. The reader learns the
-    /// name at `known_from`; `known_until` may be empty.
-    pub fn save_alias(
+    /// Add an entity although one of this name and kind exists.
+    pub fn add_namesake(
+        &mut self,
+        kind: byron_studio::EntityKind,
+        canonical: &str,
+        notes: &str,
+    ) -> Result<String, String> {
+        self.record_entity(None, kind, canonical, notes, true)
+            .map_err(|refused| refused.to_string())
+    }
+
+    /// As [`Workspace::save_entity`], keeping the refusal's two parts, so
+    /// a shell can tell "the name is taken" from other failures and offer
+    /// the choice.
+    pub fn record_entity(
         &mut self,
         id: Option<&str>,
+        kind: byron_studio::EntityKind,
+        canonical: &str,
+        notes: &str,
+        allow_same_name: bool,
+    ) -> Result<String, crate::actions::ActionError> {
+        let mut args = serde_json::json!({
+            "name": canonical.trim(),
+            "kind": byron_core::scope::kind_str(kind),
+        });
+        if allow_same_name {
+            args["allow_same_name"] = serde_json::json!(true);
+        }
+        if let Some(id) = id {
+            args["id"] = serde_json::json!(id);
+        }
+        if !notes.is_empty() {
+            args["notes"] = serde_json::json!(notes);
+        }
+        let saved = self.panel_action("canon_record_entity", &args)?;
+        Ok(saved["id"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// Record a name with the window in which the reader uses it: the
+    /// `canon_record_alias` action. `known_until` and `register` may be
+    /// empty. The same name for the same entity is the same alias.
+    pub fn save_alias(
+        &mut self,
         entity: &str,
         name: &str,
         known_from: &str,
         known_until: &str,
         register: &str,
-    ) -> Result<String, String> {
-        if name.trim().is_empty() {
-            return Err("An alias needs a name".to_string());
+    ) -> Result<(), String> {
+        let mut args = serde_json::json!({
+            "entity": entity, "name": name.trim(), "known_from": known_from.trim(),
+        });
+        if !known_until.trim().is_empty() {
+            args["known_until"] = serde_json::json!(known_until.trim());
         }
-        let alias = byron_studio::Alias {
-            id: id
-                .map(byron_studio::AliasId::from_string)
-                .unwrap_or_default(),
-            entity: byron_studio::EntityId::from_string(entity),
-            name: name.trim().to_string(),
-            known_from: Self::canon_position(known_from, "Known from")?,
-            known_until: (!known_until.trim().is_empty())
-                .then(|| Self::canon_position(known_until, "Known until"))
-                .transpose()?,
-            register: (!register.trim().is_empty()).then(|| register.trim().to_string()),
-        };
-        let id = alias.id.as_str().to_string();
-        let snapshot = session::upsert_alias(alias, &self.studio)?;
-        self.hydrate(snapshot);
-        Ok(id)
+        if !register.trim().is_empty() {
+            args["register"] = serde_json::json!(register.trim());
+        }
+        self.panel_action("canon_record_alias", &args)
+            .map(|_| ())
+            .map_err(|refused| refused.to_string())
     }
 
     /// Create or edit a fact. See [`FactInput`]. Returns the fact's id. On
     /// failure nothing changes and the caller keeps its form input.
     pub fn save_fact(&mut self, input: &FactInput) -> Result<String, String> {
-        use byron_studio::{Confidence, EntityId, Fact, FactObject, Provenance};
-        if input.predicate.trim().is_empty() {
-            return Err("A fact needs a predicate".to_string());
-        }
-        let existing = match &input.id {
-            Some(id) => Some(
-                self.snapshot
-                    .as_ref()
-                    .and_then(|s| s.facts.iter().find(|f| f.id.as_str() == id))
-                    .cloned()
-                    .ok_or_else(|| "That fact no longer exists".to_string())?,
-            ),
-            None => None,
-        };
-        let object = if input.object_is_entity {
-            FactObject::Entity(EntityId::from_string(input.object.clone()))
+        // The `canon_record_fact` action. For an edit, everything the form
+        // does not show (confidence, who knows it, the in-world date) is
+        // kept by the action; `true_until` and `note` are sent even when
+        // empty, because an emptied field means "clear it".
+        let mut args = serde_json::json!({
+            "subject": input.subject,
+            "predicate": input.predicate.trim(),
+            "true_from": input.true_from.trim(),
+            "revealed_at": input.revealed_at.trim(),
+            "note": input.note,
+        });
+        args[if input.object_is_entity {
+            "object_entity"
         } else {
-            FactObject::Literal(input.object.clone())
-        };
-        let provenance = match (&input.imported_from, &existing) {
-            (Some(source), _) => Provenance::Imported {
-                source: source.clone(),
-            },
-            (None, Some(fact)) => fact.provenance.clone(),
-            (None, None) => Provenance::Author,
-        };
-        let fact = Fact {
-            id: existing.as_ref().map(|f| f.id.clone()).unwrap_or_default(),
-            subject: EntityId::from_string(input.subject.clone()),
-            predicate: input.predicate.trim().to_string(),
-            object,
-            true_from: Self::canon_position(&input.true_from, "True from")?,
-            true_until: (!input.true_until.trim().is_empty())
-                .then(|| Self::canon_position(&input.true_until, "True until"))
-                .transpose()?,
-            revealed_at: Self::canon_position(&input.revealed_at, "Revealed at")?,
-            known_by: existing
-                .as_ref()
-                .map(|f| f.known_by.clone())
-                .unwrap_or_default(),
-            provenance,
-            confidence: existing
-                .as_ref()
-                .map(|f| f.confidence)
-                .unwrap_or(Confidence::Asserted),
-            note: input.note.clone(),
-            when: existing.as_ref().and_then(|f| f.when.clone()),
-        };
-        let id = fact.id.as_str().to_string();
-        let snapshot = session::upsert_fact(fact, &self.studio)?;
-        self.hydrate(snapshot);
-        Ok(id)
+            "object"
+        }] = serde_json::json!(input.object);
+        if let Some(id) = &input.id {
+            args["id"] = serde_json::json!(id);
+            args["true_until"] = serde_json::json!(input.true_until.trim());
+        } else if !input.true_until.trim().is_empty() {
+            args["true_until"] = serde_json::json!(input.true_until.trim());
+        }
+        if let Some(source) = &input.imported_from {
+            args["source"] = serde_json::json!(source);
+        }
+        let saved = self
+            .panel_action("canon_record_fact", &args)
+            .map_err(|refused| refused.to_string())?;
+        Ok(saved["fact"]["id"].as_str().unwrap_or_default().to_string())
     }
 
     // -------------------------------------------------------- divergences

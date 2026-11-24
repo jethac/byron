@@ -160,6 +160,9 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-31"],         // 38 a second rewrite; let it go
     &["B-18"],         // 39 Ctrl+7 opens the notebook mid-sentence
     &["B-18"],         // 40 type a note, Enter; the draft is untouched
+    &["B-21"],         // 41 names the reader learns, with where
+    &["B-22"],         // 42 what a reader knows before and after the reveal
+    &["B-20"],         // 43 a taken name asks before adding a namesake
 ];
 
 /// One line per journey, for the report and the docs.
@@ -174,6 +177,8 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-16", "Mark a selection"),
     ("B-18", "Drop an idea in the notebook"),
     ("B-20", "Record source canon with citations"),
+    ("B-21", "Names the reader learns over time"),
+    ("B-22", "What did the reader know at chapter N"),
     ("B-27", "Fork the reference into my fix-it"),
     ("B-28", "Record my intentional divergences"),
     ("B-40", "Checkpoint and see what changed"),
@@ -739,7 +744,9 @@ const STEPS: &[Step] = &[
             app.window.set_fact_from("chapter one".into());
             app.window.invoke_save_fact();
             check(
-                app.window.get_canon_error().starts_with("True from:"),
+                app.window
+                    .get_canon_error()
+                    .contains("`true_from` is not a position"),
                 format!(
                     "a bad position was accepted: {:?}",
                     app.window.get_canon_error()
@@ -1901,6 +1908,179 @@ const STEPS: &[Step] = &[
                 return Err(format!("{} carries the note", file.display()));
             }
             Ok("kept; scene untouched; not in the kit".into())
+        },
+    ),
+    (
+        "Canon: a description first, the real name from chapter 3",
+        |app, _| {
+            if app.window.get_view() != "canon" {
+                press(app, slint::platform::Key::Control, Some('4'));
+            }
+            check(
+                app.window.get_view() == "canon",
+                format!("{WAIT}Ctrl+4 did not show Canon"),
+            )?;
+            let mira = app
+                .window
+                .get_entity_options()
+                .iter()
+                .find(|o| o.label == "Mira")
+                .ok_or("Mira is not offered as an entity")?
+                .value;
+            let before = app.window.get_alias_lines().row_count();
+            for (name, from, register) in [
+                ("the stowaway", "1.1.1", "description"),
+                ("Mira", "1.3.1", ""),
+            ] {
+                app.window.set_alias_entity(mira.clone());
+                app.window.set_alias_name(name.into());
+                app.window.set_alias_from(from.into());
+                app.window.set_alias_register(register.into());
+                app.window.invoke_record_alias(
+                    app.window.get_alias_entity(),
+                    app.window.get_alias_name(),
+                    app.window.get_alias_from(),
+                    app.window.get_alias_register(),
+                );
+                check(
+                    app.window.get_names_error() == "",
+                    format!("refused: {}", app.window.get_names_error()),
+                )?;
+            }
+            let lines: Vec<String> = app
+                .window
+                .get_alias_lines()
+                .iter()
+                .map(|l| l.to_string())
+                .collect();
+            check(
+                lines.len() == before + 2
+                    && lines.contains(&"Mira: “the stowaway” from 1.1.1 (description)".to_string())
+                    && lines.contains(&"Mira: “Mira” from 1.3.1".to_string()),
+                format!("the names listed are {lines:?}"),
+            )?;
+            // A position that is not one is refused with what to type.
+            app.window.set_alias_name("X".into());
+            app.window
+                .invoke_record_alias(mira, "X".into(), "chapter three".into(), "".into());
+            check(
+                app.window.get_names_error().contains("book.chapter.scene")
+                    && app.window.get_alias_lines().row_count() == before + 2,
+                format!("a bad position gave {:?}", app.window.get_names_error()),
+            )?;
+            Ok(lines.join("; "))
+        },
+    ),
+    (
+        "Canon: a reader at chapter 2 does not know her name; a reader at chapter 4 does",
+        |app, _| {
+            let shown = |app: &App| {
+                let mut all: Vec<String> = app
+                    .window
+                    .get_preview_entities()
+                    .iter()
+                    .map(|l| l.to_string())
+                    .collect();
+                all.extend(app.window.get_preview_facts().iter().map(|l| l.to_string()));
+                all.join(" | ")
+            };
+            app.window.set_preview_position("1.2.1".into());
+            app.window
+                .invoke_preview_reader(app.window.get_preview_position());
+            check(
+                app.window.get_names_error() == "" && app.window.get_previewed_at() == "1.2.1",
+                format!("the preview failed: {}", app.window.get_names_error()),
+            )?;
+            let early = shown(app);
+            check(
+                early.contains("the stowaway") && !early.contains("Mira"),
+                format!("a reader at 1.2.1 is shown: {early}"),
+            )?;
+            check(
+                !early.contains("harbour"),
+                "a name learned at 9.9.1 is shown at 1.2.1",
+            )?;
+            app.window.set_preview_position("1.4.1".into());
+            app.window
+                .invoke_preview_reader(app.window.get_preview_position());
+            let late = shown(app);
+            check(
+                late.contains("Mira (character), also the stowaway (from 1.1.1)"),
+                format!("a reader at 1.4.1 is shown: {late}"),
+            )?;
+            // The same view through the action an agent calls.
+            let told = app
+                .workspace
+                .borrow_mut()
+                .run_action("canon_at", &serde_json::json!({"upto": "1.2.1"}))
+                .map_err(|e| e.to_string())?;
+            app.window.invoke_close_action();
+            check(
+                !told.to_string().contains("Mira") && told.to_string().contains("the stowaway"),
+                format!("canon_at at 1.2.1 says {told}"),
+            )?;
+            Ok(format!("at 1.2.1: {early} / at 1.4.1: {late}"))
+        },
+    ),
+    (
+        "Canon: adding a name that is taken asks first; a namesake is a deliberate choice",
+        |app, _| {
+            let count = |app: &App, label: &str| {
+                app.window
+                    .get_entity_options()
+                    .iter()
+                    .filter(|o| o.label == label)
+                    .count()
+            };
+            check(count(app, "Mira") == 1, "there is not exactly one Mira")?;
+            app.window
+                .invoke_add_entity("Mira".into(), "character".into());
+            check(
+                app.window.get_namesake_name() == "Mira"
+                    && app.window.get_namesake_kind() == "character"
+                    && app.window.get_canon_error() == "",
+                format!(
+                    "a taken name did not ask: namesake {:?}, error {:?}",
+                    app.window.get_namesake_name(),
+                    app.window.get_canon_error()
+                ),
+            )?;
+            check(
+                count(app, "Mira") == 1,
+                "a second Mira was added without asking",
+            )?;
+            // Cancel adds nothing.
+            app.window.invoke_dismiss_namesake();
+            check(
+                app.window.get_namesake_name() == "" && count(app, "Mira") == 1,
+                "Cancel added an entity or left the question up",
+            )?;
+            // A ship named after her is a different kind: no question.
+            app.window.invoke_add_entity("Mira".into(), "object".into());
+            check(
+                app.window.get_namesake_name() == "" && count(app, "Mira") == 2,
+                "a same-name entity of another kind was questioned or not added",
+            )?;
+            // Asked again, and this time meant.
+            app.window
+                .invoke_add_entity("Mira".into(), "character".into());
+            check(
+                app.window.get_namesake_name() == "Mira",
+                "the second attempt did not ask",
+            )?;
+            app.window
+                .invoke_add_namesake("Mira".into(), "character".into());
+            check(
+                app.window.get_namesake_name() == ""
+                    && app.window.get_canon_error() == ""
+                    && count(app, "Mira") == 3,
+                format!(
+                    "the namesake was not added: {} named Mira, error {:?}",
+                    count(app, "Mira"),
+                    app.window.get_canon_error()
+                ),
+            )?;
+            Ok("asked; Cancel added nothing; Add a namesake added one".into())
         },
     ),
 ];

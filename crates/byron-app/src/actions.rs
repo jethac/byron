@@ -448,13 +448,23 @@ fn canon_record_fact(
         .map(str::to_string)
         .unwrap_or_else(|| derived_fact_id(subject, predicate, &object_key, true_from));
     let existing = snapshot.facts.iter().find(|f| f.id.as_str() == id);
+    if existing.is_none() && text(args, "id").is_some() {
+        return Err(ActionError::new(
+            format!("There is no fact `{id}` to correct."),
+            "Call canon_at for the ids of the facts there are, or leave `id` out to record a new fact.",
+        ));
+    }
+    // An empty string for `note` or `true_until` clears it; leaving the
+    // argument out keeps what the fact has.
+    let given = |name: &str| args.get(name).and_then(Value::as_str).map(str::trim);
     let fact = Fact {
         id: FactId::from_string(id.clone()),
         subject: EntityId::from_string(subject.to_string()),
         predicate: predicate.to_string(),
         object,
         true_from: position("true_from", true_from)?,
-        true_until: match text(args, "true_until") {
+        true_until: match given("true_until") {
+            Some("") => None,
             Some(until) => Some(position("true_until", until)?),
             None => existing.and_then(|f| f.true_until),
         },
@@ -471,7 +481,7 @@ fn canon_record_fact(
         confidence: confidence
             .or_else(|| existing.map(|f| f.confidence))
             .unwrap_or(Confidence::Asserted),
-        note: text(args, "note")
+        note: given("note")
             .map(str::to_string)
             .or_else(|| existing.map(|f| f.note.clone()))
             .unwrap_or_default(),
@@ -673,10 +683,10 @@ static REGISTRY: &[ActionSpec] = &[
             ParamSpec { name: "object", kind: ParamKind::String, required: false, help: "The value, for example cadet. Give this or object_entity." },
             ParamSpec { name: "object_entity", kind: ParamKind::String, required: false, help: "The value when it is another entity: its id or a name." },
             ParamSpec { name: "true_from", kind: ParamKind::String, required: true, help: "Position where it becomes true in the story (book.chapter.scene)." },
-            ParamSpec { name: "true_until", kind: ParamKind::String, required: false, help: "Position where it stops being true, if it does." },
+            ParamSpec { name: "true_until", kind: ParamKind::String, required: false, help: "Position where it stops being true, if it does. An empty string clears it." },
             ParamSpec { name: "revealed_at", kind: ParamKind::String, required: false, help: "Position where the reader learns it. Defaults to true_from." },
             ParamSpec { name: "confidence", kind: ParamKind::String, required: false, help: "asserted (default), proposed or disputed." },
-            ParamSpec { name: "note", kind: ParamKind::String, required: false, help: "Source citation or note. Never leaves an Author scope." },
+            ParamSpec { name: "note", kind: ParamKind::String, required: false, help: "Source citation or note. Never leaves an Author scope. An empty string clears it." },
             ParamSpec { name: "source", kind: ParamKind::String, required: false, help: "Name of the work it was imported from, if any." },
             ParamSpec { name: "id", kind: ParamKind::String, required: false, help: "Id of an existing fact to correct. Without it the same statement always maps to the same fact." },
         ],
@@ -1088,11 +1098,14 @@ static REGISTRY: &[ActionSpec] = &[
         name: "canon_record_entity",
         title: "Record a character, place or thing",
         journey: "B-20",
-        description: "Add an entity, or rename one by id. The same name and kind is the same entity.",
+        description: "Add an entity, or rename one by id. A name that is already taken is refused unless allow_same_name says a namesake is meant. Give request_key to make a retry safe.",
         params: &[
             ParamSpec { name: "name", kind: ParamKind::String, required: true, help: "The author's name for it." },
             ParamSpec { name: "kind", kind: ParamKind::String, required: false, help: "character (default), place, object, faction, concept or rule." },
             ParamSpec { name: "id", kind: ParamKind::String, required: false, help: "Id of an existing entity to rename." },
+            ParamSpec { name: "notes", kind: ParamKind::String, required: false, help: "The author's notes on it. Never leaves an Author scope." },
+            ParamSpec { name: "allow_same_name", kind: ParamKind::Boolean, required: false, help: "Create it although an entity of this name and kind exists: a namesake." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Any string of your own for this request. Sending the request again with the same key finds the entity it created and creates nothing." },
         ],
         writes: true,
         aliases: &[],

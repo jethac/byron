@@ -195,6 +195,21 @@ Every old command name (`init`, `import`, `canon add`, `canon sync`,
 runs a registry action; the command line has no canon or kit code of its
 own.
 
+## Names are not identities
+
+`canon_record_entity` never treats a name as an identity, because stories
+have namesakes. Adding an entity whose name and kind are taken is refused
+with the id of the one there is; `allow_same_name: true` creates the
+second. `request_key` (any string of the caller's) makes a retry safe: the
+entity's id is derived from the key, so the same request sent again finds
+what it created. Where an action takes an entity by name (a fact's
+subject, an alias's owner) and two share the name, it is refused with
+both ids.
+
+For `canon_record_fact`, an empty string for `note` or `true_until` clears
+it and leaving the argument out keeps it; an `id` that matches no fact is
+refused.
+
 ## Not done
 
 - Ship journeys with no action yet are the ones whose panel is not built
@@ -202,8 +217,9 @@ own.
   delete or edit a marker; the store has no such operation yet.
 - The Ledger panel's buttons run registry actions (`thread_*`), and what
   it lists is what `thread_list` returns. The Desk's marker bar does the
-  same with `marker_*`, and the notebook with `note_*`. The older panels (Desk,
-  Checkpoints, Kits, Canon, Returns) still call the workspace's own
+  same with `marker_*`, the notebook with `note_*`, and the whole Canon
+  panel (entities, facts, names, the reader preview) with `canon_*`. The older panels (Desk,
+  Checkpoints, Kits, Returns) still call the workspace's own
   methods, which sit beside the actions and not on top of them; each is to
   be moved onto the actions when it is next worked on.
 - The action form shows every parameter as a text field and the result as

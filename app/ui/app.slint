@@ -244,6 +244,28 @@ export component AppWindow inherits WorkspaceShell {
         root.reattach-marker(proposal, editor.anchor-offset, editor.cursor-offset);
     }
 
+    // ---- a name that is already taken: ask before adding a namesake
+    in property <string> namesake-name;
+    in property <string> namesake-kind;
+    callback add-namesake(name: string, kind: string);
+    callback dismiss-namesake();
+
+    // ---- names the reader learns, and what a reader knows at a position
+    in-out property <string> alias-entity;
+    in-out property <string> alias-name;
+    in-out property <string> alias-from: "1.1.1";
+    in-out property <string> alias-register;
+    /// Every recorded name, one line each, as the author sees them.
+    in property <[string]> alias-lines;
+    in property <string> names-error;
+    in-out property <string> preview-position: "1.1.1";
+    /// The position the preview below was made for; empty before the first.
+    in property <string> previewed-at;
+    in property <[string]> preview-entities;
+    in property <[string]> preview-facts;
+    callback record-alias(entity: string, name: string, known-from: string, register: string);
+    callback preview-reader(position: string);
+
     // ---- the notebook
     /// Newest first.
     in property <[string]> notebook-notes;
@@ -580,6 +602,43 @@ export component AppWindow inherits WorkspaceShell {
                     }
                 }
                 if root.canon-error != "": Paragraph { text: root.canon-error; font-size: 12px; color: Theme.color.danger; }
+                if root.namesake-name != "": Notice {
+                    message: "There is already a " + root.namesake-kind + " named " + root.namesake-name + ".";
+                    detail: "Add a second one only if this is someone or something else with the same name.";
+                    primary: "Add a namesake";
+                    secondary: "Cancel";
+                    primary-clicked => { root.add-namesake(root.namesake-name, root.namesake-kind); }
+                    secondary-clicked => { root.dismiss-namesake(); }
+                }
+                // Names the reader learns over time.
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select { width: 170px; label: "A name for"; value <=> root.alias-entity; options: root.entity-options; }
+                    TextField { horizontal-stretch: 1; label: "Name the reader learns"; placeholder: "the stranger"; text <=> root.alias-name; }
+                    TextField { width: 110px; label: "Known from"; text <=> root.alias-from; }
+                    TextField { width: 140px; label: "Register (optional)"; placeholder: "pet name"; text <=> root.alias-register; }
+                    VerticalLayout {
+                        alignment: end;
+                        Button { text: "Record name"; variant: ButtonVariant.outline; enabled: root.alias-entity != "" && root.alias-name != ""; clicked => { root.record-alias(root.alias-entity, root.alias-name, root.alias-from, root.alias-register); } }
+                    }
+                }
+                for line in root.alias-lines: Label { text: line; font-size: 11px; color: Theme.color.text-muted; overflow: elide; }
+                // The same view a kit is cut from.
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { width: 260px; label: "What does a reader know at (book.chapter.scene)"; text <=> root.preview-position; accepted => { root.preview-reader(root.preview-position); } }
+                    VerticalLayout { alignment: end; Button { text: "Show"; variant: ButtonVariant.outline; clicked => { root.preview-reader(root.preview-position); } } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.names-error != "": Paragraph { text: root.names-error; font-size: 12px; color: Theme.color.danger; }
+                if root.previewed-at != "": VerticalLayout {
+                    spacing: 2px;
+                    accessible-role: groupbox;
+                    accessible-label: "What a reader knows at " + root.previewed-at;
+                    Label { text: "A reader at " + root.previewed-at + " knows " + root.preview-entities.length + (root.preview-entities.length == 1 ? " entity and " : " entities and ") + root.preview-facts.length + (root.preview-facts.length == 1 ? " fact:" : " facts:"); font-size: 12px; font-weight: 600; }
+                    for line in root.preview-entities: Label { text: line; font-size: 12px; overflow: elide; }
+                    for line in root.preview-facts: Label { text: line; font-size: 12px; color: Theme.color.text-muted; overflow: elide; }
+                }
             }
             Rectangle { height: 1px; background: Theme.color.border; }
             ListView {
