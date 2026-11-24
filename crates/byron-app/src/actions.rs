@@ -23,6 +23,7 @@
 use std::path::Path;
 
 use crate::actions_checks as c;
+use crate::actions_markers as m;
 use crate::actions_project as p;
 use crate::actions_threads as t;
 
@@ -757,6 +758,64 @@ static REGISTRY: &[ActionSpec] = &[
         writes: true,
         aliases: &[],
         run: p::archive_import,
+    },
+    ActionSpec {
+        name: "marker_list",
+        title: "Markers",
+        journey: "B-16",
+        description: "The marked stretches of prose this scope can read, each with its kind, its words and its note. An Author session also sees the markers whose words were rewritten and that wait to be reattached.",
+        params: &[ParamSpec { name: "scene", kind: ParamKind::String, required: false, help: "Only this scene: its id or position." }],
+        writes: false,
+        aliases: &[],
+        run: m::marker_list,
+    },
+    ActionSpec {
+        name: "marker_add",
+        title: "Mark a selection",
+        journey: "B-16",
+        description: "Mark a stretch of a scene as a foreshadowing, payoff, motif, wordplay, meaningful name, load-bearing detail or note, with a note and a link to a thread or a fact.",
+        params: &[
+            ParamSpec { name: "scene", kind: ParamKind::String, required: true, help: "The scene: its id or position such as 1.3.1." },
+            ParamSpec { name: "kind", kind: ParamKind::String, required: true, help: "foreshadow, payoff, motif, wordplay, meaningful_name, load_bearing or note." },
+            ParamSpec { name: "text", kind: ParamKind::String, required: false, help: "The words to mark, exactly as they stand in the scene." },
+            ParamSpec { name: "occurrence", kind: ParamKind::Integer, required: false, help: "Which one, from 1, when the words occur more than once." },
+            ParamSpec { name: "start", kind: ParamKind::Integer, required: false, help: "Instead of text: where the selection starts, in UTF-16 units from the start of the scene." },
+            ParamSpec { name: "end", kind: ParamKind::Integer, required: false, help: "Instead of text: where the selection ends." },
+            ParamSpec { name: "note", kind: ParamKind::String, required: false, help: "Why it is marked. The author's alone unless a kit is told otherwise." },
+            ParamSpec { name: "thread", kind: ParamKind::String, required: false, help: "Id of the thread it belongs to, from thread_list." },
+            ParamSpec { name: "fact", kind: ParamKind::String, required: false, help: "Id of the fact it rests on, from canon_at." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: m::marker_add,
+    },
+    ActionSpec {
+        name: "marker_reattach",
+        title: "Reattach a marker to new words",
+        journey: "B-31",
+        description: "Attach a marker whose words were rewritten to a new selection. Its note and links come with it.",
+        params: &[
+            ParamSpec { name: "proposal", kind: ParamKind::String, required: true, help: "The waiting marker: its `proposal` id from marker_list." },
+            ParamSpec { name: "text", kind: ParamKind::String, required: false, help: "The words to mark, exactly as they stand in the scene." },
+            ParamSpec { name: "occurrence", kind: ParamKind::Integer, required: false, help: "Which one, from 1, when the words occur more than once." },
+            ParamSpec { name: "start", kind: ParamKind::Integer, required: false, help: "Instead of text: where the selection starts, in UTF-16 units from the start of the scene." },
+            ParamSpec { name: "end", kind: ParamKind::Integer, required: false, help: "Instead of text: where the selection ends." },
+            ParamSpec { name: "scene", kind: ParamKind::String, required: false, help: "Another scene, if the words moved there. Defaults to the scene it was in." },
+            ParamSpec { name: "kind", kind: ParamKind::String, required: false, help: "A different kind, if it changed." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: m::marker_reattach,
+    },
+    ActionSpec {
+        name: "marker_reject",
+        title: "Let a waiting marker go",
+        journey: "B-31",
+        description: "Decide that a marker whose words were rewritten is no longer wanted. It leaves the queue; nothing else changes.",
+        params: &[ParamSpec { name: "proposal", kind: ParamKind::String, required: true, help: "The waiting marker: its `proposal` id from marker_list." }],
+        writes: true,
+        aliases: &[],
+        run: m::marker_reject,
     },
     ActionSpec {
         name: "thread_list",

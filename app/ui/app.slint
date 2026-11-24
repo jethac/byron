@@ -4,6 +4,7 @@
 // owned by `byron_app::workspace::Workspace` in Rust and pushed into the
 // properties below after each callback; nothing is decided in Slint.
 import { ListView } from "std-widgets.slint";
+import { EditorMark, MarkStyle } from "@jethaforge";
 import { Theme, WorkspaceShell, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption, ProseEditor, Announcement } from "@jethaforge";
 // The globals and structs the Rust side drives.
 export { Theme, EditorMark, MarkStyle, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame } from "@jethaforge";
@@ -58,6 +59,13 @@ export struct DivergenceRowView {
 
 /// What the Desk shows about the draft. Mirrors `workspace::SaveState`.
 export enum DeskState { clean, dirty, error }
+
+/// A marker whose words were rewritten and that waits for a new place.
+export struct WaitingMarkerRow {
+    proposal: string,
+    /// What it was, in words: kind, the words it was on, its note.
+    summary: string,
+}
 
 /// One idea or thread in the Ledger.
 export struct LedgerRow {
@@ -212,6 +220,29 @@ export component AppWindow inherits WorkspaceShell {
 
     // ---- what a screen reader is told just happened
     in property <string> announce;
+
+    // ---- markers on the open scene
+    /// Drawn over the saved text; hidden while the draft differs from it.
+    in property <[EditorMark]> scene-marks;
+    in property <[WaitingMarkerRow]> waiting-markers;
+    in property <string> marker-error;
+    in property <string> marker-next;
+    in-out property <string> marker-kind: "foreshadow";
+    in-out property <string> marker-note;
+    out property <bool> editor-has-selection: editor.has-selection;
+    /// `anchor` and `cursor` are the editor's byte offsets.
+    callback mark-selection(anchor: int, cursor: int, kind: string, note: string);
+    callback reattach-marker(proposal: string, anchor: int, cursor: int);
+    callback reject-marker(proposal: string);
+    /// What the buttons do: they read the editor's own selection. The
+    /// self-test calls these, so it cannot pass with a button that ignores
+    /// what is selected.
+    public function mark-editor-selection() {
+        root.mark-selection(editor.anchor-offset, editor.cursor-offset, root.marker-kind, root.marker-note);
+    }
+    public function reattach-to-editor-selection(proposal: string) {
+        root.reattach-marker(proposal, editor.anchor-offset, editor.cursor-offset);
+    }
 
     // ---- the Ledger: ideas and promises
     in property <[LedgerRow]> ledger-rows;
@@ -1105,7 +1136,60 @@ export component AppWindow inherits WorkspaceShell {
                 visible: root.active-scene != "";
                 label: "Scene text";
                 placeholder: "Write the scene";
+                decorations: root.scene-marks;
+                show-decorations: root.desk-state == DeskState.clean;
                 edited(text) => { root.draft-edited(text); }
+            }
+            // Markers that lost their words wait here until they are given
+            // a new selection or let go.
+            for waiting in root.waiting-markers: Notice {
+                message: "A marker's words were rewritten. Select where it belongs now.";
+                detail: waiting.summary;
+                primary: "Attach to the selection";
+                secondary: "Let it go";
+                primary-clicked => { root.reattach-to-editor-selection(waiting.proposal); }
+                secondary-clicked => { root.reject-marker(waiting.proposal); }
+            }
+            if root.active-scene != "": VerticalLayout {
+                vertical-stretch: 0;
+                Rectangle { height: 1px; background: Theme.color.border; }
+                HorizontalLayout {
+                    padding: 8px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    Select {
+                        width: 190px;
+                        label: "Mark the selection as";
+                        value <=> root.marker-kind;
+                        options: [
+                            { value: "foreshadow", label: "Foreshadowing", enabled: true },
+                            { value: "payoff", label: "Payoff", enabled: true },
+                            { value: "motif", label: "Motif", enabled: true },
+                            { value: "wordplay", label: "Wordplay", enabled: true },
+                            { value: "meaningful_name", label: "Meaningful name", enabled: true },
+                            { value: "load_bearing", label: "Load-bearing", enabled: true },
+                            { value: "note", label: "Note", enabled: true },
+                        ];
+                    }
+                    TextField { horizontal-stretch: 1; label: "Why (your note)"; text <=> root.marker-note; }
+                    VerticalLayout {
+                        alignment: end;
+                        Button {
+                            text: "Mark selection";
+                            variant: ButtonVariant.outline;
+                            enabled: editor.has-selection;
+                            clicked => { root.mark-editor-selection(); }
+                        }
+                    }
+                }
+                if root.marker-error != "": HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    Paragraph { text: root.marker-error + " " + root.marker-next; font-size: 12px; color: Theme.color.danger; }
+                }
             }
             Rectangle { height: 1px; background: Theme.color.border; }
             HorizontalLayout {

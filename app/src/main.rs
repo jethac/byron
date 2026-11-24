@@ -190,6 +190,7 @@ impl App {
         self.sync_returns(&ws);
         self.sync_action(&ws);
         self.sync_ledger(&ws);
+        self.sync_markers(&ws);
         // The registry actions are available only with a project open; the
         // shell reads availability when the commands are published.
         let open = snapshot.is_some();
@@ -254,6 +255,88 @@ impl App {
         {
             w.set_restore_id(SharedString::default());
         }
+    }
+
+    /// The open scene's markers, as marks over its text and as rows for
+    /// the ones that wait.
+    fn sync_markers(&self, ws: &Workspace) {
+        let w = &self.window;
+        let markers = ws.markers();
+        let words = |kind: &str| match kind {
+            "foreshadow" => "Foreshadowing",
+            "payoff" => "Payoff",
+            "motif" => "Motif",
+            "wordplay" => "Wordplay",
+            "meaningful_name" => "Meaningful name",
+            "load_bearing" => "Load-bearing",
+            _ => "Note",
+        };
+        let marks: Vec<EditorMark> = markers
+            .marks
+            .iter()
+            .map(|mark| EditorMark {
+                start: mark.start as i32,
+                end: mark.end as i32,
+                style: if mark.kind == "load_bearing" {
+                    MarkStyle::Warning
+                } else {
+                    MarkStyle::Glossary
+                },
+                label: if mark.note.is_empty() {
+                    words(&mark.kind).into()
+                } else {
+                    format!("{}: {}", words(&mark.kind), mark.note).into()
+                },
+                target: mark.id.as_str().into(),
+                interactive: false,
+                ..Default::default()
+            })
+            .collect();
+        w.set_scene_marks(ModelRc::new(VecModel::from(marks)));
+        let waiting: Vec<WaitingMarkerRow> = markers
+            .waiting
+            .iter()
+            .map(|marker| WaitingMarkerRow {
+                proposal: marker.proposal.as_str().into(),
+                summary: format!(
+                    "{}, was on “{}”{}",
+                    words(&marker.kind),
+                    marker.was_on,
+                    if marker.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", marker.note)
+                    }
+                )
+                .into(),
+            })
+            .collect();
+        w.set_waiting_markers(ModelRc::new(VecModel::from(waiting)));
+        let (error, next) = markers
+            .error
+            .as_ref()
+            .map(|e| (e.message.clone(), e.next.clone()))
+            .unwrap_or_default();
+        w.set_marker_error(error.into());
+        w.set_marker_next(next.into());
+    }
+
+    /// Run one of the marker buttons, then say what happened.
+    fn marker_button(
+        &self,
+        done: &str,
+        run: impl FnOnce(&mut Workspace) -> Result<(), byron_app::actions::ActionError>,
+    ) -> bool {
+        let result = run(&mut self.workspace.borrow_mut());
+        self.sync();
+        self.window.set_announce(
+            match &result {
+                Ok(()) => done.to_string(),
+                Err(refused) => format!("{} {}", refused.message, refused.next),
+            }
+            .into(),
+        );
+        result.is_ok()
     }
 
     /// The Ledger: what `thread_list` returned, in words.
@@ -1059,6 +1142,35 @@ fn wire(app: &Rc<App>) {
     });
     w.on_discard_recovery(|| with_app(|app| app.act(|ws| ws.discard_recovery())));
     w.on_dismiss_save_error(|| with_app(|app| app.act(|ws| ws.clear_error())));
+
+    w.on_mark_selection(|anchor, cursor, kind, note| {
+        with_app(|app| {
+            let marked = app.marker_button("Marked", |ws| {
+                ws.mark_selection(
+                    anchor.max(0) as usize,
+                    cursor.max(0) as usize,
+                    &kind,
+                    note.trim(),
+                    None,
+                )
+            });
+            if marked {
+                app.window.set_marker_note(SharedString::default());
+            }
+        })
+    });
+    w.on_reattach_marker(|proposal, anchor, cursor| {
+        with_app(|app| {
+            app.marker_button("Marker reattached", |ws| {
+                ws.reattach_marker(&proposal, anchor.max(0) as usize, cursor.max(0) as usize)
+            });
+        })
+    });
+    w.on_reject_marker(|proposal| {
+        with_app(|app| {
+            app.marker_button("Marker let go", |ws| ws.reject_marker(&proposal));
+        })
+    });
 
     w.on_select_thread(|id| {
         with_app(|app| {

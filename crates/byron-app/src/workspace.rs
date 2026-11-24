@@ -99,6 +99,62 @@ pub struct Workspace {
     last_action: Option<ActionOutcome>,
     action_form: Option<ActionForm>,
     ledger: Ledger,
+    markers: Markers,
+}
+
+/// The markers of the scene on the Desk, and the ones that wait to be
+/// reattached there. Read with the `marker_list` action; each button runs
+/// a `marker_*` action.
+#[derive(Debug, Clone, Default)]
+pub struct Markers {
+    pub marks: Vec<SceneMark>,
+    pub waiting: Vec<WaitingMarker>,
+    /// The last refusal, with its next step. A later success clears it.
+    pub error: Option<crate::actions::ActionError>,
+}
+
+/// A marker on the open scene. `start` and `end` are byte offsets into the
+/// scene's saved text.
+#[derive(Debug, Clone, Default)]
+pub struct SceneMark {
+    pub id: String,
+    pub kind: String,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+    pub note: String,
+    pub thread: Option<String>,
+}
+
+/// A marker whose words were rewritten.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct WaitingMarker {
+    pub proposal: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub was_on: String,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Byte offset of a UTF-16 offset in `text`.
+fn utf16_to_byte(text: &str, units: u64) -> usize {
+    let mut seen = 0u64;
+    for (byte, ch) in text.char_indices() {
+        if seen >= units {
+            return byte;
+        }
+        seen += ch.len_utf16() as u64;
+    }
+    text.len()
+}
+
+/// UTF-16 offset of a byte offset in `text`.
+fn byte_to_utf16(text: &str, byte: usize) -> u64 {
+    text.get(..byte.min(text.len()))
+        .map(|head| head.encode_utf16().count() as u64)
+        .unwrap_or_default()
 }
 
 /// The Ledger: ideas, and the promises the story has made. Everything in
@@ -285,7 +341,128 @@ impl Workspace {
             last_action: None,
             action_form: None,
             ledger: Ledger::default(),
+            markers: Markers::default(),
         }
+    }
+
+    // ------------------------------------------------------------ markers
+
+    pub fn markers(&self) -> &Markers {
+        &self.markers
+    }
+
+    /// Read the open scene's markers again (the `marker_list` action).
+    fn refresh_markers(&mut self) {
+        let error = self.markers.error.take();
+        let Some(scene) = self.desk.active_scene.clone() else {
+            self.markers = Markers::default();
+            return;
+        };
+        let listed = self
+            .studio
+            .author_action("marker_list", &serde_json::json!({ "scene": scene }));
+        let saved = self.desk.saved_text.clone();
+        self.markers = match listed {
+            Ok(list) => Markers {
+                marks: list["markers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| {
+                        Some(SceneMark {
+                            id: m["id"].as_str()?.to_string(),
+                            kind: m["kind"].as_str()?.to_string(),
+                            start: utf16_to_byte(&saved, m["start"].as_u64()?),
+                            end: utf16_to_byte(&saved, m["end"].as_u64()?),
+                            text: m["text"].as_str().unwrap_or_default().to_string(),
+                            note: m["note"].as_str().unwrap_or_default().to_string(),
+                            thread: m["thread"].as_str().map(str::to_string),
+                        })
+                    })
+                    .collect(),
+                waiting: serde_json::from_value(list["needs_reattaching"].clone())
+                    .unwrap_or_default(),
+                error,
+            },
+            Err(refused) => Markers {
+                error: Some(refused),
+                ..Markers::default()
+            },
+        };
+    }
+
+    fn marker_action(
+        &mut self,
+        name: &str,
+        args: serde_json::Value,
+    ) -> Result<(), crate::actions::ActionError> {
+        let result = self.panel_action(name, &args).map(|_| ());
+        self.markers.error = result.clone().err();
+        result
+    }
+
+    /// The selection as the actions take it: UTF-16 offsets into the saved
+    /// scene. `anchor` and `cursor` are the editor's byte offsets.
+    fn selection_args(&mut self, anchor: usize, cursor: usize) -> Option<(String, u64, u64)> {
+        let scene = self.desk.active_scene.clone()?;
+        // The offsets are into the draft; the action marks saved prose.
+        if self.ensure_saved().is_err() {
+            return None;
+        }
+        let text = &self.desk.saved_text;
+        let (from, until) = (anchor.min(cursor), anchor.max(cursor));
+        Some((scene, byte_to_utf16(text, from), byte_to_utf16(text, until)))
+    }
+
+    fn no_selection(&mut self) -> crate::actions::ActionError {
+        let refused = crate::actions::ActionError::new(
+            "There is no scene to mark, or it could not be saved first.",
+            "Open a scene, select the words, and try again.",
+        );
+        self.markers.error = Some(refused.clone());
+        refused
+    }
+
+    /// B-16: mark the editor's selection.
+    pub fn mark_selection(
+        &mut self,
+        anchor: usize,
+        cursor: usize,
+        kind: &str,
+        note: &str,
+        thread: Option<&str>,
+    ) -> Result<(), crate::actions::ActionError> {
+        let Some((scene, start, end)) = self.selection_args(anchor, cursor) else {
+            return Err(self.no_selection());
+        };
+        let mut args = serde_json::json!({
+            "scene": scene, "kind": kind, "start": start, "end": end, "note": note,
+        });
+        if let Some(thread) = thread.filter(|t| !t.is_empty()) {
+            args["thread"] = serde_json::json!(thread);
+        }
+        self.marker_action("marker_add", args)
+    }
+
+    /// B-31: attach a waiting marker to the editor's selection.
+    pub fn reattach_marker(
+        &mut self,
+        proposal: &str,
+        anchor: usize,
+        cursor: usize,
+    ) -> Result<(), crate::actions::ActionError> {
+        let Some((scene, start, end)) = self.selection_args(anchor, cursor) else {
+            return Err(self.no_selection());
+        };
+        self.marker_action(
+            "marker_reattach",
+            serde_json::json!({ "proposal": proposal, "scene": scene, "start": start, "end": end }),
+        )
+    }
+
+    /// B-31: let a waiting marker go.
+    pub fn reject_marker(&mut self, proposal: &str) -> Result<(), crate::actions::ActionError> {
+        self.marker_action("marker_reject", serde_json::json!({ "proposal": proposal }))
     }
 
     // ------------------------------------------------------------- ledger
@@ -461,6 +638,7 @@ impl Workspace {
             }
             self.refresh_checkpoints();
             self.refresh_translator_notes();
+            self.refresh_markers();
         }
         result
     }
@@ -636,6 +814,7 @@ impl Workspace {
         self.divergences = Divergences::default();
         self.returns = TranslatorReturns::default();
         self.ledger = Ledger::default();
+        self.markers = Markers::default();
         self.refresh_checkpoints();
         self.refresh_translator_notes();
     }
@@ -719,6 +898,7 @@ impl Workspace {
             ..Desk::default()
         };
         self.offer_recovery();
+        self.refresh_markers();
     }
 
     /// Read the journal entry for the active scene and offer it when it
@@ -800,6 +980,8 @@ impl Workspace {
                 } else {
                     self.journal_write();
                 }
+                // A save can move a marker's words out from under it.
+                self.refresh_markers();
                 true
             }
             Err(error) => {

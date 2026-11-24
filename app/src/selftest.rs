@@ -155,6 +155,9 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-29"],         // 33 Ledger: promote it to a thread
     &["B-30"],         // 34 Ledger: overdue at a glance, as the check says
     &["B-30"],         // 35 Ledger: paid, dropped, reopened
+    &["B-16"],         // 36 mark a selection made with the keyboard
+    &["B-31"],         // 37 a rewrite makes the marker wait; reattach it
+    &["B-31"],         // 38 a second rewrite; let it go
 ];
 
 /// One line per journey, for the report and the docs.
@@ -166,6 +169,7 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-10", "Add a scene and write it"),
     ("B-12", "Switch scenes without losing a draft"),
     ("B-13", "Recover what I was typing after a crash"),
+    ("B-16", "Mark a selection"),
     ("B-20", "Record source canon with citations"),
     ("B-27", "Fork the reference into my fix-it"),
     ("B-28", "Record my intentional divergences"),
@@ -179,6 +183,7 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-48", "Keyboard, Japanese input and screen reader"),
     ("B-29", "Catch ideas and promote them to threads"),
     ("B-30", "Track my promises"),
+    ("B-31", "Reattach markers after I change the prose"),
     ("B-35", "Run the continuity check"),
     ("A-01", "Do anything from the keyboard"),
     ("A-02", "Script a whole job from the command line"),
@@ -1640,6 +1645,162 @@ const STEPS: &[Step] = &[
                 format!("announced: {}", app.window.get_announce()),
             )?;
             Ok(summary.to_string())
+        },
+    ),
+    (
+        "Desk: a selection made with Shift+arrows is marked, with a kind and a note",
+        |app, _| {
+            let id = scene_id(app, "Later 2")?;
+            app.window.invoke_select_scene(id);
+            check(
+                app.window.get_view() == "desk"
+                    && app.window.get_draft_text() == "Chapter 2 of the voyage.",
+                format!("the scene did not open: {:?}", app.window.get_draft_text()),
+            )?;
+            check(
+                app.window.get_scene_marks().row_count() == 0,
+                "the scene already has marks",
+            )?;
+            // Select "Chapter" from the start of the text with real keys.
+            press(
+                app,
+                slint::platform::Key::Control,
+                Some(char::from(slint::platform::Key::Home)),
+            );
+            for _ in 0..7 {
+                press(
+                    app,
+                    slint::platform::Key::Shift,
+                    Some(char::from(slint::platform::Key::RightArrow)),
+                );
+            }
+            check(
+                app.window.get_editor_has_selection(),
+                "Shift+Right did not select anything",
+            )?;
+            app.window.set_marker_kind("foreshadow".into());
+            app.window.set_marker_note("the voyage ends badly".into());
+            // The button's own path: it reads the editor's selection.
+            app.window.invoke_mark_editor_selection();
+            check(
+                app.window.get_marker_error() == "",
+                format!("refused: {}", app.window.get_marker_error()),
+            )?;
+            let mark = app
+                .window
+                .get_scene_marks()
+                .row_data(0)
+                .ok_or("no mark is drawn")?;
+            check(
+                (mark.start, mark.end) == (0, 7)
+                    && mark.label == "Foreshadowing: the voyage ends badly",
+                format!("the mark is {}..{} {:?}", mark.start, mark.end, mark.label),
+            )?;
+            check(
+                app.window.get_marker_note() == "" && app.window.get_announce() == "Marked",
+                format!(
+                    "after marking: note {:?}, announced {:?}",
+                    app.window.get_marker_note(),
+                    app.window.get_announce()
+                ),
+            )?;
+            Ok(format!("{}..{} {}", mark.start, mark.end, mark.label))
+        },
+    ),
+    (
+        "Desk: rewriting the marked words makes the marker wait; it is attached to a new selection",
+        |app, _| {
+            app.window
+                .set_draft_text("Part 2 of the long voyage.".into());
+            app.window.invoke_draft_edited(app.window.get_draft_text());
+            app.window.invoke_save();
+            check(
+                app.window.get_desk_state() == DeskState::Clean,
+                format!("the rewrite was not saved: {}", app.window.get_save_error()),
+            )?;
+            check(
+                app.window.get_scene_marks().row_count() == 0,
+                "the mark is still drawn over words that are gone",
+            )?;
+            let waiting = app
+                .window
+                .get_waiting_markers()
+                .row_data(0)
+                .ok_or("the marker is not waiting")?;
+            check(
+                waiting.summary == "Foreshadowing, was on “Chapter”: the voyage ends badly",
+                format!("it says {:?}", waiting.summary),
+            )?;
+            // Select "long voyage" (bytes 14..25 of the new text) with the
+            // keyboard; the button reads that selection.
+            press(
+                app,
+                slint::platform::Key::Control,
+                Some(char::from(slint::platform::Key::Home)),
+            );
+            for _ in 0..14 {
+                press(app, slint::platform::Key::RightArrow, None);
+            }
+            for _ in 0..11 {
+                press(
+                    app,
+                    slint::platform::Key::Shift,
+                    Some(char::from(slint::platform::Key::RightArrow)),
+                );
+            }
+            check(
+                app.window.get_editor_has_selection(),
+                "Shift+Right did not select anything",
+            )?;
+            app.window
+                .invoke_reattach_to_editor_selection(waiting.proposal);
+            check(
+                app.window.get_marker_error() == "",
+                format!("refused: {}", app.window.get_marker_error()),
+            )?;
+            let mark = app
+                .window
+                .get_scene_marks()
+                .row_data(0)
+                .ok_or("the marker was not reattached")?;
+            check(
+                (mark.start, mark.end) == (14, 25)
+                    && mark.label == "Foreshadowing: the voyage ends badly"
+                    && app.window.get_waiting_markers().row_count() == 0,
+                format!(
+                    "reattached at {}..{} {:?}",
+                    mark.start, mark.end, mark.label
+                ),
+            )?;
+            Ok(format!(
+                "now on bytes {}..{}, note kept",
+                mark.start, mark.end
+            ))
+        },
+    ),
+    (
+        "Desk: after another rewrite the waiting marker is let go",
+        |app, _| {
+            app.window.set_draft_text("Part 2 of the crossing.".into());
+            app.window.invoke_draft_edited(app.window.get_draft_text());
+            app.window.invoke_save();
+            let waiting = app
+                .window
+                .get_waiting_markers()
+                .row_data(0)
+                .ok_or("the marker is not waiting")?;
+            app.window.invoke_reject_marker(waiting.proposal);
+            check(
+                app.window.get_waiting_markers().row_count() == 0
+                    && app.window.get_scene_marks().row_count() == 0
+                    && app.window.get_marker_error() == "",
+                format!("after letting go: {}", app.window.get_marker_error()),
+            )?;
+            check(
+                app.window.get_draft_text() == "Part 2 of the crossing.",
+                "letting a marker go changed the prose",
+            )?;
+            Ok("nothing waits; the prose is untouched".into())
         },
     ),
 ];
