@@ -15,9 +15,29 @@
 
         # The Ledger: one shortcut, then type the idea.
         @{ Name = 'Ctrl+6 announces the Ledger with its counts and lands in a text field'; Press = 'ctrl+6'; Expect = 'Ledger', 'idea', 'open', 'edit' }
-        @{ Name = 'the field says its name'; Press = 'tab', 'shift+tab'; Expect = 'New idea' }
+        # One key to a step: two keys sent together can both be handled
+        # before the screen reader is told of the first move.
+        @{ Name = 'Tab moves on to the notes field'; Press = 'tab'; Expect = 'Notes', 'edit' }
+        @{ Name = 'Shift+Tab comes back, and the field says its name'; Press = 'shift+tab'; Expect = 'New idea', 'edit' }
         @{ Name = 'typing an idea is echoed'; Type = 'Lamp'; Expect = 'p' }
         @{ Name = 'Enter keeps the idea and says so, with the new counts'; Press = 'enter'; Expect = 'Idea kept', 'idea' }
+
+        # The notebook: one shortcut, then type the note.
+        @{ Name = 'Ctrl+7 announces the notebook with its count and lands in a text field'; Press = 'ctrl+7'; Expect = 'Notebook', 'note', 'edit' }
+        @{ Name = 'Tab leaves the note field'; Press = 'tab' }
+        @{ Name = 'Shift+Tab comes back, and the field says its name'; Press = 'shift+tab'; Expect = 'New note', 'edit' }
+        @{ Name = 'typing a note is echoed'; Type = 'Tide'; Expect = 'e' }
+        @{ Name = 'Enter keeps the note and says so, with the count'; Press = 'enter'; Expect = 'Note kept', 'note' }
+
+        # Canon: its fields say their names, and the reader preview says
+        # what it found. The fields are reached with Tab, so the counts
+        # follow the form: Canon's first three stops are the new-scene
+        # fields beside it.
+        @{ Name = 'Ctrl+4 announces Canon'; Press = 'ctrl+4'; Expect = 'Canon' }
+        @{ Name = 'Tab reaches the entity field, which says its name'; Press = 'tab'; Times = 4; Expect = 'New entity', 'edit' }
+        @{ Name = 'Tab reaches the name field, which says its name'; Press = 'tab'; Times = 10; Expect = 'Name the reader learns', 'edit' }
+        @{ Name = 'Tab reaches the preview field, which says its name'; Press = 'tab'; Times = 3; Expect = 'What does a reader know at', 'edit' }
+        @{ Name = 'Enter in the preview field says what a reader knows there'; Press = 'enter'; Expect = 'A reader at 1.1.1 knows', 'facts' }
 
         # The command palette and a registry action.
         @{ Name = 'the palette is announced as a dialog'; Press = 'ctrl+k'; Expect = 'Command palette', 'dialog', 'Search commands', 'edit' }

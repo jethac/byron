@@ -45,8 +45,9 @@ branch holds unmerged work and no build or check is running.
 - **After a panel that adds text entry or new controls,** run the real
   IME check (Google and `-JapaneseIme Microsoft`) and the NVDA steps, one
   at a time on a quiet machine; commands are in `app/checks/README.md`.
-  They were last run on the `72e41e1` re-pin, before the notebook and the
-  Canon changes, which both added text fields. **They are due.** Use a
+  They were last run on main `8a43b5c` (2026-11-24, after the notebook and
+  the Canon changes), on the scene editor and on a notebook and a Canon
+  field; results are in `app/checks/README.md`. Use a
   copy of the harness exported from jethaForge main (`git archive
   origin/main tools/ui-harness`), because the shared jethaForge working
   tree is often on another lane's branch.
