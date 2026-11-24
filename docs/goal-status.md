@@ -7,15 +7,17 @@ Last updated: 2026-11-24 (Ledger panel and NVDA steps; step 2 continues).
 
 ## Resume here
 
-**Resumed 2026-11-24.** `app/` is pinned to jethaForge `86fa16e` and Slint
-`3818b09`. Checked on that pin, Windows debug: build, clippy and fmt
-clean; self-test 25 of 25 journeys, 35 of 35 steps; real Japanese IME 23
-passed, 0 failed; NVDA steps 27 passed, 0 failed.
+**Resumed 2026-11-24.** `app/` is pinned to jethaForge `72e41e1` and Slint
+`688a805`. Checked on that pin, Windows debug: build, clippy and fmt
+clean; self-test 27 of 27 journeys, 38 of 38 steps; real Japanese IME 23
+passed, 0 failed with Google Japanese Input and 18 passed, 0 failed with
+Microsoft's; NVDA steps 27 passed, 0 failed.
 
-- jethaForge main has moved on to `72e41e1` (Slint `688a805`): shortcuts
-  keep working after the focused control goes away, so the re-focus on
-  every panel change in `app/ui/app.slint` can probably be reduced. Not
-  taken yet; it is a separate re-pin.
+- That pin keeps shortcuts working after the focused control goes away,
+  so the re-focus on every panel change in `app/ui/app.slint` could be
+  reduced to the two places where the focus should land somewhere
+  particular (the idea field, the scene editor). Not done; it works as
+  it is.
 - Housecat reported Byron's cross-app test green on Linux in Housecat's
   CI (Housecat master `2dc0b7e`, run 45242805990, Byron `e9f34fd`). Not
   checked from this side.
@@ -25,9 +27,7 @@ passed, 0 failed; NVDA steps 27 passed, 0 failed.
   Follow-ups recorded, not built: no way to edit or remove a marker (the
   store has no such operation); no thread or fact picker on the marker
   bar (the action takes both); no list of waiting markers across scenes.
-- Next: re-pin to jethaForge `72e41e1` (Slint `688a805`) with the full
-  checks, including `Test-Ime.ps1 -JapaneseIme Microsoft`; then the
-  notebook (B-18).
+- Next: the notebook (B-18).
 
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the

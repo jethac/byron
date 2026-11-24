@@ -34,16 +34,20 @@ Pass `-Arguments` as a PowerShell array. From another shell use
 `powershell -File`, the list arrives as one string and the app starts on
 the launcher.
 
-Last run: 2026-11-24, Windows 11, Google Japanese Input, app on jethaForge
-`86fa16e` (Slint `3818b09`), harness from jethaForge main `72e41e1`:
-23 passed, 0 failed.
+Last run: 2026-11-24, Windows 11, app on jethaForge `72e41e1` (Slint
+`688a805`), harness from jethaForge main `72e41e1`:
+
+- Google Japanese Input: 23 passed, 0 failed.
+- Microsoft's Japanese IME (`-JapaneseIme Microsoft` added to the command
+  above): 18 passed, 0 failed. The harness makes Microsoft's the only
+  Japanese input method for the run and puts the user's list back, which
+  it checks. Its candidate list is not checked: that IME draws it where
+  the harness cannot find it.
 
 The run before it, on jethaForge `085e26f` (Slint `53d838e`), was 21 passed,
 1 failed: the candidate list did not open straight after switching to
 Japanese. That was a Slint bug (Windows forgets the IME's candidate position
 on a layout switch) and is fixed from Slint `3818b09`.
-
-Not run: the harness's `-JapaneseIme Microsoft` variant.
 
 ## Screen reader
 
@@ -66,7 +70,7 @@ Everything NVDA said is in `<WorkDirectory>\speech.txt`. The run adds an
 idea called "Lamp" to the scratch project; running it again on the same
 project is fine.
 
-Last run: 2026-11-24, Windows 11, app on jethaForge `86fa16e`, harness
+Last run: 2026-11-24, Windows 11, app on jethaForge `72e41e1`, harness
 from jethaForge main `72e41e1`: 27 passed, 0 failed, no known gaps. Text
 fields now say their names ("New idea"); on `085e26f` they were read as
 "edit, blank", which jethaForge fixed in `86fa16e`.
