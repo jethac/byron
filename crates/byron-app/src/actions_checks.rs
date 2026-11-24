@@ -24,8 +24,27 @@ pub(crate) fn resolve_entity(
         return Ok(e.id.clone());
     }
     if scope.is_author() {
-        if let Some(e) = entities.iter().find(|e| e.canonical == wanted) {
-            return Ok(e.id.clone());
+        let named: Vec<_> = entities.iter().filter(|e| e.canonical == wanted).collect();
+        match named.as_slice() {
+            [one] => return Ok(one.id.clone()),
+            [] => {}
+            several => {
+                return Err(ActionError::new(
+                    format!("{} entities are named `{wanted}`.", several.len()),
+                    format!(
+                        "Use the id of the one you mean: {}.",
+                        several
+                            .iter()
+                            .map(|e| format!(
+                                "`{}` ({})",
+                                e.id.as_str(),
+                                byron_core::scope::kind_str(e.kind)
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(" or ")
+                    ),
+                ))
+            }
         }
     }
     let known = store.names_known_at(scope).map_err(store_error)?;

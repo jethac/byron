@@ -1068,10 +1068,26 @@ fn canon_records_entities_and_cited_facts() {
     assert!(matches!(&serves.object, FactObject::Entity(_)));
     assert!(matches!(serves.provenance, Provenance::Author));
 
-    // A second entity with the same name is the author's business.
-    ws.save_entity(None, EntityKind::Character, "Mira", "the other one")
+    // A name that is taken is not silently reused or silently doubled:
+    // the author is asked, and a namesake is a deliberate second step.
+    let taken = ws
+        .record_entity(None, EntityKind::Character, "Mira", "the other one", false)
+        .unwrap_err();
+    assert_eq!(
+        taken.message,
+        "An entity named Mira (character) already exists."
+    );
+    assert!(taken.next.contains("allow_same_name") && taken.next.contains(&mira));
+    assert_eq!(ws.snapshot().unwrap().entities.len(), 2);
+    let namesake = ws
+        .add_namesake(EntityKind::Character, "Mira", "the other one")
         .unwrap();
+    assert_ne!(namesake, mira);
     assert_eq!(ws.snapshot().unwrap().entities.len(), 3);
+    // The same name for a different kind of thing was never a clash.
+    ws.save_entity(None, EntityKind::Object, "Mira", "the ship named after her")
+        .unwrap();
+    assert_eq!(ws.snapshot().unwrap().entities.len(), 4);
 
     // A bad position is refused and nothing is written.
     let before = ws.snapshot().unwrap().facts.len();
@@ -1085,7 +1101,7 @@ fn canon_records_entities_and_cited_facts() {
             ..FactInput::default()
         })
         .unwrap_err();
-    assert!(error.starts_with("True from:"), "{error}");
+    assert!(error.contains("`true_from` is not a position"), "{error}");
     assert_eq!(ws.snapshot().unwrap().facts.len(), before);
 }
 
@@ -1137,11 +1153,11 @@ fn editing_a_fact_keeps_its_id_and_what_was_not_edited() {
     assert_eq!(ws.snapshot().unwrap().facts.len(), 2);
 
     assert_eq!(
-        ws.save_alias(None, &mira, "Cadet Kanzaki", "", "", "formal")
+        ws.save_alias(&mira, "Cadet Kanzaki", "", "", "formal")
             .unwrap_err(),
-        "Known from needs a position (b.c.s)"
+        "`known_from` is required. Next: Call again with `known_from`, for example \"1.3.1\"."
     );
-    ws.save_alias(None, &mira, "Cadet Kanzaki", "1.1.1", "1.2.1", "formal")
+    ws.save_alias(&mira, "Cadet Kanzaki", "1.1.1", "1.2.1", "formal")
         .unwrap();
     let alias = &ws.snapshot().unwrap().aliases[0];
     assert_eq!(
@@ -2010,4 +2026,100 @@ fn jotting_a_note_does_not_touch_the_scene_being_written() {
     assert!(refused.next.contains("`body`"));
     assert_eq!(f.ws.notebook().error, Some(refused));
     assert_eq!(f.ws.notebook().notes.len(), 2);
+}
+
+// ---- names over time and the reader's view (B-21, B-22) -------------------------
+
+/// A character is known by a description until her name is revealed. The
+/// preview at a position shows what a reader there knows: the name they
+/// have, the facts they were told, and nothing later.
+#[test]
+fn a_name_is_learned_at_a_position_and_the_preview_shows_a_reader_there() {
+    let mut f = fixture();
+    let mira =
+        f.ws.save_entity(None, byron_studio::EntityKind::Character, "Mira Vance", "")
+            .unwrap();
+    f.ws.save_fact(&FactInput {
+        subject: mira.clone(),
+        predicate: "rank".into(),
+        object: "cadet".into(),
+        true_from: "1.1.1".into(),
+        revealed_at: "1.1.1".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+    f.ws.save_fact(&FactInput {
+        subject: mira.clone(),
+        predicate: "mother".into(),
+        object: "the lighthouse keeper".into(),
+        true_from: "1.1.1".into(),
+        revealed_at: "1.6.1".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+
+    // By name, not id; an unsaved draft is saved first.
+    f.ws.edit("Unsaved while a name is recorded.");
+    f.ws.record_alias("Mira Vance", "the cadet", "1.1.1", "description")
+        .unwrap();
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+    f.ws.record_alias(&mira, "Mira Vance", "1.4.1", "").unwrap();
+    assert_eq!(f.ws.snapshot().unwrap().aliases.len(), 2);
+    f.ws.record_alias(&mira, "Mira Vance", "1.4.1", "").unwrap();
+    assert_eq!(
+        f.ws.snapshot().unwrap().aliases.len(),
+        2,
+        "the same name for the same entity is one name"
+    );
+
+    let refused = f.ws.record_alias("Nobody", "X", "1.1.1", "").unwrap_err();
+    assert!(refused.next.contains("canon_record_entity"));
+    assert_eq!(f.ws.names().error, Some(refused));
+    assert!(f.ws.record_alias(&mira, "X", "chapter four", "").is_err());
+    assert_eq!(f.ws.snapshot().unwrap().aliases.len(), 2);
+
+    // Before the reveal: no real name, one fact.
+    f.ws.preview_reader_at("1.2.1").unwrap();
+    let early = f.ws.names().clone();
+    assert!(early.error.is_none());
+    assert_eq!(early.previewed_at, "1.2.1");
+    let shown = format!("{:?} {:?}", early.known_entities, early.known_facts);
+    assert!(
+        !shown.contains("Mira Vance"),
+        "the name is shown early: {shown}"
+    );
+    assert!(shown.contains("the cadet") && shown.contains("rank · cadet"));
+    assert!(
+        !shown.contains("lighthouse"),
+        "a later fact is shown: {shown}"
+    );
+    assert_eq!(early.known_facts.len(), 1);
+
+    // After both reveals.
+    f.ws.preview_reader_at("1.7.1").unwrap();
+    let late = f.ws.names().clone();
+    assert_eq!(
+        late.known_entities,
+        ["Mira Vance (character), also the cadet (from 1.1.1)"]
+    );
+    assert_eq!(
+        late.known_facts,
+        [
+            "Mira Vance · rank · cadet (told at 1.1.1)",
+            "Mira Vance · mother · the lighthouse keeper (told at 1.6.1)"
+        ]
+    );
+
+    // A name recorded while a preview is up shows in it.
+    f.ws.record_alias(&mira, "Vance", "1.5.1", "formal")
+        .unwrap();
+    assert!(f.ws.names().known_entities[0].contains("Vance (from 1.5.1)"));
+
+    let bad = f.ws.preview_reader_at("the end").unwrap_err();
+    assert!(bad.next.contains("book.chapter.scene"));
+    assert_eq!(
+        f.ws.names().previewed_at,
+        "1.7.1",
+        "the last good preview stays"
+    );
 }

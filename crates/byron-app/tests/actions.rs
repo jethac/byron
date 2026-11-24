@@ -933,10 +933,53 @@ fn an_agent_walks_the_fix_it_journeys_with_dry_runs_and_repeats() {
     );
     let created = author_tool(&source, "canon_record_entity", entity.clone());
     let mira = created["id"].as_str().unwrap().to_string();
-    let repeat = author_tool(&source, "canon_record_entity", entity);
+    // A name alone does not identify an entity: stories have namesakes.
+    // The same call again is refused and told the id of the one there is.
+    let (taken, is_error) = tool(&source, "canon_record_entity", entity.clone());
+    assert!(is_error, "{taken}");
     assert_eq!(
-        (repeat["changed"].clone(), repeat["id"].clone()),
-        (json!(false), json!(mira))
+        taken["error"],
+        "An entity named Mira (character) already exists."
+    );
+    let next = taken["next"].as_str().unwrap();
+    assert!(
+        next.contains("allow_same_name: true") && next.contains(&mira),
+        "{next}"
+    );
+    // A request key makes a retry safe: sent twice, it creates one.
+    let keyed = json!({"name": "Mira", "allow_same_name": true, "request_key": "second-mira"});
+    let mut dry = keyed.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&source, "canon_record_entity", dry)["changed"],
+        json!(true)
+    );
+    let second = author_tool(&source, "canon_record_entity", keyed.clone());
+    assert_eq!(second["created"], json!(true));
+    assert_ne!(second["id"], json!(mira));
+    let retried = author_tool(&source, "canon_record_entity", keyed);
+    assert_eq!(
+        (retried["changed"].clone(), retried["id"].clone()),
+        (json!(false), second["id"].clone())
+    );
+    // With two of the name, the name no longer says which.
+    let (which, is_error) = tool(
+        &source,
+        "canon_record_fact",
+        json!({"subject": "Mira", "predicate": "p", "object": "o", "true_from": "1.1.1"}),
+    );
+    assert!(is_error, "{which}");
+    let (missing, is_error) = tool(
+        &source,
+        "canon_record_entity",
+        json!({"id": "no-such-entity", "name": "Ghost"}),
+    );
+    assert!(is_error && missing["next"].as_str().unwrap().contains("canon_at"));
+    // Rename the namesake so the rest of this test has one Mira.
+    author_tool(
+        &source,
+        "canon_record_entity",
+        json!({"id": second["id"], "name": "Mira the Elder"}),
     );
     let renamed = author_tool(
         &source,

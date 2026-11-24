@@ -198,11 +198,11 @@ The self-test is organised by the critical user journeys (CUJs) of the
 journey list Jetha approved on 2026-11-23. Every Ship-tier journey becomes
 a scenario named by its id, driving the real window against isolated data;
 a journey counts as done when its scenario passes on Linux CI and on the
-Windows desktop. Today there are 40 steps for 28 journeys, all passing on
+Windows desktop. Today there are 43 steps for 30 journeys, all passing on
 Windows (debug build, 2026-11-24). On Linux the first 26 steps (18
 journeys) passed on Ubuntu under WSL with `xvfb-run` and
 `SLINT_BACKEND=winit-skia-software`, which is what the CI job `app` does;
-steps 27 to 40 have not been run on Linux, and the CI job has not yet run
+steps 27 to 43 have not been run on Linux, and the CI job has not yet run
 on the CI runner itself. Step 31 needs `BYRON_CLI` set to the built
 `byron` binary; without it that step fails.
 
@@ -217,7 +217,9 @@ on the CI runner itself. Step 31 needs `BYRON_CLI` set to the built
 | B-13 Recover what I was typing after a crash | 6 | the journal write only; the offer after a restart is tested in `cargo test`, not on the window |
 | B-16 Mark a selection | 36 | kind and note; the selection is made with Shift+arrows and the button reads it from the editor; no thread or fact picker on the bar, no way to remove a marker |
 | B-18 Drop an idea in the notebook | 39, 40 | Ctrl+7, type, Enter, with real keys; the scene being written is not saved or changed; a kit exported afterwards is searched for the note. No edit or delete; "never sent to a model" is not tested, because nothing sends anything to a model yet |
-| B-20 Record source canon with citations | 17 | narrower fact form than React |
+| B-20 Record source canon with citations | 17, 43 | narrower fact form than React; a taken name asks before a namesake is added |
+| B-21 Names the reader learns over time | 41 | name, known from, register; no known-until field on the panel, no edit or delete |
+| B-22 What did the reader know at chapter N | 42 | the `canon_at` view, as text; an unrevealed entity shows as kits show it, "[unrevealed character]" |
 | B-27 Fork the reference into my fix-it | 18 | |
 | B-28 Record my intentional divergences | 19 | |
 | B-40 Checkpoint and see what changed | 11, 12 | |
@@ -238,7 +240,7 @@ on the CI runner itself. Step 31 needs `BYRON_CLI` set to the built
 | A-06 Preview before an agent changes anything | 27 | Preview on the action form is the dry run |
 
 Ship journeys with no scenario yet, because the panel is not built: B-14
-B-15, B-17, B-21, B-22, B-32 to B-34, B-47, B-49. A-04 and A-05 are tested
+B-15, B-17, B-32 to B-34, B-47, B-49. A-04 and A-05 are tested
 outside the window: `crates/byron-app/tests/actions.rs` and
 `crates/byron-cli/tests/cross_app_mcp.rs`.
 

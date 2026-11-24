@@ -191,6 +191,7 @@ impl App {
         self.sync_action(&ws);
         self.sync_ledger(&ws);
         self.sync_markers(&ws);
+        self.sync_names(&ws);
         let notes: Vec<SharedString> = ws
             .notebook()
             .notes
@@ -352,6 +353,64 @@ impl App {
             .into(),
         );
         result.is_ok()
+    }
+
+    /// Names over time and the reader preview, on the Canon panel.
+    fn sync_names(&self, ws: &Workspace) {
+        let w = &self.window;
+        let lines = |items: Vec<String>| {
+            ModelRc::new(VecModel::from(
+                items
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect::<Vec<_>>(),
+            ))
+        };
+        let recorded = ws
+            .snapshot()
+            .map(|snapshot| {
+                snapshot
+                    .aliases
+                    .iter()
+                    .map(|alias| {
+                        let owner = snapshot
+                            .entities
+                            .iter()
+                            .find(|e| e.id == alias.entity)
+                            .map(|e| e.canonical.as_str())
+                            .unwrap_or("?");
+                        format!(
+                            "{owner}: “{}” from {}{}",
+                            alias.name,
+                            alias.known_from,
+                            alias
+                                .register
+                                .as_deref()
+                                .map(|r| format!(" ({r})"))
+                                .unwrap_or_default()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        w.set_alias_lines(lines(recorded));
+        if let Some(first) = ws.snapshot().and_then(|s| s.entities.first())
+            && w.get_alias_entity().is_empty()
+        {
+            w.set_alias_entity(first.id.as_str().into());
+        }
+        let names = ws.names();
+        w.set_previewed_at(names.previewed_at.as_str().into());
+        w.set_preview_entities(lines(names.known_entities.clone()));
+        w.set_preview_facts(lines(names.known_facts.clone()));
+        w.set_names_error(
+            names
+                .error
+                .as_ref()
+                .map(|e| format!("{} {}", e.message, e.next))
+                .unwrap_or_default()
+                .into(),
+        );
     }
 
     /// The Ledger: what `thread_list` returned, in words.
@@ -806,6 +865,32 @@ impl App {
         );
     }
 
+    /// Add an entity from the Canon panel. A name that is taken is not an
+    /// error to show in red: it is a question, asked with a notice.
+    fn add_entity(&self, kind: EntityKind, name: &str, allow_same_name: bool) {
+        let result =
+            self.workspace
+                .borrow_mut()
+                .record_entity(None, kind, name, "", allow_same_name);
+        let w = &self.window;
+        w.set_namesake_name(SharedString::default());
+        match result {
+            Ok(id) => {
+                w.set_entity_name(SharedString::default());
+                w.set_fact_subject(id.as_str().into());
+                w.set_announce(format!("Added {name}").into());
+                self.canon_done(Ok(()));
+            }
+            Err(taken) if taken.next.contains("allow_same_name") => {
+                w.set_namesake_name(name.into());
+                w.set_namesake_kind(byron_app_kind_word(kind).into());
+                w.set_announce(format!("{} Add a namesake, or cancel.", taken.message).into());
+                self.canon_done(Ok(()));
+            }
+            Err(refused) => self.canon_done(Err(refused.to_string())),
+        }
+    }
+
     fn canon_done(&self, result: Result<(), String>) {
         self.window
             .set_canon_error(result.err().unwrap_or_default().into());
@@ -1198,6 +1283,52 @@ fn wire(app: &Rc<App>) {
         })
     });
 
+    w.on_record_alias(|entity, name, known_from, register| {
+        with_app(|app| {
+            let result = app.workspace.borrow_mut().record_alias(
+                &entity,
+                name.trim(),
+                known_from.trim(),
+                &register,
+            );
+            app.sync();
+            match result {
+                Ok(()) => {
+                    app.window
+                        .set_announce(format!("Name recorded: {}", name.trim()).into());
+                    app.window.set_alias_name(SharedString::default());
+                    app.window.set_alias_register(SharedString::default());
+                }
+                Err(refused) => app
+                    .window
+                    .set_announce(format!("{} {}", refused.message, refused.next).into()),
+            }
+        })
+    });
+    w.on_preview_reader(|position| {
+        with_app(|app| {
+            let result = app
+                .workspace
+                .borrow_mut()
+                .preview_reader_at(position.trim());
+            app.sync();
+            let words = match result {
+                Ok(()) => {
+                    let ws = app.workspace.borrow();
+                    let names = ws.names();
+                    format!(
+                        "A reader at {} knows {} entities and {} facts",
+                        names.previewed_at,
+                        names.known_entities.len(),
+                        names.known_facts.len()
+                    )
+                }
+                Err(refused) => format!("{} {}", refused.message, refused.next),
+            };
+            app.window.set_announce(words.into());
+        })
+    });
+
     w.on_jot_note(|body| {
         with_app(|app| {
             let result = app.workspace.borrow_mut().jot_note(body.trim());
@@ -1330,15 +1461,19 @@ fn wire(app: &Rc<App>) {
                 "rule" => EntityKind::Rule,
                 _ => EntityKind::Character,
             };
-            let result = app
-                .workspace
-                .borrow_mut()
-                .save_entity(None, kind, &name, "");
-            if let Ok(id) = &result {
-                app.window.set_entity_name(SharedString::default());
-                app.window.set_fact_subject(id.as_str().into());
-            }
-            app.canon_done(result.map(|_| ()));
+            app.add_entity(kind, &name, false);
+        })
+    });
+    w.on_add_namesake(|name, kind| {
+        with_app(|app| {
+            let kind = byron_core_kind(&kind);
+            app.add_entity(kind, &name, true);
+        })
+    });
+    w.on_dismiss_namesake(|| {
+        with_app(|app| {
+            app.window.set_namesake_name(SharedString::default());
+            app.window.set_announce("No entity was added".into());
         })
     });
     w.on_save_fact(|| {
@@ -1637,5 +1772,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match outcome.borrow().as_ref() {
         Some(false) => std::process::exit(1),
         _ => Ok(()),
+    }
+}
+
+/// The entity kind a panel's select names.
+fn byron_core_kind(name: &str) -> EntityKind {
+    match name {
+        "place" => EntityKind::Place,
+        "object" => EntityKind::Object,
+        "faction" => EntityKind::Faction,
+        "concept" => EntityKind::Concept,
+        "rule" => EntityKind::Rule,
+        _ => EntityKind::Character,
+    }
+}
+
+fn byron_app_kind_word(kind: EntityKind) -> &'static str {
+    match kind {
+        EntityKind::Character => "character",
+        EntityKind::Place => "place",
+        EntityKind::Object => "object",
+        EntityKind::Faction => "faction",
+        EntityKind::Concept => "concept",
+        EntityKind::Rule => "rule",
     }
 }

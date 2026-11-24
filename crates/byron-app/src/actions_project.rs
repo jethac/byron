@@ -873,26 +873,71 @@ pub(crate) fn canon_record_entity(
         )
     })?;
     let before = snapshot(session)?;
-    let existing = match text(args, "id") {
-        Some(id) => before.entities.iter().find(|e| e.id.as_str() == id),
-        // Without an id, the same name and kind is the same entity.
-        None => before
+    // Which entity this call is about. An `id` names an existing one. A
+    // `request_key` names the entity this request creates, so sending the
+    // request again finds it. A name alone never identifies an entity:
+    // stories have namesakes.
+    let keyed = text(args, "request_key").map(|key| {
+        // The explicit SipHash the chunk ids use, so the same key is the
+        // same id on every machine and in every build.
+        let hash = byron_core::chunker::chunk_id_for(
+            &byron_studio::SceneId::from_string("canon_record_entity"),
+            0,
+            key,
+        );
+        format!("ent_{}", hash.as_str().trim_start_matches("ch_"))
+    });
+    let existing = match (text(args, "id"), &keyed) {
+        (Some(id), _) => Some(
+            before
+                .entities
+                .iter()
+                .find(|e| e.id.as_str() == id)
+                .ok_or_else(|| {
+                    ActionError::new(
+                        format!("There is no entity `{id}` to rename."),
+                        "Call canon_at for the ids there are, or leave `id` out to add a new entity.",
+                    )
+                })?,
+        ),
+        (None, Some(id)) => before.entities.iter().find(|e| e.id.as_str() == id),
+        (None, None) => None,
+    };
+    let allow_same_name = args.get("allow_same_name").and_then(Value::as_bool) == Some(true);
+    if existing.is_none() && !allow_same_name {
+        if let Some(namesake) = before
             .entities
             .iter()
-            .find(|e| e.canonical == name && e.kind == kind),
-    };
+            .find(|e| e.canonical == name && e.kind == kind)
+        {
+            return Err(ActionError::new(
+                format!("An entity named {name} ({kind_name}) already exists."),
+                format!(
+                    "Pass allow_same_name: true to create a second one, or use its id `{}`.",
+                    namesake.id.as_str()
+                ),
+            ));
+        }
+    }
+    let notes = args.get("notes").and_then(Value::as_str);
     if let Some(e) = existing {
-        if e.canonical == name && e.kind == kind {
+        if e.canonical == name && e.kind == kind && notes.is_none_or(|n| n == e.notes) {
             return Ok(
                 json!({ "dry_run": dry_run, "changed": false, "created": false, "id": e.id.as_str(), "name": name, "kind": kind_name }),
             );
         }
     }
     let entity = byron_studio::Entity {
-        id: existing.map(|e| e.id.clone()).unwrap_or_default(),
+        id: existing
+            .map(|e| e.id.clone())
+            .or_else(|| keyed.map(byron_studio::EntityId::from_string))
+            .unwrap_or_default(),
         kind,
         canonical: name.to_string(),
-        notes: existing.map(|e| e.notes.clone()).unwrap_or_default(),
+        notes: notes
+            .map(str::to_string)
+            .or_else(|| existing.map(|e| e.notes.clone()))
+            .unwrap_or_default(),
     };
     let id = entity.id.as_str().to_string();
     if !dry_run {

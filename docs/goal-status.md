@@ -31,7 +31,17 @@ Microsoft's; NVDA steps 27 passed, 0 failed.
   Self-test 28 of 28 journeys, 40 of 40 steps. Follow-ups, not built: no
   edit or delete for a note; "never sent to a model" has no test because
   no model call exists in the app yet.
-- Next: aliases and the Reader-position preview (B-21, B-22).
+- Names and the reader preview (B-21, B-22) are in, on the Canon panel,
+  and the whole Canon panel now runs registry actions (add entity, save
+  fact, record name, preview). Self-test 30 of 30 journeys, 43 of 43
+  steps. A taken name is refused unless a namesake is meant
+  (`allow_same_name`), by the coordinator's rule that a name is not an
+  identity; `request_key` makes a retry safe. Follow-ups, not built: no
+  known-until field for a name on the panel; names cannot be edited or
+  deleted; "exact repeat within a short window" was not implemented as a
+  second way to recognise a retry.
+- Next: the wider fact form (B-20), then Map and plan context (B-17,
+  B-32).
 
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
@@ -64,9 +74,9 @@ Microsoft's; NVDA steps 27 passed, 0 failed.
 - **Panels route through actions.** The coordinator's rule (2026-11-24):
   a panel's buttons call the registry actions, so the panel, the palette
   and MCP are one code path. The Ledger does. Desk, Checkpoints, Kits,
-  Canon and Returns are to be moved when they are next worked on.
-- **Next, in order:** aliases and
-  the Reader-position preview (B-21, B-22), wider fact form (B-20), Map
+  and Returns are to be moved when they are next worked on. The Ledger,
+  markers, the notebook and Canon are done.
+- **Next, in order:** wider fact form (B-20), Map
   and plan context (B-17, B-32), checker queue (B-35), voice phases
   (B-34), canon sidebar and early-name warning (B-14, B-15), settings
   (B-47), docking (B-49). The Story Lines map (B-33) waits for the Map.
