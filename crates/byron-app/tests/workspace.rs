@@ -1152,6 +1152,57 @@ fn editing_a_fact_keeps_its_id_and_what_was_not_edited() {
     assert_eq!(edited.confidence, original.confidence);
     assert_eq!(ws.snapshot().unwrap().facts.len(), 2);
 
+    // The wider form: confidence, who knows it and the in-world date are
+    // set, kept when the form does not send them, and cleared when it
+    // sends them empty.
+    let wide = FactInput {
+        id: Some(rank.clone()),
+        subject: mira.clone(),
+        predicate: "rank".into(),
+        object: "cadet".into(),
+        true_from: "1.1.1".into(),
+        true_until: "1.2.1".into(),
+        revealed_at: "1.1.1".into(),
+        note: "p. 12, corrected".into(),
+        confidence: "disputed".into(),
+        known_by: Some(vec![mira.clone()]),
+        when: Some("Year 412, spring".into()),
+        ..FactInput::default()
+    };
+    ws.save_fact(&wide).unwrap();
+    let fact = |ws: &Workspace| {
+        ws.snapshot()
+            .unwrap()
+            .facts
+            .iter()
+            .find(|f| f.id.as_str() == rank)
+            .unwrap()
+            .clone()
+    };
+    let saved = fact(&ws);
+    assert_eq!(serde_json::to_value(saved.confidence).unwrap(), "disputed");
+    assert_eq!(saved.known_by.len(), 1);
+    assert_eq!(saved.known_by[0].as_str(), mira);
+    assert_eq!(saved.when.as_ref().unwrap().0, "Year 412, spring");
+    ws.save_fact(&FactInput {
+        confidence: String::new(),
+        known_by: None,
+        when: None,
+        ..wide.clone()
+    })
+    .unwrap();
+    let kept = fact(&ws);
+    assert_eq!(serde_json::to_value(kept.confidence).unwrap(), "disputed");
+    assert_eq!((kept.known_by.len(), kept.when.is_some()), (1, true));
+    ws.save_fact(&FactInput {
+        known_by: Some(Vec::new()),
+        when: Some(String::new()),
+        ..wide
+    })
+    .unwrap();
+    let cleared = fact(&ws);
+    assert_eq!((cleared.known_by.len(), cleared.when.is_some()), (0, false));
+
     assert_eq!(
         ws.save_alias(&mira, "Cadet Kanzaki", "", "", "formal")
             .unwrap_err(),

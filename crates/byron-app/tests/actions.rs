@@ -1351,6 +1351,120 @@ fn a_fact_can_end_point_at_an_entity_and_carry_a_confidence() {
     }
 }
 
+/// B-20: a fact carries who in the story knows it and an in-world date.
+/// Both have a dry run, are kept when not sent, are cleared by an empty
+/// string, and a name that two entities share is refused with their ids.
+#[test]
+fn a_fact_records_who_knows_it_and_its_in_world_date() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    let add = |name: &str, kind: &str, namesake: bool| {
+        author_tool(
+            &session,
+            "canon_record_entity",
+            json!({"name": name, "kind": kind, "allow_same_name": namesake}),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let wren = add("Wren", "character", false);
+    let other_wren = add("Wren", "character", true);
+    assert_ne!(wren, other_wren);
+
+    let fact = json!({
+        "subject": "ent_heroine", "predicate": "carries", "object": "the letter",
+        "true_from": "1.2.1", "when": "the night of the storm",
+        "known_by": format!("ent_heroine, {wren}, ent_heroine"),
+    });
+    let mut dry = fact.clone();
+    dry["dry_run"] = json!(true);
+    let preview = author_tool(&session, "canon_record_fact", dry);
+    assert_eq!(
+        (preview["changed"].clone(), preview["created"].clone()),
+        (json!(true), json!(true))
+    );
+    assert_eq!(
+        preview["fact"]["known_by"],
+        json!(["ent_heroine", wren]),
+        "ids in the order given, each once"
+    );
+    let facts =
+        |session: &AgentSession| author_tool(session, "canon_at", json!({}))["facts"].to_string();
+    assert!(!facts(&session).contains("the letter"), "a dry run wrote");
+
+    let saved = author_tool(&session, "canon_record_fact", fact.clone());
+    assert_eq!(saved["changed"], json!(true));
+    assert_eq!(saved["fact"]["when"], "the night of the storm");
+    assert_eq!(saved["fact"]["known_by"], json!(["ent_heroine", wren]));
+    assert_eq!(
+        author_tool(&session, "canon_record_fact", fact.clone())["changed"],
+        json!(false),
+        "the same call twice changes nothing"
+    );
+    let id = saved["fact"]["id"].clone();
+
+    // Not sent: kept.
+    let kept = author_tool(
+        &session,
+        "canon_record_fact",
+        json!({"id": id, "subject": "ent_heroine", "predicate": "carries", "object": "the letter",
+               "true_from": "1.2.1", "note": "ch. 2"}),
+    );
+    assert_eq!(kept["fact"]["known_by"], json!(["ent_heroine", wren]));
+    assert_eq!(kept["fact"]["when"], "the night of the storm");
+
+    // A shared name is not an identity: the refusal lists both ids.
+    let (refused, is_error) = tool(
+        &session,
+        "canon_record_fact",
+        json!({"id": id, "subject": "ent_heroine", "predicate": "carries", "object": "the letter",
+               "true_from": "1.2.1", "known_by": "Wren"}),
+    );
+    assert!(is_error, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("`known_by`"),
+        "{refused}"
+    );
+    let next = refused["next"].as_str().unwrap();
+    assert!(
+        next.contains(&wren) && next.contains(&other_wren),
+        "{refused}"
+    );
+    let (refused, is_error) = tool(
+        &session,
+        "canon_record_fact",
+        json!({"id": id, "subject": "ent_heroine", "predicate": "carries", "object": "the letter",
+               "true_from": "1.2.1", "known_by": "ent_nobody"}),
+    );
+    assert!(
+        is_error && !refused["next"].as_str().unwrap().is_empty(),
+        "{refused}"
+    );
+    assert!(
+        facts(&session).contains("the night of the storm"),
+        "a refused call changed the fact"
+    );
+
+    // Empty strings clear both.
+    let cleared = author_tool(
+        &session,
+        "canon_record_fact",
+        json!({"id": id, "subject": "ent_heroine", "predicate": "carries", "object": "the letter",
+               "true_from": "1.2.1", "known_by": "", "when": ""}),
+    );
+    assert_eq!(cleared["changed"], json!(true));
+    assert_eq!(cleared["fact"]["known_by"], json!([]));
+    assert_eq!(cleared["fact"]["when"], Value::Null);
+
+    // A reader session cannot write it.
+    let (refused, is_error) = tool(&reader(&path, 2), "canon_record_fact", fact);
+    assert!(
+        is_error && !refused["next"].as_str().unwrap().is_empty(),
+        "{refused}"
+    );
+}
+
 /// B-35: the continuity check finds a name the prose uses before the reader
 /// learns it, whole-story and by range, and changes nothing.
 #[test]

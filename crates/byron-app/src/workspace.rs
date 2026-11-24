@@ -263,9 +263,9 @@ pub struct TranslatorReturns {
 }
 
 /// A canon fact as the author enters or edits it. Positions are `b.c.s`
-/// text. With an `id` the existing fact is edited and every field not
-/// listed here (confidence, who knows it, the in-world date) is kept as it
-/// was; without one a new fact is created.
+/// text. With an `id` the existing fact is edited; without one a new fact
+/// is created. `true_until` and `note` are always sent, so emptying one
+/// clears it; the optional fields are kept as they were when `None`.
 #[derive(Debug, Clone, Default)]
 pub struct FactInput {
     pub id: Option<String>,
@@ -283,6 +283,16 @@ pub struct FactInput {
     /// `Some(source)` records the fact as imported from that source. `None`
     /// means authored for a new fact, and "keep what it has" for an edit.
     pub imported_from: Option<String>,
+    /// `asserted`, `proposed` or `disputed`. Empty means asserted for a new
+    /// fact, and "keep what it has" for an edit.
+    pub confidence: String,
+    /// The ids of the entities who know it in the story. Ids, not names:
+    /// two entities may share a name. `Some(empty)` records nobody; `None`
+    /// keeps what an edited fact has.
+    pub known_by: Option<Vec<String>>,
+    /// The in-world date, in the author's words. `Some("")` clears it;
+    /// `None` keeps what an edited fact has.
+    pub when: Option<String>,
 }
 
 /// The divergence review of a fix-it project: its canon compared with the
@@ -1750,9 +1760,8 @@ impl Workspace {
     /// Create or edit a fact. See [`FactInput`]. Returns the fact's id. On
     /// failure nothing changes and the caller keeps its form input.
     pub fn save_fact(&mut self, input: &FactInput) -> Result<String, String> {
-        // The `canon_record_fact` action. For an edit, everything the form
-        // does not show (confidence, who knows it, the in-world date) is
-        // kept by the action; `true_until` and `note` are sent even when
+        // The `canon_record_fact` action. For an edit, the action keeps
+        // whatever is not sent; `true_until` and `note` are sent even when
         // empty, because an emptied field means "clear it".
         let mut args = serde_json::json!({
             "subject": input.subject,
@@ -1761,6 +1770,15 @@ impl Workspace {
             "revealed_at": input.revealed_at.trim(),
             "note": input.note,
         });
+        if let Some(when) = &input.when {
+            args["when"] = serde_json::json!(when.trim());
+        }
+        if let Some(known_by) = &input.known_by {
+            args["known_by"] = serde_json::json!(known_by.join(","));
+        }
+        if !input.confidence.is_empty() {
+            args["confidence"] = serde_json::json!(input.confidence);
+        }
         args[if input.object_is_entity {
             "object_entity"
         } else {

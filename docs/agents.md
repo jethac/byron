@@ -35,7 +35,7 @@ action's argument schema.
 | `scene_save` | B-10 | yes | Replace a scene's text, stored exactly as given |
 | `prose_read` | B-10 | no | The manuscript as chunks with ids and positions, within the scope |
 | `canon_record_entity` | B-20 | yes | Add a character, place or thing, or rename one by id |
-| `canon_record_fact` | B-20 | yes | Record or correct a fact, with its two positions and its source |
+| `canon_record_fact` | B-20 | yes | Record or correct a fact, with its two positions, its source, who in the story knows it (`known_by`, ids separated by commas) and its in-world date (`when`) |
 | `canon_record_alias` | B-21 | yes | Record a name for an entity and when the reader learns it |
 | `canon_at` | B-22, A-04 | no | Entities by the name the reader knows, aliases and facts, as of the scope or an earlier position |
 | `project_fork` | B-27 | yes | Copy the project into a fix-it that remembers this one as its reference |

@@ -454,9 +454,24 @@ fn canon_record_fact(
             "Call canon_at for the ids of the facts there are, or leave `id` out to record a new fact.",
         ));
     }
-    // An empty string for `note` or `true_until` clears it; leaving the
-    // argument out keeps what the fact has.
+    // An empty string for `note`, `true_until`, `when` or `known_by` clears
+    // it; leaving the argument out keeps what the fact has.
     let given = |name: &str| args.get(name).and_then(Value::as_str).map(str::trim);
+    // Who in the story knows: ids, or names that are one entity's alone.
+    let known_by = match given("known_by") {
+        None => existing.map(|f| f.known_by.clone()).unwrap_or_default(),
+        Some(list) => {
+            let mut knowers: Vec<EntityId> = Vec::new();
+            for wanted in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+                let id = c::resolve_entity(session, &Scope::Author, wanted)
+                    .map_err(|e| ActionError::new(format!("`known_by`: {}", e.message), e.next))?;
+                if !knowers.contains(&id) {
+                    knowers.push(id);
+                }
+            }
+            knowers
+        }
+    };
     let fact = Fact {
         id: FactId::from_string(id.clone()),
         subject: EntityId::from_string(subject.to_string()),
@@ -469,7 +484,7 @@ fn canon_record_fact(
             None => existing.and_then(|f| f.true_until),
         },
         revealed_at: position("revealed_at", revealed_at)?,
-        known_by: existing.map(|f| f.known_by.clone()).unwrap_or_default(),
+        known_by,
         provenance: match text(args, "source") {
             Some(source) => Provenance::Imported {
                 source: source.to_string(),
@@ -485,7 +500,11 @@ fn canon_record_fact(
             .map(str::to_string)
             .or_else(|| existing.map(|f| f.note.clone()))
             .unwrap_or_default(),
-        when: existing.and_then(|f| f.when.clone()),
+        when: match given("when") {
+            Some("") => None,
+            Some(when) => Some(byron_core::position::StoryTime(when.to_string())),
+            None => existing.and_then(|f| f.when.clone()),
+        },
     };
     let same =
         existing.is_some_and(|f| serde_json::to_value(f).ok() == serde_json::to_value(&fact).ok());
@@ -688,6 +707,8 @@ static REGISTRY: &[ActionSpec] = &[
             ParamSpec { name: "confidence", kind: ParamKind::String, required: false, help: "asserted (default), proposed or disputed." },
             ParamSpec { name: "note", kind: ParamKind::String, required: false, help: "Source citation or note. Never leaves an Author scope. An empty string clears it." },
             ParamSpec { name: "source", kind: ParamKind::String, required: false, help: "Name of the work it was imported from, if any." },
+            ParamSpec { name: "known_by", kind: ParamKind::String, required: false, help: "Who in the story knows it: entity ids (or names that only one entity has), separated by commas. An empty string means nobody is recorded." },
+            ParamSpec { name: "when", kind: ParamKind::String, required: false, help: "The in-world date or time, in the author's own words. Never used to decide what a reader sees. An empty string clears it." },
             ParamSpec { name: "id", kind: ParamKind::String, required: false, help: "Id of an existing fact to correct. Without it the same statement always maps to the same fact." },
         ],
         writes: true,

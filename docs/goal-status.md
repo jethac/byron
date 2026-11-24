@@ -3,7 +3,7 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-24 (Ledger panel and NVDA steps; step 2 continues).
+Last updated: 2026-11-25 (B-20 merged; Map and plan context next).
 
 ## Resume here
 
@@ -11,7 +11,10 @@ Last updated: 2026-11-24 (Ledger panel and NVDA steps; step 2 continues).
 because its context was full. Everything is merged; the tree is clean; no
 branch holds unmerged work and no build or check is running.
 
-- **Main is `1248a09`** (PR #120) plus the PR that adds this block.
+- **Main is `1248a09`** (PR #120) plus the PR that adds this block. Since
+  then (a new agent took the lane over on 2026-11-24): #122, the IME and
+  NVDA reruns with steps for the notebook and Canon; and the wider fact
+  form (B-20), which is done: see "Resumed" below.
 - **Order of work from the coordinator** (2026-11-24): the wider fact form
   (B-20), Map and plan context (B-17, B-32), the checker queue (B-35),
   voice phases (B-34), the canon sidebar and early-name warning (B-14,
@@ -62,8 +65,11 @@ branch holds unmerged work and no build or check is running.
   jethaForge said the next shell change lets shortcuts work with nothing
   focused; it is in `72e41e1`, and the re-focus on every panel change in
   `app/ui/app.slint` was left as it is.
-- **With Jetha:** `xvfb` and `gnome-keyring` on the CI runner. Linux CI
-  has never passed, and self-test steps 27 to 43 have not run on Linux.
+- **Linux CI is green** (2026-11-24, run 45352065599 on main `232b371`):
+  the `rust`, `app` and `frontend` jobs passed on the runner, and the app
+  job's self-test under `xvfb-run` passed 30 of 30 journeys, 43 of 43
+  steps. The packages are installed and the runner's full disk was
+  cleaned. Check each merge's run with `gh run list -R jethac/byron`.
 - **Known gaps to pick up when in the area:** Desk, Checkpoints, Kits and
   Returns still call workspace methods, not actions; markers, notes and
   names cannot be edited or deleted; the marker bar has no thread or fact
@@ -104,8 +110,18 @@ Microsoft's; NVDA steps 27 passed, 0 failed.
   known-until field for a name on the panel; names cannot be edited or
   deleted; "exact repeat within a short window" was not implemented as a
   second way to recognise a retry.
-- Next: the wider fact form (B-20), then Map and plan context (B-17,
-  B-32).
+- The wider fact form (B-20) is in. `canon_record_fact` takes `known_by`
+  and `when`; the Canon form has the value as text or an entity, true
+  until, the in-world date, confidence and who knows it, loads all of it
+  back for an edit, and can leave an edit ("Stop editing"). Namesakes are
+  told apart in pickers and fact rows ("Mira (object)", "Mira (character,
+  …PY7W)"). This also fixes a bug: editing a fact whose value was an
+  entity used to save the entity's id as text. Self-test 30 of 30
+  journeys, 44 of 44 steps. Not built: deleting a fact; setting an
+  "extracted by" provenance by hand. The form is now tall, so on a small
+  window few fact rows show without scrolling. The NVDA steps for Canon
+  count Tab stops and were updated for the new fields.
+- Next: Map and plan context (B-17, B-32).
 
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
@@ -126,10 +142,8 @@ Microsoft's; NVDA steps 27 passed, 0 failed.
   `D:/build-cache/byron-slint-target` (set by untracked
   `.cargo/config.toml` files). Under WSL set
   `CARGO_TARGET_DIR=/mnt/d/build-cache/byron-linux-target`.
-- **Waiting on Jetha:** `xvfb` and `gnome-keyring` on the CI runner
-  (`sg-byron`, machine `stadia-testbed`). Until they are installed the
-  `rust` and `app` CI jobs stop at their first step. Linux CI has never
-  passed.
+- **CI runner** (`sg-byron`, machine `stadia-testbed`): has `xvfb` and
+  `gnome-keyring` now; Linux CI passes (see "Resume here").
 - **Waiting on the Housecat lane:** the result of its CI job `cross-app`,
   which runs Byron's cross-app test on Linux at a pinned Byron commit.
   After this PR merges, send it the new commit: the test now uses

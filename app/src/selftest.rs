@@ -163,6 +163,7 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-21"],         // 41 names the reader learns, with where
     &["B-22"],         // 42 what a reader knows before and after the reveal
     &["B-20"],         // 43 a taken name asks before adding a namesake
+    &["B-20"],         // 44 the whole fact: entity value, end, date, confidence, who knows
 ];
 
 /// One line per journey, for the report and the docs.
@@ -2029,7 +2030,7 @@ const STEPS: &[Step] = &[
                 app.window
                     .get_entity_options()
                     .iter()
-                    .filter(|o| o.label == label)
+                    .filter(|o| o.label == label || o.label.starts_with(&format!("{label} (")))
                     .count()
             };
             check(count(app, "Mira") == 1, "there is not exactly one Mira")?;
@@ -2081,6 +2082,184 @@ const STEPS: &[Step] = &[
                 ),
             )?;
             Ok("asked; Cancel added nothing; Add a namesake added one".into())
+        },
+    ),
+    (
+        "Canon: a fact with an entity value, an end, an in-world date, a confidence and who knows it",
+        |app, _| {
+            if app.window.get_view() != "canon" {
+                press(app, slint::platform::Key::Control, Some('4'));
+            }
+            check(
+                app.window.get_view() == "canon",
+                format!("{WAIT}Ctrl+4 did not show Canon"),
+            )?;
+            // Three entities are called Mira by now. Every picker tells
+            // them apart; a name alone would not say which one knows.
+            let options = |app: &App| app.window.get_entity_options().iter().collect::<Vec<_>>();
+            let miras: Vec<_> = options(app)
+                .into_iter()
+                .filter(|o| o.label.starts_with("Mira ("))
+                .collect();
+            let mut labels: Vec<_> = miras.iter().map(|o| o.label.to_string()).collect();
+            labels.sort();
+            labels.dedup();
+            check(
+                miras.len() == 3 && labels.len() == 3,
+                format!("the namesakes are not told apart: {labels:?}"),
+            )?;
+            let characters: Vec<_> = miras
+                .iter()
+                .filter(|o| o.label.starts_with("Mira (character, "))
+                .collect();
+            check(
+                characters.len() == 2 && labels.iter().any(|l| l == "Mira (object)"),
+                format!("unexpected labels: {labels:?}"),
+            )?;
+            let (subject, knower) = (characters[0].clone(), characters[1].clone());
+
+            app.window
+                .invoke_add_entity("Halcyon".into(), "object".into());
+            let ship = options(app)
+                .into_iter()
+                .find(|o| o.label == "Halcyon")
+                .ok_or_else(|| format!("no Halcyon: {}", app.window.get_canon_error()))?;
+
+            let w = &app.window;
+            w.set_fact_subject(subject.value.clone());
+            w.set_fact_predicate("serves on".into());
+            w.set_fact_object_kind("entity".into());
+            w.set_fact_object_entity(ship.value.clone());
+            w.set_fact_from("1.1.1".into());
+            w.set_fact_until("1.6.1".into());
+            w.set_fact_revealed("1.2.1".into());
+            w.set_fact_when("Year 412, spring".into());
+            w.set_fact_confidence("disputed".into());
+            w.set_fact_note("Book 1, ch. 2, p. 31".into());
+            w.set_fact_source("Book 1".into());
+            // Who knows: adding one twice keeps one; one can be taken off.
+            w.invoke_add_fact_knower(knower.value.clone());
+            w.invoke_add_fact_knower(knower.value.clone());
+            w.invoke_add_fact_knower(subject.value.clone());
+            check(
+                w.get_fact_knowers().row_count() == 2,
+                format!(
+                    "{} knowers after adding two",
+                    w.get_fact_knowers().row_count()
+                ),
+            )?;
+            w.invoke_remove_fact_knower(subject.value.clone());
+            check(
+                w.get_fact_knowers().row_count() == 1
+                    && w.get_fact_knowers().row_data(0).map(|k| k.label)
+                        == Some(knower.label.clone()),
+                "removing one knower did not leave the other",
+            )?;
+            // A bad end is refused and the form keeps everything.
+            w.set_fact_until("later".into());
+            w.invoke_save_fact();
+            check(
+                w.get_canon_error()
+                    .contains("`true_until` is not a position")
+                    && w.get_fact_knowers().row_count() == 1
+                    && w.get_fact_when() == "Year 412, spring",
+                format!("a bad end: error {:?}", w.get_canon_error()),
+            )?;
+            w.set_fact_until("1.6.1".into());
+            w.invoke_save_fact();
+            check(
+                w.get_canon_error() == "",
+                format!("fact refused: {}", w.get_canon_error()),
+            )?;
+            check(
+                w.get_fact_knowers().row_count() == 0
+                    && w.get_fact_until() == ""
+                    && w.get_fact_object_kind() == "literal"
+                    && w.get_fact_confidence() == "asserted",
+                "the form was not cleared after the save",
+            )?;
+
+            // What was stored, as the action an agent calls reports it.
+            let stored = |app: &App| -> Result<serde_json::Value, String> {
+                let told = app
+                    .workspace
+                    .borrow_mut()
+                    .run_action("canon_at", &serde_json::json!({}))
+                    .map_err(|e| e.to_string())?;
+                app.window.invoke_close_action();
+                told["facts"]
+                    .as_array()
+                    .and_then(|facts| facts.iter().find(|f| f["predicate"] == "serves on"))
+                    .cloned()
+                    .ok_or_else(|| format!("canon_at has no such fact: {told}"))
+            };
+            let fact = stored(app)?;
+            check(
+                fact["subject"] == subject.value.as_str()
+                    && fact["object"] == serde_json::json!({ "entity": ship.value.as_str() })
+                    && fact["true_from"] == "1.1.1"
+                    && fact["true_until"] == "1.6.1"
+                    && fact["revealed_at"] == "1.2.1"
+                    && fact["when"] == "Year 412, spring"
+                    && fact["confidence"] == "disputed"
+                    && fact["known_by"] == serde_json::json!([knower.value.as_str()])
+                    && fact["note"] == "Book 1, ch. 2, p. 31"
+                    && fact["provenance"].to_string().contains("Book 1"),
+                format!("stored as {fact}"),
+            )?;
+            let id: SharedString = fact["id"].as_str().unwrap_or_default().into();
+            let row = w
+                .get_facts()
+                .iter()
+                .find(|r| r.id == id)
+                .ok_or("the fact has no row")?;
+            check(
+                row.detail.contains("until 1.6.1")
+                    && row.detail.contains("revealed at 1.2.1")
+                    && row.detail.contains("Year 412, spring")
+                    && row.detail.contains("disputed")
+                    && row.detail.contains(&format!("known by {}", knower.label)),
+                format!("the row says {:?}", row.detail),
+            )?;
+
+            // Editing shows the whole fact again; changing one thing keeps
+            // the rest, and the value is still the entity.
+            w.invoke_edit_fact(id.clone());
+            check(
+                w.get_fact_id() == id
+                    && w.get_fact_object_kind() == "entity"
+                    && w.get_fact_object_entity() == ship.value
+                    && w.get_fact_until() == "1.6.1"
+                    && w.get_fact_when() == "Year 412, spring"
+                    && w.get_fact_confidence() == "disputed"
+                    && w.get_fact_knowers().row_count() == 1,
+                "the form did not load the whole fact",
+            )?;
+            w.set_fact_confidence("asserted".into());
+            w.invoke_save_fact();
+            check(
+                w.get_canon_error() == "",
+                format!("edit refused: {}", w.get_canon_error()),
+            )?;
+            let edited = stored(app)?;
+            check(
+                edited["id"] == fact["id"]
+                    && edited["confidence"] == "asserted"
+                    && edited["object"] == fact["object"]
+                    && edited["known_by"] == fact["known_by"]
+                    && edited["when"] == fact["when"]
+                    && edited["true_until"] == fact["true_until"]
+                    && edited["provenance"] == fact["provenance"],
+                format!("after the edit: {edited}"),
+            )?;
+            // An edit can be left without saving.
+            w.invoke_edit_fact(id);
+            w.invoke_new_fact();
+            check(
+                w.get_fact_id() == "" && w.get_fact_knowers().row_count() == 0,
+                "Stop editing left the fact in the form",
+            )?;
+            Ok(format!("{} ({})", row.statement, row.detail))
         },
     ),
 ];

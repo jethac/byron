@@ -354,8 +354,24 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> fact-subject;
     in-out property <string> fact-predicate;
     in-out property <string> fact-object;
+    /// "literal" when the value is text, "entity" when it is another
+    /// entity, chosen by id in `fact-object-entity`.
+    in-out property <string> fact-object-kind: "literal";
+    in-out property <string> fact-object-entity;
     in-out property <string> fact-from: "1.1.1";
+    /// Empty while the fact is still true.
+    in-out property <string> fact-until;
     in-out property <string> fact-revealed: "1.1.1";
+    /// The in-world date, in the author's words.
+    in-out property <string> fact-when;
+    in-out property <string> fact-confidence: "asserted";
+    /// Who in the story knows the fact: entity ids with their labels.
+    in property <[SelectOption]> fact-knowers;
+    in-out property <string> fact-knower-pick;
+    callback add-fact-knower(id: string);
+    callback remove-fact-knower(id: string);
+    /// Leave an edit and go back to an empty new-fact form.
+    callback new-fact();
     in-out property <string> fact-note;
     in-out property <string> fact-source;
     in property <string> canon-error;
@@ -586,11 +602,58 @@ export component AppWindow inherits WorkspaceShell {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    Select { width: 170px; label: root.fact-id == "" ? "New fact about" : "Editing a fact about"; value <=> root.fact-subject; options: root.entity-options; }
+                    Select { width: 260px; label: root.fact-id == "" ? "New fact about" : "Editing a fact about"; value <=> root.fact-subject; options: root.entity-options; }
                     TextField { width: 130px; label: "Predicate"; placeholder: "rank"; text <=> root.fact-predicate; }
-                    TextField { horizontal-stretch: 1; label: "Is"; placeholder: "cadet"; text <=> root.fact-object; }
-                    TextField { width: 90px; label: "True from"; text <=> root.fact-from; }
-                    TextField { width: 90px; label: "Revealed at"; text <=> root.fact-revealed; }
+                    Select {
+                        width: 150px;
+                        label: "The value is";
+                        value <=> root.fact-object-kind;
+                        options: [
+                            { value: "literal", label: "Text" },
+                            { value: "entity", label: "Another entity" },
+                        ];
+                    }
+                    if root.fact-object-kind != "entity": TextField { horizontal-stretch: 1; label: "Is"; placeholder: "cadet"; text <=> root.fact-object; }
+                    if root.fact-object-kind == "entity": Select { horizontal-stretch: 1; label: "Is (an entity)"; value <=> root.fact-object-entity; options: root.entity-options; }
+                }
+                // The two clocks: when it is true in the story, and when
+                // the reader learns it.
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { width: 110px; label: "True from"; text <=> root.fact-from; }
+                    TextField { width: 150px; label: "True until (optional)"; placeholder: "still true"; text <=> root.fact-until; }
+                    TextField { width: 110px; label: "Revealed at"; text <=> root.fact-revealed; }
+                    TextField { horizontal-stretch: 1; label: "In-world date (optional)"; placeholder: "Year 412, spring"; text <=> root.fact-when; }
+                    Select {
+                        width: 150px;
+                        label: "Confidence";
+                        value <=> root.fact-confidence;
+                        options: [
+                            { value: "asserted", label: "Asserted" },
+                            { value: "proposed", label: "Proposed" },
+                            { value: "disputed", label: "Disputed" },
+                        ];
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select { width: 260px; label: "Who in the story knows it"; value <=> root.fact-knower-pick; options: root.entity-options; }
+                    VerticalLayout { alignment: end; Button { text: "Add to who knows"; variant: ButtonVariant.outline; enabled: root.fact-knower-pick != ""; clicked => { root.add-fact-knower(root.fact-knower-pick); } } }
+                    for knower in root.fact-knowers: VerticalLayout {
+                        alignment: end;
+                        Button {
+                            text: knower.label + " ×";
+                            variant: ButtonVariant.outline;
+                            accessible-label: "Remove " + knower.label + " from who knows it";
+                            clicked => { root.remove-fact-knower(knower.value); }
+                        }
+                    }
+                    if root.fact-knowers.length == 0: VerticalLayout {
+                        alignment: end;
+                        padding-bottom: 6px;
+                        Label { text: "Nobody recorded"; font-size: 12px; color: Theme.color.text-muted; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
                 HorizontalLayout {
                     spacing: 8px;
@@ -599,6 +662,10 @@ export component AppWindow inherits WorkspaceShell {
                     VerticalLayout {
                         alignment: end;
                         Button { text: root.fact-id == "" ? "Add fact" : "Save fact"; enabled: root.fact-subject != "" && root.fact-predicate != ""; clicked => { root.save-fact(); } }
+                    }
+                    if root.fact-id != "": VerticalLayout {
+                        alignment: end;
+                        Button { text: "Stop editing"; variant: ButtonVariant.outline; clicked => { root.new-fact(); } }
                     }
                 }
                 if root.canon-error != "": Paragraph { text: root.canon-error; font-size: 12px; color: Theme.color.danger; }
@@ -613,7 +680,7 @@ export component AppWindow inherits WorkspaceShell {
                 // Names the reader learns over time.
                 HorizontalLayout {
                     spacing: 8px;
-                    Select { width: 170px; label: "A name for"; value <=> root.alias-entity; options: root.entity-options; }
+                    Select { width: 260px; label: "A name for"; value <=> root.alias-entity; options: root.entity-options; }
                     TextField { horizontal-stretch: 1; label: "Name the reader learns"; placeholder: "the stranger"; text <=> root.alias-name; }
                     TextField { width: 110px; label: "Known from"; text <=> root.alias-from; }
                     TextField { width: 140px; label: "Register (optional)"; placeholder: "pet name"; text <=> root.alias-register; }
