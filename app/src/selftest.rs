@@ -158,6 +158,8 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-16"],         // 36 mark a selection made with the keyboard
     &["B-31"],         // 37 a rewrite makes the marker wait; reattach it
     &["B-31"],         // 38 a second rewrite; let it go
+    &["B-18"],         // 39 Ctrl+7 opens the notebook mid-sentence
+    &["B-18"],         // 40 type a note, Enter; the draft is untouched
 ];
 
 /// One line per journey, for the report and the docs.
@@ -170,6 +172,7 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-12", "Switch scenes without losing a draft"),
     ("B-13", "Recover what I was typing after a crash"),
     ("B-16", "Mark a selection"),
+    ("B-18", "Drop an idea in the notebook"),
     ("B-20", "Record source canon with citations"),
     ("B-27", "Fork the reference into my fix-it"),
     ("B-28", "Record my intentional divergences"),
@@ -1801,6 +1804,103 @@ const STEPS: &[Step] = &[
                 "letting a marker go changed the prose",
             )?;
             Ok("nothing waits; the prose is untouched".into())
+        },
+    ),
+    (
+        "Notebook: Ctrl+7 opens it in the middle of a sentence",
+        |app, _| {
+            if app.window.get_view() != "notebook" {
+                // Leave a half-written sentence on the Desk first.
+                app.window
+                    .set_draft_text("Part 2 of the crossing. And then".into());
+                app.window.invoke_draft_edited(app.window.get_draft_text());
+                check(
+                    app.window.get_desk_state() == DeskState::Dirty,
+                    "the edit did not mark the scene unsaved",
+                )?;
+                press(app, slint::platform::Key::Control, Some('7'));
+            }
+            check(
+                app.window.get_view() == "notebook",
+                format!("{WAIT}Ctrl+7 did not show the notebook"),
+            )?;
+            check(
+                app.window.get_notebook_notes().row_count() == 0,
+                "the notebook is not empty at the start",
+            )?;
+            Ok("notebook shown; the scene is still unsaved".into())
+        },
+    ),
+    (
+        "Notebook: typing and Enter keeps the note; the draft is untouched and no kit carries it",
+        |app, dir| {
+            if app.window.get_notebook_notes().row_count() == 0 {
+                // The field took the focus when the notebook opened: these
+                // are real key events, not a value set on the field.
+                type_text(app, "SELFTEST-NOTE what if she never left");
+                check(
+                    app.window.get_note_draft() == "SELFTEST-NOTE what if she never left",
+                    format!(
+                        "the keys did not reach the note field: {:?}",
+                        app.window.get_note_draft()
+                    ),
+                )?;
+                press(app, slint::platform::Key::Return, None);
+            }
+            let note = app
+                .window
+                .get_notebook_notes()
+                .row_data(0)
+                .ok_or(format!("{WAIT}the note is not listed"))?;
+            check(
+                note == "SELFTEST-NOTE what if she never left",
+                format!("the note reads {note:?}"),
+            )?;
+            check(
+                app.window.get_note_draft() == ""
+                    && app.window.get_announce() == "Note kept. 1 note",
+                format!(
+                    "after Enter: field {:?}, announced {:?}",
+                    app.window.get_note_draft(),
+                    app.window.get_announce()
+                ),
+            )?;
+            check(
+                app.window.get_desk_state() == DeskState::Dirty
+                    && app.window.get_draft_text() == "Part 2 of the crossing. And then",
+                "jotting a note saved or changed the scene",
+            )?;
+            // A kit exported now does not contain the note.
+            let kit = dir.join("kit-after-note");
+            app.workspace
+                .borrow_mut()
+                .run_action(
+                    "kit_export",
+                    &serde_json::json!({"through_chapter": 4, "out": kit.to_string_lossy()}),
+                )
+                .map_err(|e| e.to_string())?;
+            app.window.invoke_close_action();
+            fn carries(dir: &Path, needle: &str) -> Option<PathBuf> {
+                for entry in std::fs::read_dir(dir).ok()?.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        if let Some(found) = carries(&path, needle) {
+                            return Some(found);
+                        }
+                    } else if std::fs::read(&path)
+                        .map(|bytes| String::from_utf8_lossy(&bytes).contains(needle))
+                        .unwrap_or(false)
+                    {
+                        return Some(path);
+                    }
+                }
+                None
+            }
+            check(kit.join("kit.json").is_file(), "the kit was not written")?;
+            if let Some(file) = carries(&kit, "SELFTEST-NOTE") {
+                return Err(format!("{} carries the note", file.display()));
+            }
+            Ok("kept; scene untouched; not in the kit".into())
         },
     ),
 ];

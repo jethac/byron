@@ -100,6 +100,22 @@ pub struct Workspace {
     action_form: Option<ActionForm>,
     ledger: Ledger,
     markers: Markers,
+    notebook: Notebook,
+}
+
+/// The notebook, as the `note_list` action returns it, newest first.
+#[derive(Debug, Clone, Default)]
+pub struct Notebook {
+    pub notes: Vec<NotebookNote>,
+    pub error: Option<crate::actions::ActionError>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct NotebookNote {
+    pub id: String,
+    pub body: String,
+    #[serde(default)]
+    pub created_at: String,
 }
 
 /// The markers of the scene on the Desk, and the ones that wait to be
@@ -342,7 +358,44 @@ impl Workspace {
             action_form: None,
             ledger: Ledger::default(),
             markers: Markers::default(),
+            notebook: Notebook::default(),
         }
+    }
+
+    // ----------------------------------------------------------- notebook
+
+    pub fn notebook(&self) -> &Notebook {
+        &self.notebook
+    }
+
+    /// Read the notebook again (the `note_list` action).
+    pub fn refresh_notebook(&mut self) {
+        let error = self.notebook.error.take();
+        self.notebook = match self.panel_action("note_list", &serde_json::json!({})) {
+            Ok(list) => {
+                let mut notes: Vec<NotebookNote> =
+                    serde_json::from_value(list["notes"].clone()).unwrap_or_default();
+                notes.reverse();
+                Notebook { notes, error }
+            }
+            Err(refused) => Notebook {
+                notes: Vec::new(),
+                error: Some(refused),
+            },
+        };
+    }
+
+    /// B-18: keep a line in the notebook. The scene being edited is left
+    /// exactly as it is: a note is not part of the story, so jotting one
+    /// saves nothing and interrupts nothing.
+    pub fn jot_note(&mut self, body: &str) -> Result<(), crate::actions::ActionError> {
+        let result = self
+            .studio
+            .author_action("note_add", &serde_json::json!({ "body": body }))
+            .map(|_| ());
+        self.notebook.error = result.clone().err();
+        self.refresh_notebook();
+        result
     }
 
     // ------------------------------------------------------------ markers
@@ -815,6 +868,7 @@ impl Workspace {
         self.returns = TranslatorReturns::default();
         self.ledger = Ledger::default();
         self.markers = Markers::default();
+        self.notebook = Notebook::default();
         self.refresh_checkpoints();
         self.refresh_translator_notes();
     }

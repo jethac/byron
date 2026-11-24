@@ -244,6 +244,13 @@ export component AppWindow inherits WorkspaceShell {
         root.reattach-marker(proposal, editor.anchor-offset, editor.cursor-offset);
     }
 
+    // ---- the notebook
+    /// Newest first.
+    in property <[string]> notebook-notes;
+    in property <string> notebook-error;
+    in-out property <string> note-draft;
+    callback jot-note(body: string);
+
     // ---- the Ledger: ideas and promises
     in property <[LedgerRow]> ledger-rows;
     in property <string> ledger-summary;
@@ -290,6 +297,9 @@ export component AppWindow inherits WorkspaceShell {
     changed view => {
         if (root.view == "ledger") {
             idea-field.focus-input();
+        } else if (root.view == "notebook") {
+            // One shortcut, then type the note.
+            note-field.focus-input();
         } else if (root.view == "desk" && root.active-scene != "") {
             // Back at the Desk the keys go to the scene.
             editor.focus-input();
@@ -461,7 +471,7 @@ export component AppWindow inherits WorkspaceShell {
     // a button, the panel a shortcut brought up, and a save.
     Announcement { text: root.announce; }
     Announcement {
-        text: !root.project-open ? "" : root.view == "desk" ? "Desk" : root.view == "checkpoints" ? "Checkpoints" : root.view == "kits" ? "Kits and publishing" : root.view == "canon" ? "Canon" : root.view == "returns" ? "Translator returns" : root.view == "ledger" ? "Ledger, " + root.ledger-summary : root.view == "action" ? root.action-title : "";
+        text: !root.project-open ? "" : root.view == "desk" ? "Desk" : root.view == "checkpoints" ? "Checkpoints" : root.view == "kits" ? "Kits and publishing" : root.view == "canon" ? "Canon" : root.view == "returns" ? "Translator returns" : root.view == "ledger" ? "Ledger, " + root.ledger-summary : root.view == "notebook" ? "Notebook, " + root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes") : root.view == "action" ? root.action-title : "";
     }
     Announcement {
         // A successful save is said by its toast; a failed one has no toast.
@@ -933,6 +943,59 @@ export component AppWindow inherits WorkspaceShell {
                     content-padding: 10px;
                     measure: 4000px;
                     text: root.pending-changes == "" ? "No saved changes since the last checkpoint." : root.pending-changes;
+                }
+            }
+        }
+        // The notebook: lines for the author alone.
+        VerticalLayout {
+            visible: root.view == "notebook";
+            PaneTitle {
+                text: "Notebook";
+                hint: root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes") + " · Ctrl+1 back to the Desk";
+            }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 8px;
+                Paragraph {
+                    text: "Notes are yours alone. No kit carries them and nothing sends them anywhere. Jotting one does not save or change the scene you are writing.";
+                    font-size: 12px;
+                    color: Theme.color.text-muted;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    note-field := TextField {
+                        horizontal-stretch: 1;
+                        label: "New note";
+                        placeholder: "Type it and press Enter";
+                        text <=> root.note-draft;
+                        accepted => { if (root.note-draft != "") { root.jot-note(root.note-draft); } }
+                    }
+                    VerticalLayout { alignment: end; Button { text: "Keep note"; enabled: root.note-draft != ""; clicked => { root.jot-note(root.note-draft); } } }
+                }
+                if root.notebook-error != "": Paragraph { text: root.notebook-error; font-size: 12px; color: Theme.color.danger; }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            if root.notebook-notes.length == 0: VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                Label { text: "Nothing in the notebook yet."; horizontal-alignment: center; color: Theme.color.text-muted; }
+            }
+            if root.notebook-notes.length > 0: ListView {
+                vertical-stretch: 1;
+                accessible-label: "Notes, " + root.notebook-notes.length + " rows";
+                for note[index] in root.notebook-notes: Rectangle {
+                    height: 40px;
+                    accessible-role: list-item;
+                    accessible-label: note;
+                    accessible-item-index: index;
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Label { text: note; overflow: elide; vertical-alignment: center; accessible-role: none; }
+                    }
                 }
             }
         }

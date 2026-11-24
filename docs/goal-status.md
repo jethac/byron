@@ -27,7 +27,11 @@ Microsoft's; NVDA steps 27 passed, 0 failed.
   Follow-ups recorded, not built: no way to edit or remove a marker (the
   store has no such operation); no thread or fact picker on the marker
   bar (the action takes both); no list of waiting markers across scenes.
-- Next: the notebook (B-18).
+- The notebook (B-18) is in: `note_list`, `note_add`, a panel on Ctrl+7.
+  Self-test 28 of 28 journeys, 40 of 40 steps. Follow-ups, not built: no
+  edit or delete for a note; "never sent to a model" has no test because
+  no model call exists in the app yet.
+- Next: aliases and the Reader-position preview (B-21, B-22).
 
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
@@ -61,7 +65,7 @@ Microsoft's; NVDA steps 27 passed, 0 failed.
   a panel's buttons call the registry actions, so the panel, the palette
   and MCP are one code path. The Ledger does. Desk, Checkpoints, Kits,
   Canon and Returns are to be moved when they are next worked on.
-- **Next, in order:** notebook (B-18), aliases and
+- **Next, in order:** aliases and
   the Reader-position preview (B-21, B-22), wider fact form (B-20), Map
   and plan context (B-17, B-32), checker queue (B-35), voice phases
   (B-34), canon sidebar and early-name warning (B-14, B-15), settings
@@ -73,7 +77,7 @@ Reference: `docs/agents.md`.
 
 | What | Evidence |
 |---|---|
-| `byron_app::actions`: 38 actions, each with a name after its journey, a parameter list, a dry run if it writes, idempotent writes, and errors that say what to do next. `byron actions`, `byron do` and `byron mcp` read it. | `cargo test -p byron-app --test actions --locked`: 10 passed (2026-11-24). |
+| `byron_app::actions`: 40 actions, each with a name after its journey, a parameter list, a dry run if it writes, idempotent writes, and errors that say what to do next. `byron actions`, `byron do` and `byron mcp` read it. | `cargo test -p byron-app --test actions --locked`: 10 passed (2026-11-24). |
 | A-04: nothing past a session's scope comes back from any read tool, for every bound of a 12-chapter series; an entity is found by a name only where the scope knows it. The store's scope property tests also run through the tools. | Same suite, and `scope_properties_mcp.rs`. |
 | Every older command (`init`, `import`, `canon add`, `canon sync`, `facts-at`, `kit export`, `kit diff`, `check`, `leaktest`, `publish`) runs a registry action. The command line has no canon or kit code of its own. | `crates/byron-cli/tests/cli_smoke.rs` passes unchanged. |
 | A-05: X-01, X-02 and X-03 driven across `byron mcp` and Housecat's `housecat-headless mcp`, tools only. | `HOUSECAT_HEADLESS=... cargo test -p byron-cli --test cross_app_mcp -- --ignored`: 1 passed on Windows against Housecat master `37c8b73` (2026-11-24). Not run on Linux, not in CI. |

@@ -147,6 +147,7 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
             ),
             ("marker_list", json!({})),
             ("thread_list", json!({})),
+            ("note_list", json!({})),
         ] {
             let (value, is_error) = tool(&session, name, arguments);
             assert!(!is_error, "{name} failed at N={n}: {value}");
@@ -1819,4 +1820,99 @@ fn prose_is_marked_and_a_marker_survives_a_rewrite_by_waiting() {
     let listed = author_tool(&session, "marker_list", json!({}));
     assert_eq!(listed["needs_reattaching"], json!([]));
     assert_eq!(listed["markers"].as_array().unwrap().len(), 1);
+}
+
+// ---- B-18: the notebook -------------------------------------------------------
+
+/// A note is kept once, is the author's alone, and never leaves: not in a
+/// reader's or translator's session, not in a kit, and the leak test still
+/// passes with it there.
+#[test]
+fn a_note_is_kept_once_and_never_leaves_the_author() {
+    let (dir, path) = series();
+    let session = author(&path);
+    let note = json!({"body": "NOTEBOOK-PRIVATE: what if the keeper is her mother"});
+    let mut dry = note.clone();
+    dry["dry_run"] = json!(true);
+    assert_eq!(
+        author_tool(&session, "note_add", dry)["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "note_list", json!({}))["notes"],
+        json!([]),
+        "a dry run kept the note"
+    );
+    let kept = author_tool(&session, "note_add", note.clone());
+    assert_eq!(kept["changed"], json!(true));
+    assert!(kept["note"]["id"].is_string());
+    assert_eq!(
+        author_tool(&session, "note_add", note)["changed"],
+        json!(false)
+    );
+    author_tool(&session, "note_add", json!({"body": "A second note"}));
+    let listed = author_tool(&session, "note_list", json!({}));
+    let bodies: Vec<&str> = listed["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            "NOTEBOOK-PRIVATE: what if the keeper is her mother",
+            "A second note"
+        ]
+    );
+    let (empty, is_error) = tool(&session, "note_add", json!({"body": "   "}));
+    assert!(is_error && empty["next"].as_str().unwrap().contains("`body`"));
+
+    // No other session has a notebook, and none can write in this one.
+    for other in [reader(&path, 1), reader(&path, CHAPTERS)] {
+        let (seen, is_error) = tool(&other, "note_list", json!({}));
+        assert!(!is_error);
+        assert_eq!(seen["notes"], json!([]));
+        let (refused, is_error) = tool(&other, "note_add", json!({"body": "x"}));
+        assert!(
+            is_error
+                && refused["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Author session")
+        );
+    }
+
+    // No kit carries it.
+    let kit = dir.path().join("kit-with-a-notebook");
+    author_tool(
+        &session,
+        "kit_export",
+        json!({"through_chapter": CHAPTERS, "out": kit.to_str().unwrap()}),
+    );
+    fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, out);
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    files(&kit, &mut all);
+    assert!(!all.is_empty());
+    for file in all {
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains("NOTEBOOK-PRIVATE"),
+            "{} carries the note",
+            file.display()
+        );
+    }
+    assert_eq!(
+        author_tool(&session, "kit_leak_test", json!({}))["passed"],
+        json!(true)
+    );
 }
