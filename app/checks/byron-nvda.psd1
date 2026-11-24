@@ -35,7 +35,8 @@
         # fields beside it.
         @{ Name = 'Ctrl+4 announces Canon'; Press = 'ctrl+4'; Expect = 'Canon' }
         @{ Name = 'Tab reaches the entity field, which says its name'; Press = 'tab'; Times = 4; Expect = 'New entity', 'edit' }
-        @{ Name = 'Tab reaches the name field, which says its name'; Press = 'tab'; Times = 10; Expect = 'Name the reader learns', 'edit' }
+        @{ Name = 'Tab reaches the end of a fact, which says its name'; Press = 'tab'; Times = 7; Expect = 'True until', 'edit' }
+        @{ Name = 'Tab reaches the name field, which says its name'; Press = 'tab'; Times = 8; Expect = 'Name the reader learns', 'edit' }
         @{ Name = 'Tab reaches the preview field, which says its name'; Press = 'tab'; Times = 3; Expect = 'What does a reader know at', 'edit' }
         @{ Name = 'Enter in the preview field says what a reader knows there'; Press = 'enter'; Expect = 'A reader at 1.1.1 knows', 'facts' }
 

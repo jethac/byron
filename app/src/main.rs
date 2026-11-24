@@ -29,7 +29,7 @@ use std::time::Duration;
 use byron_app::recovery::DraftJournalState;
 use byron_app::workspace::{CloseChoice, CloseTarget, FactInput, KitBound, SaveState, Workspace};
 use byron_studio::{DivergenceKind, EntityKind, Fact, FactObject, Provenance};
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tools_frontend_slint::toasts::ToastManager;
 use tools_frontend_slint::{Action, Commands, Menu, MenuItem, ShellWindow, ThemeName};
 
@@ -647,12 +647,37 @@ impl App {
             w.set_is_fix_it(false);
             return;
         };
+        // A name is not an identity: namesakes are told apart wherever an
+        // entity is shown or picked, by kind and then by the end of the id.
+        let shares = |e: &byron_studio::Entity, same_kind: bool| {
+            snapshot
+                .entities
+                .iter()
+                .filter(|o| o.canonical == e.canonical && (!same_kind || o.kind == e.kind))
+                .count()
+                > 1
+        };
+        let label = |e: &byron_studio::Entity| {
+            if shares(e, true) {
+                let id = e.id.as_str();
+                format!(
+                    "{} ({}, …{})",
+                    e.canonical,
+                    byron_app_kind_word(e.kind),
+                    &id[id.len().saturating_sub(4)..]
+                )
+            } else if shares(e, false) {
+                format!("{} ({})", e.canonical, byron_app_kind_word(e.kind))
+            } else {
+                e.canonical.clone()
+            }
+        };
         let name = |id: &str| {
             snapshot
                 .entities
                 .iter()
                 .find(|e| e.id.as_str() == id)
-                .map(|e| e.canonical.clone())
+                .map(label)
                 .unwrap_or_else(|| id.to_string())
         };
         let statement = |fact: &Fact| {
@@ -671,14 +696,14 @@ impl App {
             .iter()
             .map(|e| SelectOption {
                 value: e.id.as_str().into(),
-                label: e.canonical.as_str().into(),
+                label: label(e).into(),
                 enabled: true,
             })
             .collect();
         if !options.iter().any(|o| o.value == w.get_fact_subject()) {
             w.set_fact_subject(options.first().map(|o| o.value.clone()).unwrap_or_default());
         }
-        w.set_entity_options(ModelRc::new(VecModel::from(options)));
+        w.set_entity_options(ModelRc::new(VecModel::from(options.clone())));
         let rows: Vec<FactRow> = snapshot
             .facts
             .iter()
@@ -692,11 +717,34 @@ impl App {
                     .true_until
                     .map(|p| format!(" until {p}"))
                     .unwrap_or_default();
+                let mut extra = String::new();
+                if let Some(when) = &fact.when {
+                    extra.push_str(&format!(" · in-world: {}", when.0));
+                }
+                match fact.confidence {
+                    byron_studio::Confidence::Asserted => {}
+                    byron_studio::Confidence::Proposed => extra.push_str(" · proposed"),
+                    byron_studio::Confidence::Disputed => extra.push_str(" · disputed"),
+                }
+                if !fact.known_by.is_empty() {
+                    let knowers: Vec<String> = fact
+                        .known_by
+                        .iter()
+                        .map(|id| {
+                            options
+                                .iter()
+                                .find(|o| o.value == id.as_str())
+                                .map(|o| o.label.to_string())
+                                .unwrap_or_else(|| id.as_str().to_string())
+                        })
+                        .collect();
+                    extra.push_str(&format!(" · known by {}", knowers.join(", ")));
+                }
                 FactRow {
                     id: fact.id.as_str().into(),
                     statement: statement(fact).into(),
                     detail: format!(
-                        "true from {}{until} · revealed at {} · {provenance}",
+                        "true from {}{until} · revealed at {} · {provenance}{extra}",
                         fact.true_from, fact.revealed_at
                     )
                     .into(),
@@ -1480,28 +1528,65 @@ fn wire(app: &Rc<App>) {
         with_app(|app| {
             let w = &app.window;
             let source = w.get_fact_source().trim().to_string();
+            let object_is_entity = w.get_fact_object_kind() == "entity";
             let input = FactInput {
                 id: (!w.get_fact_id().is_empty()).then(|| w.get_fact_id().to_string()),
                 subject: w.get_fact_subject().to_string(),
                 predicate: w.get_fact_predicate().to_string(),
-                object: w.get_fact_object().to_string(),
-                object_is_entity: false,
+                object: if object_is_entity {
+                    w.get_fact_object_entity().to_string()
+                } else {
+                    w.get_fact_object().to_string()
+                },
+                object_is_entity,
                 true_from: w.get_fact_from().to_string(),
-                true_until: String::new(),
+                true_until: w.get_fact_until().to_string(),
                 revealed_at: w.get_fact_revealed().to_string(),
                 note: w.get_fact_note().to_string(),
                 imported_from: (!source.is_empty()).then_some(source),
+                confidence: w.get_fact_confidence().to_string(),
+                known_by: Some(
+                    w.get_fact_knowers()
+                        .iter()
+                        .map(|k| k.value.to_string())
+                        .collect(),
+                ),
+                when: Some(w.get_fact_when().to_string()),
             };
             let result = app.workspace.borrow_mut().save_fact(&input);
             if result.is_ok() {
                 // Back to a new-fact form; a failure keeps what was typed.
-                w.set_fact_id(SharedString::default());
-                w.set_fact_predicate(SharedString::default());
-                w.set_fact_object(SharedString::default());
-                w.set_fact_note(SharedString::default());
-                w.set_fact_source(SharedString::default());
+                clear_fact_form(w);
             }
             app.canon_done(result.map(|_| ()));
+        })
+    });
+    w.on_new_fact(|| with_app(|app| clear_fact_form(&app.window)));
+    w.on_add_fact_knower(|id| {
+        with_app(|app| {
+            let w = &app.window;
+            let mut knowers: Vec<SelectOption> = w.get_fact_knowers().iter().collect();
+            if knowers.iter().any(|k| k.value == id) {
+                return;
+            }
+            // The label the pickers show, which tells namesakes apart.
+            let Some(option) = w.get_entity_options().iter().find(|o| o.value == id) else {
+                return;
+            };
+            w.set_announce(format!("{} knows it", option.label).into());
+            knowers.push(option);
+            w.set_fact_knowers(ModelRc::new(VecModel::from(knowers)));
+        })
+    });
+    w.on_remove_fact_knower(|id| {
+        with_app(|app| {
+            let w = &app.window;
+            let knowers: Vec<SelectOption> = w
+                .get_fact_knowers()
+                .iter()
+                .filter(|k| k.value != id)
+                .collect();
+            w.set_fact_knowers(ModelRc::new(VecModel::from(knowers)));
         })
     });
     w.on_edit_fact(|id| {
@@ -1517,15 +1602,48 @@ fn wire(app: &Rc<App>) {
             w.set_fact_id(id.clone());
             w.set_fact_subject(fact.subject.as_str().into());
             w.set_fact_predicate(fact.predicate.as_str().into());
-            w.set_fact_object(
-                match &fact.object {
-                    FactObject::Literal(text) => text.as_str(),
-                    FactObject::Entity(entity) => entity.as_str(),
+            match &fact.object {
+                FactObject::Literal(text) => {
+                    w.set_fact_object_kind("literal".into());
+                    w.set_fact_object(text.as_str().into());
+                    w.set_fact_object_entity(SharedString::default());
+                }
+                FactObject::Entity(entity) => {
+                    w.set_fact_object_kind("entity".into());
+                    w.set_fact_object(SharedString::default());
+                    w.set_fact_object_entity(entity.as_str().into());
+                }
+            }
+            w.set_fact_from(fact.true_from.to_string().into());
+            w.set_fact_until(
+                fact.true_until
+                    .map(|until| until.to_string())
+                    .unwrap_or_default()
+                    .into(),
+            );
+            w.set_fact_revealed(fact.revealed_at.to_string().into());
+            w.set_fact_when(
+                fact.when
+                    .as_ref()
+                    .map(|when| when.0.as_str())
+                    .unwrap_or_default()
+                    .into(),
+            );
+            w.set_fact_confidence(
+                match fact.confidence {
+                    byron_studio::Confidence::Asserted => "asserted",
+                    byron_studio::Confidence::Proposed => "proposed",
+                    byron_studio::Confidence::Disputed => "disputed",
                 }
                 .into(),
             );
-            w.set_fact_from(fact.true_from.to_string().into());
-            w.set_fact_revealed(fact.revealed_at.to_string().into());
+            let options = w.get_entity_options();
+            let knowers: Vec<SelectOption> = fact
+                .known_by
+                .iter()
+                .filter_map(|id| options.iter().find(|o| o.value == id.as_str()))
+                .collect();
+            w.set_fact_knowers(ModelRc::new(VecModel::from(knowers)));
             w.set_fact_note(fact.note.as_str().into());
             w.set_fact_source(SharedString::default());
         })
@@ -1782,6 +1900,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(false) => std::process::exit(1),
         _ => Ok(()),
     }
+}
+
+/// An empty new-fact form. The subject and the two positions stay, so a
+/// run of facts about one entity at one place is quick to enter.
+fn clear_fact_form(w: &AppWindow) {
+    w.set_fact_id(SharedString::default());
+    w.set_fact_predicate(SharedString::default());
+    w.set_fact_object(SharedString::default());
+    w.set_fact_object_kind("literal".into());
+    w.set_fact_object_entity(SharedString::default());
+    w.set_fact_until(SharedString::default());
+    w.set_fact_when(SharedString::default());
+    w.set_fact_confidence("asserted".into());
+    w.set_fact_knowers(ModelRc::new(VecModel::from(Vec::<SelectOption>::new())));
+    w.set_fact_note(SharedString::default());
+    w.set_fact_source(SharedString::default());
 }
 
 /// The entity kind a panel's select names.
