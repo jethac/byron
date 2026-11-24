@@ -34,15 +34,33 @@ Pass `-Arguments` as a PowerShell array. From another shell use
 `powershell -File`, the list arrives as one string and the app starts on
 the launcher.
 
-Last run: 2026-11-24, Windows 11, app on jethaForge `72e41e1` (Slint
-`688a805`), harness from jethaForge main `72e41e1`:
+A field on another panel is checked by starting the app on that panel:
+add `'--panel', 'notebook'` (or `canon`, `ledger`, `kits`, `checkpoints`,
+`returns`: the name after `go.` in the Go menu's commands) to `-Arguments`,
+name the field in `-EditName`, and leave `-ComposingLike` out, because the
+status-bar item follows the scene editor only. `--panel` exists for these
+checks.
 
-- Google Japanese Input: 23 passed, 0 failed.
-- Microsoft's Japanese IME (`-JapaneseIme Microsoft` added to the command
-  above): 18 passed, 0 failed. The harness makes Microsoft's the only
-  Japanese input method for the run and puts the user's list back, which
-  it checks. Its candidate list is not checked: that IME draws it where
-  the harness cannot find it.
+Last run: 2026-11-24, Windows 11, Byron main `8a43b5c`, app on jethaForge
+`72e41e1` (Slint `688a805`), harness from jethaForge main `50e535a` (the
+same harness files as `72e41e1`):
+
+| Field | Google Japanese Input | Microsoft's Japanese IME |
+| --- | --- | --- |
+| `Scene text` (the Desk's editor) | 23 passed, 0 failed | 18 passed, 0 failed |
+| `New note` (`--panel notebook`) | 15 passed, 0 failed | 12 passed, 0 failed |
+| `Name the reader learns` (`--panel canon`) | 15 passed, 0 failed | 12 passed, 0 failed |
+
+The two panel fields were run on the build that adds `--panel`. In a
+one-line field the Enter that commits a composition does not also submit
+the field: the note was not kept and the text stayed in the field.
+
+For Microsoft's IME (`-JapaneseIme Microsoft` added to the command above)
+the harness makes it the only Japanese input method for the run and puts
+the user's list back, which it checks. Its candidate list is not checked:
+that IME draws it where the harness cannot find it. In a one-line field
+the harness also does not check where Google's list opens ("the text is
+empty or ends a line").
 
 The run before it, on jethaForge `085e26f` (Slint `53d838e`), was 21 passed,
 1 failed: the candidate list did not open straight after switching to
@@ -55,7 +73,8 @@ on a layout switch) and is fixed from Slint `3818b09`.
 runs Byron under NVDA (a portable copy with no synthesiser; nothing is
 heard), presses real keys, and checks what NVDA says: the panel a shortcut
 brings up, the scene editor, a typed character, a save, the Ledger and
-catching an idea, the command palette, running the continuity check from
+catching an idea, the notebook and keeping a note, Canon's text fields and
+the reader preview, the command palette, running the continuity check from
 it, and a menu button.
 
 ```powershell
@@ -67,13 +86,29 @@ $env:UI_HARNESS_LANE = 'byron'
 ```
 
 Everything NVDA said is in `<WorkDirectory>\speech.txt`. The run adds an
-idea called "Lamp" to the scratch project; running it again on the same
-project is fine.
+idea called "Lamp" and a note "Tide" to the scratch project; running it
+again on the same project is fine.
 
-Last run: 2026-11-24, Windows 11, app on jethaForge `72e41e1`, harness
-from jethaForge main `72e41e1`: 27 passed, 0 failed, no known gaps. Text
-fields now say their names ("New idea"); on `085e26f` they were read as
+Last run: 2026-11-24, Windows 11, harness from jethaForge main `50e535a`:
+
+- Byron main `8a43b5c` with the steps as they were: 27 passed, 0 failed.
+- With the notebook and Canon steps added: 47 passed, 0 failed, on two
+  runs in a row, no known gaps.
+- One run between those two failed a step and is recorded here as the
+  rule asks: "the field says its name" sent Tab and Shift+Tab together in
+  the Ledger; NVDA's log shows it received both keys, 63 ms apart, and it
+  spoke neither focus move. Each key is now its own step with its own
+  expectation. The same run stopped at a `Focus` step on a text field: the
+  harness finds a jethaForge `TextField` by name as its label, which
+  cannot take the focus. Canon's fields are reached with Tab instead, so
+  those steps count Tab stops and need updating when the form changes.
+
+Text fields say their names ("New idea"); on `085e26f` they were read as
 "edit, blank", which jethaForge fixed in `86fa16e`.
+
+Seen and not fixed: Tab from the notebook's field, when "Keep note" is
+disabled and there are no notes, lands on a stop NVDA reads as the window
+("Byron, window"). Shift+Tab comes back.
 
 The harness stops if another window takes the foreground, so a run can end
 early on a busy desktop ("the app under test is not in the foreground").

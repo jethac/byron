@@ -1701,6 +1701,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut open_path: Option<String> = None;
     let mut open_scene: Option<String> = None;
     let mut journal_dir: Option<String> = None;
+    let mut open_panel: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1709,6 +1710,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--open" => open_path = args.next(),
             "--scene" => open_scene = args.next(),
             "--journal" => journal_dir = args.next(),
+            // Start on a panel, as its Go command would: for the input
+            // checks, which look for one text field in a fresh window.
+            "--panel" => open_panel = args.next(),
             other => eprintln!("ignoring unknown argument {other}"),
         }
     }
@@ -1761,6 +1765,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.window.show()?;
     if app.workspace.borrow().desk().active_scene.is_some() {
         app.window.invoke_focus_editor();
+    }
+    if let Some(panel) = open_panel
+        && !app.commands.invoke(&format!("go.{panel}"))
+    {
+        eprintln!("no panel called {panel:?}");
     }
 
     let outcome = Rc::new(RefCell::new(None));
