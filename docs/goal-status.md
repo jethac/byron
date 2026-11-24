@@ -7,6 +7,69 @@ Last updated: 2026-11-24 (Ledger panel and NVDA steps; step 2 continues).
 
 ## Resume here
 
+**Handoff, 2026-11-24.** The agent that did the work below stopped here
+because its context was full. Everything is merged; the tree is clean; no
+branch holds unmerged work and no build or check is running.
+
+- **Main is `1248a09`** (PR #120) plus the PR that adds this block.
+- **Order of work from the coordinator** (2026-11-24): the wider fact form
+  (B-20), Map and plan context (B-17, B-32), the checker queue (B-35),
+  voice phases (B-34), the canon sidebar and early-name warning (B-14,
+  B-15), settings (B-47), docking (B-49). The Story Lines map (B-33) waits
+  for the Map. Merge on green local gates; report STATUS to the
+  coordinator (`main`) after each merge; `request_key` alone is enough for
+  retries, no time-window variant.
+- **How a panel is built here** (copy the Ledger, markers or notebook):
+  1. Actions in `crates/byron-app/src/actions_*.rs`, registered in
+     `actions.rs`: a dry run for every write, idempotent, errors with a
+     next step, Author-only where the data is the author's. Tests in
+     `crates/byron-app/tests/actions.rs`, and add any new read tool to the
+     reader sweep in `no_tool_returns_canon_or_prose_past_the_sessions_scope`.
+  2. A model in `crates/byron-app/src/workspace.rs` that calls
+     `panel_action` (never the store), with tests in `tests/workspace.rs`.
+  3. The panel in `app/ui/app.slint` and its wiring in `app/src/main.rs`;
+     buttons call the model. A button that acts on the editor's selection
+     reads it from the editor, and the self-test goes through the same
+     function.
+  4. Self-test steps in `app/src/selftest.rs` named by journey id, driven
+     with real key events where the journey is a keyboard one.
+  5. `docs/agents.md`, `docs/slint-port.md` and this file.
+- **Gates before a merge:** `cargo fmt --all -- --check`, `cargo test
+  --workspace --locked`, `cargo clippy --workspace --all-targets --locked
+  -- -D warnings`; in `app/`: `cargo fmt -- --check`, `cargo clippy
+  --locked -- -D warnings`, `cargo build`; then `byron-studio --selftest
+  <empty dir>` with `BYRON_CLI` set to the built `byron`. With a Housecat
+  build: `HOUSECAT_HEADLESS=... cargo test -p byron-cli --test
+  cross_app_mcp --locked -- --ignored`. Run app clippy before committing:
+  it has caught things the build did not.
+- **After a panel that adds text entry or new controls,** run the real
+  IME check (Google and `-JapaneseIme Microsoft`) and the NVDA steps, one
+  at a time on a quiet machine; commands are in `app/checks/README.md`.
+  They were last run on the `72e41e1` re-pin, before the notebook and the
+  Canon changes, which both added text fields. **They are due.** Use a
+  copy of the harness exported from jethaForge main (`git archive
+  origin/main tools/ui-harness`), because the shared jethaForge working
+  tree is often on another lane's branch.
+- **Tooling quirks:** keep build output on D: (the untracked
+  `.cargo/config.toml` files do that); a bash heredoc that contains an
+  apostrophe fails, so write patch scripts to a file first; `cargo fmt`
+  reflows code, so check text anchors against the formatted file; long
+  commands get moved to the background, so write results to a file and
+  wait for the completion notice.
+- **Open with other lanes:** nothing is blocking. Housecat's CI job
+  `cross-app` pins Byron `e9f34fd` and was reported green on Linux.
+  jethaForge said the next shell change lets shortcuts work with nothing
+  focused; it is in `72e41e1`, and the re-focus on every panel change in
+  `app/ui/app.slint` was left as it is.
+- **With Jetha:** `xvfb` and `gnome-keyring` on the CI runner. Linux CI
+  has never passed, and self-test steps 27 to 43 have not run on Linux.
+- **Known gaps to pick up when in the area:** Desk, Checkpoints, Kits and
+  Returns still call workspace methods, not actions; markers, notes and
+  names cannot be edited or deleted; the marker bar has no thread or fact
+  picker; a name has no known-until field on the panel; the action form
+  is plain text fields with a JSON result; issues were not triaged
+  against the work merged since #111.
+
 **Resumed 2026-11-24.** `app/` is pinned to jethaForge `72e41e1` and Slint
 `688a805`. Checked on that pin, Windows debug: build, clippy and fmt
 clean; self-test 27 of 27 journeys, 38 of 38 steps; real Japanese IME 23
