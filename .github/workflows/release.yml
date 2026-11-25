@@ -1,0 +1,190 @@
+name: Release builds
+
+# A tag builds Byron for Linux and Windows, runs the self-test on what was
+# built, and attaches the files to a draft release. Run by hand
+# (workflow_dispatch), or on a pull request that changes the release files,
+# it builds and self-tests without releasing and keeps the files as
+# workflow artifacts.
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - installer/**
+      - scripts/build-msi.sh
+      - scripts/selftest-artifact.sh
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The repository's own self-hosted runner, as CI uses.
+          - name: Linux
+            runner: [self-hosted, Linux, X64]
+            archive: tar.gz
+          # A hosted runner: there is no Windows runner of our own. If the
+          # hosted quota is exhausted this leg queues; it never falls back
+          # to Linux.
+          - name: Windows
+            runner: windows-latest
+            archive: zip
+    env:
+      # Kept beside the checkout on the self-hosted runner, like CI's, so a
+      # release build reuses its own cache and not CI's.
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../cargo-target-release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Use this repository's own toolchain directory (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "RUSTUP_HOME=$GITHUB_WORKSPACE/../rustup-home" >> "$GITHUB_ENV"
+      - name: The Linux runner can build and show a Slint window
+        if: runner.os == 'Linux'
+        run: |
+          missing=0
+          for tool in xvfb-run pkg-config; do
+            command -v "$tool" >/dev/null || { echo "::error::$tool is not installed on the runner (packages: xvfb, pkg-config)"; missing=1; }
+          done
+          for lib in fontconfig xkbcommon; do
+            pkg-config --exists "$lib" || { echo "::error::the $lib development files are not installed (packages: libfontconfig1-dev, libxkbcommon-dev)"; missing=1; }
+          done
+          exit $missing
+      - name: Authenticate private shared-stack dependency
+        shell: bash
+        env:
+          BYRON_SHARED_STACK_READ_TOKEN: ${{ secrets.BYRON_SHARED_STACK_READ_TOKEN }}
+          BYRON_SHARED_STACK_DEPLOY_KEY: ${{ secrets.BYRON_SHARED_STACK_DEPLOY_KEY }}
+        run: bash scripts/configure-shared-stack-auth.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The tag matches the application versions
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          want="${RELEASE_TAG#v}"
+          for manifest in app/Cargo.toml crates/byron-cli/Cargo.toml; do
+            have=$(sed -n 's/^version = "\(.*\)"/\1/p' "$manifest" | head -1)
+            if [ "$have" != "$want" ]; then
+              echo "::error::$manifest is version $have; the tag says $want"
+              exit 1
+            fi
+          done
+      - name: Build the desktop app and the command line
+        shell: bash
+        run: |
+          cargo build --release --locked --manifest-path app/Cargo.toml
+          cargo build --release --locked -p byron-cli
+      - name: Package
+        shell: bash
+        env:
+          LABEL: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.sha) }}
+        run: |
+          rm -rf dist-release
+          name="byron-$LABEL-${{ matrix.name }}"
+          mkdir -p "dist-release/$name"
+          ext=""
+          if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+          cp "$CARGO_TARGET_DIR/release/byron-studio$ext" "dist-release/$name/"
+          cp "$CARGO_TARGET_DIR/release/byron$ext" "dist-release/$name/"
+          cp README.md "dist-release/$name/"
+          cd dist-release
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a -tzip "$name.zip" "$name" >/dev/null
+            archive="$name.zip"
+          else
+            tar -czf "$name.tar.gz" "$name"
+            archive="$name.tar.gz"
+          fi
+          sha256sum "$archive" > "checksums-${{ matrix.name }}.txt"
+          echo "NAME=$name" >> "$GITHUB_ENV"
+          echo "ARCHIVE=dist-release/$archive" >> "$GITHUB_ENV"
+      # The self-test runs on the archive as a user gets it: unpacked into
+      # an empty folder, not from the build tree.
+      - name: Self-test the archive
+        shell: bash
+        run: |
+          unpacked="$RUNNER_TEMP/byron-unpacked"
+          rm -rf "$unpacked" && mkdir -p "$unpacked"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z x "$ARCHIVE" -o"$unpacked" >/dev/null
+          else
+            tar -xzf "$ARCHIVE" -C "$unpacked"
+          fi
+          bash scripts/selftest-artifact.sh "$unpacked/$NAME" "$RUNNER_TEMP/byron-selftest-archive"
+      - name: Build the Windows installer
+        # Not for prerelease tags: Windows Installer versions are numbers,
+        # so an rc and its release would share a version.
+        if: runner.os == 'Windows' && !(startsWith(github.ref, 'refs/tags/') && contains(github.ref_name, '-'))
+        shell: bash
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          export PATH="$PATH:$USERPROFILE/.dotnet/tools"
+          msi="dist-release/$NAME-x64.msi"
+          bash scripts/build-msi.sh "$CARGO_TARGET_DIR/release/byron-studio.exe" "$CARGO_TARGET_DIR/release/byron.exe" "$msi"
+          (cd dist-release && sha256sum "${msi##*/}" >> "checksums-${{ matrix.name }}.txt")
+          echo "INSTALLER=$msi" >> "$GITHUB_ENV"
+      # Install the MSI into a scratch folder, run the self-test from what
+      # it installed, then uninstall it and check that it removed itself.
+      - name: Install the MSI
+        if: env.INSTALLER != ''
+        shell: pwsh
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'byron-installed'
+          $msi = (Resolve-Path $env:INSTALLER).Path
+          $log = Join-Path $env:RUNNER_TEMP 'install.log'
+          $install = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/i', "`"$msi`"", '/qn', "INSTALLFOLDER=`"$folder`"", '/l*v', "`"$log`"")
+          if ($install.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "msiexec /i exited $($install.ExitCode)" }
+          "INSTALLED=$($folder.Replace([char]92, [char]47))" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Self-test the installed app
+        if: env.INSTALLED != ''
+        shell: bash
+        run: bash scripts/selftest-artifact.sh "$INSTALLED" "$RUNNER_TEMP/byron-selftest-installed"
+      - name: Uninstall, and nothing is left behind
+        if: always() && env.INSTALLED != ''
+        shell: pwsh
+        run: |
+          $msi = (Resolve-Path $env:INSTALLER).Path
+          $remove = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @('/x', "`"$msi`"", '/qn')
+          if ($remove.ExitCode -ne 0) { throw "msiexec /x exited $($remove.ExitCode)" }
+          if (Test-Path (Join-Path $env:INSTALLED 'byron-studio.exe')) { throw 'the uninstall left byron-studio.exe behind' }
+      - name: Keep the files (manual and pull request runs)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: byron-${{ matrix.name }}
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ env.INSTALLER }}
+            dist-release/checksums-${{ matrix.name }}.txt
+          retention-days: 14
+      - name: Attach to the draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Byron ${{ github.ref_name }}
+          body: The desktop app (byron-studio) and the command line and MCP server (byron), with SHA-256 checksums, and for stable tags a per-user Windows installer (.msi). Each was self-tested as built. Review docs/releasing.md before publishing.
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            ${{ env.ARCHIVE }}
+            ${{ env.INSTALLER }}
+            dist-release/checksums-${{ matrix.name }}.txt
