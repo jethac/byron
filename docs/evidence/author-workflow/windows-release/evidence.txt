@@ -1,0 +1,13 @@
+byron-studio 0.1.0 (release build), windows x86_64
+reference files before the fork: 2
+Unicode scene: 109 bytes, 86 chars, identical in the editor and on disk
+kit-1 (translator, through chapter 1): 12 files
+kit diff: ~ prose  prose/book-01/ch-000001/scene-0001.md
+published: markdown 203698a2be81cafd       166 prose/book-01/ch-000002/scene-0001.md, c525c04b50ba43d7       225 prose/book-01/ch-000001/scene-0001.md
+published: html 0ad767bea78c7597       691 manuscript.html
+published: docx a95bcba636f17868      4624 manuscript.docx
+restore: the copy holds the first checkpoint; the project keeps its later text
+reference unchanged:
+4f5afb4aa65ae9eb    253952 canon.db
+b49976e02412beec        99 byron.json
+

@@ -1,0 +1,15 @@
+byron-studio author workflow (#92): 12 steps
+ok     1. the reference project holds two scenes: 2 scenes
+ok     2. source canon is recorded with citations: 2 cited facts
+ok     3. the reference is closed and its files are fingerprinted: 2 files
+ok     4. the fix-it fork remembers its source and copies its canon: The Fix (Fix-it fiction), fix-it of The Source
+ok     5. Unicode prose survives save, close and reopen byte for byte: 109 bytes round-tripped
+ok     6. a changed fact is reviewed against its source and decided with a reason: Mira · rank · cadet -> Mira · rank · captain; Intentional: The premise of the fix-it.
+ok     7. a private note goes into the notebook: kept
+ok     8. a translator kit through chapter 1 holds that chapter only, and nothing private: 12 files; nothing past chapter 1 or private
+ok     9. after an edit a second kit differs from the first by that scene only: ~ prose  prose/book-01/ch-000001/scene-0001.md
+ok    10. Markdown, HTML and DOCX are published: 3 formats
+ok    11. the first checkpoint is restored into a new copy; the project keeps its later text: copy holds the old quay; the project keeps the new
+ok    12. the reference's files are exactly as they were before the fork: 2 files identical
+
+the author workflow passed: 12 of 12 steps
