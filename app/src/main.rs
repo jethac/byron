@@ -214,6 +214,7 @@ impl App {
         self.sync_returns(&ws);
         self.sync_action(&ws);
         self.sync_ledger(&ws);
+        self.sync_assist(&ws);
         self.sync_markers(&ws);
         self.sync_names(&ws);
         self.sync_plan(&ws);
@@ -569,6 +570,186 @@ impl App {
             .unwrap_or_default();
         w.set_ledger_error(error.into());
         w.set_ledger_next(next.into());
+    }
+
+    /// The Assist panel, from the workspace's one request.
+    fn sync_assist(&self, ws: &Workspace) {
+        let w = &self.window;
+        let assist = ws.assist();
+        let scene = ws.desk().active_scene.clone();
+        let label = match scene
+            .as_deref()
+            .and_then(|id| ws.scenes().into_iter().find(|s| s.id == id))
+        {
+            Some(scene) => format!(
+                "Scene {} \u{201c}{}\u{201d}: its saved text is what is sent, never an unsaved draft.",
+                scene.position, scene.title
+            ),
+            None => "Open a scene on the Desk first.".to_string(),
+        };
+        w.set_assist_scene_label(label.into());
+        let preview = assist.preview.as_ref().map(|p| &p["preview"]);
+        w.set_assist_previewed(preview.is_some());
+        if let Some(preview) = preview {
+            w.set_assist_config(
+                format!(
+                    "{} at {}, model {}, up to {} tokens back",
+                    preview["provider"].as_str().unwrap_or_default(),
+                    preview["endpoint"].as_str().unwrap_or_default(),
+                    preview["model"].as_str().unwrap_or_default(),
+                    preview["budget_tokens"]
+                )
+                .into(),
+            );
+            let items: Vec<SharedString> = preview["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    format!(
+                        "{} ({} characters): {}",
+                        item["label"].as_str().unwrap_or_default(),
+                        item["characters"],
+                        item["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(160)
+                            .collect::<String>()
+                    )
+                    .into()
+                })
+                .collect();
+            w.set_assist_items(ModelRc::new(VecModel::from(items)));
+            w.set_assist_estimate(
+                format!(
+                    "{} characters in all, about {} tokens.",
+                    preview["characters"], preview["estimated_tokens"]
+                )
+                .into(),
+            );
+            let messages: Vec<String> = preview["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|m| {
+                    format!(
+                        "[{}]\n{}",
+                        m["role"].as_str().unwrap_or_default(),
+                        m["content"].as_str().unwrap_or_default()
+                    )
+                })
+                .collect();
+            w.set_assist_messages(messages.join("\n\n").into());
+        }
+        w.set_assist_sending(assist.sending.is_some());
+        let response = assist.response.as_ref();
+        w.set_assist_answered(response.is_some());
+        if let Some(response) = response {
+            let text = response["text"].as_str().unwrap_or_default();
+            // The scratch text is the author's to edit: it is set only when
+            // a new answer arrives.
+            if w.get_assist_response_for() != response["request_id"].to_string() {
+                w.set_assist_response(text.into());
+                w.set_assist_response_for(response["request_id"].to_string().into());
+            }
+            let suggestions: Vec<AssistSuggestion> = response["suggestions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| {
+                    let index = s["index"].as_u64().unwrap_or_default() as usize;
+                    let name = |key: &str, fallback: &serde_json::Value| -> String {
+                        s[key]
+                            .as_str()
+                            .map(str::to_string)
+                            .unwrap_or_else(|| fallback.to_string())
+                    };
+                    AssistSuggestion {
+                        index: index as i32,
+                        text: format!(
+                            "{} · {} · {} (true from {}, revealed at {})",
+                            name("subject_name", &s["subject"]),
+                            s["predicate"].as_str().unwrap_or_default(),
+                            name("object_name", &s["object"]),
+                            s["true_from"].as_str().unwrap_or_default(),
+                            s["revealed_at"].as_str().unwrap_or_default()
+                        )
+                        .into(),
+                        acceptable: s["acceptable"] == serde_json::Value::Bool(true),
+                        accepted: assist.accepted.contains(&index),
+                    }
+                })
+                .collect();
+            w.set_assist_suggestions(ModelRc::new(VecModel::from(suggestions)));
+        } else {
+            w.set_assist_suggestions(ModelRc::default());
+        }
+        w.set_assist_can_keep(
+            response.is_some_and(|r| r["sent"] == serde_json::Value::Bool(true))
+                && assist.operation != "extract",
+        );
+        w.set_assist_kept(assist.kept);
+        let (error, next) = assist
+            .error
+            .as_ref()
+            .map(|e| (e.message.clone(), e.next.clone()))
+            .unwrap_or_default();
+        w.set_assist_error(error.into());
+        w.set_assist_next(next.into());
+    }
+
+    /// Ask from where the Desk is, unless the author has typed a point.
+    fn prefill_assist(&self) {
+        if self.window.get_assist_at() != "" {
+            return;
+        }
+        let ws = self.workspace.borrow();
+        let at = ws
+            .desk()
+            .active_scene
+            .as_deref()
+            .and_then(|id| ws.scenes().into_iter().find(|s| s.id == id))
+            .map(|scene| scene.position.to_string())
+            .unwrap_or_else(|| "1.1.1".to_string());
+        self.window.set_assist_at(at.into());
+    }
+
+    /// Send the previewed request on a thread of its own, so the window
+    /// stays live while the model answers.
+    fn assist_send(&self) {
+        let job = self.workspace.borrow_mut().assist_send();
+        self.sync();
+        let job = match job {
+            Ok(job) => job,
+            Err(refused) => {
+                self.workspace.borrow_mut().assist_finished_refusal(refused);
+                self.sync();
+                return;
+            }
+        };
+        self.window
+            .set_announce("Sent. Waiting for the model.".into());
+        std::thread::spawn(move || {
+            let result = job.run();
+            let _ = slint::invoke_from_event_loop(move || {
+                with_app(|app| {
+                    let announce = match &result {
+                        Ok(done) if done["suggestions"].is_array() => format!(
+                            "{} suggested fact(s) came back.",
+                            done["suggestions"]
+                                .as_array()
+                                .map(Vec::len)
+                                .unwrap_or_default()
+                        ),
+                        Ok(_) => "The answer came back.".to_string(),
+                        Err(refused) => format!("{} {}", refused.message, refused.next),
+                    };
+                    app.act(|ws| ws.assist_finished(result));
+                    app.window.set_announce(announce.into());
+                })
+            });
+        });
     }
 
     /// Fill the Ledger's edit form from the selected idea or thread, with a
@@ -1205,7 +1386,7 @@ impl App {
         w.set_action_name(spec.name.into());
         w.set_action_title(spec.title.into());
         w.set_action_description(spec.description.into());
-        w.set_action_writes(spec.writes);
+        w.set_action_writes(spec.previews());
         let outcome = ws.last_action().filter(|last| last.name == spec.name);
         w.set_action_ran(outcome.is_some());
         let (result, error, next) = match outcome.map(|last| &last.result) {
@@ -1896,6 +2077,16 @@ fn commands() -> Rc<Commands> {
             },
         ),
         action(
+            "go.assist",
+            "Show Assist: ask, critique, suggest facts",
+            Some("Ctrl Shift A"),
+            "Go",
+            |app| {
+                app.prefill_assist();
+                app.show_view("assist");
+            },
+        ),
+        action(
             "go.ledger",
             "Show the Ledger: ideas and threads",
             Some("Ctrl 6"),
@@ -2406,6 +2597,62 @@ fn wire(app: &Rc<App>) {
             };
             let links: Vec<SelectOption> = current.iter().filter(|l| l.value != id).collect();
             set_plan_links(w, &kind, links);
+        })
+    });
+
+    w.on_assist_preview(|operation, question, at| {
+        with_app(|app| {
+            let args = match operation.as_str() {
+                "ask" => serde_json::json!({ "question": question.as_str(), "at": at.as_str() }),
+                _ => {
+                    let scene = app
+                        .workspace
+                        .borrow()
+                        .desk()
+                        .active_scene
+                        .clone()
+                        .unwrap_or_default();
+                    serde_json::json!({ "scene": scene })
+                }
+            };
+            let result = app.workspace.borrow_mut().assist_preview(&operation, args);
+            app.sync();
+            let announce = match result {
+                Ok(()) => "Preview ready: check what would be sent, then Send.".to_string(),
+                Err(refused) => format!("{} {}", refused.message, refused.next),
+            };
+            app.window.set_announce(announce.into());
+        })
+    });
+    w.on_assist_send(|| with_app(|app| app.assist_send()));
+    w.on_assist_cancel(|| {
+        with_app(|app| {
+            app.act(|ws| {
+                ws.assist_cancel();
+            });
+            app.window.set_announce("Cancelled.".into());
+        })
+    });
+    w.on_assist_keep(|text| {
+        with_app(|app| {
+            let result = app.workspace.borrow_mut().assist_keep(text.as_str());
+            app.sync();
+            if result.is_ok() {
+                app.window.set_announce("Kept in the notebook.".into());
+            }
+        })
+    });
+    w.on_assist_accept(|index| {
+        with_app(|app| {
+            let result = app
+                .workspace
+                .borrow_mut()
+                .assist_accept(index.max(0) as usize);
+            app.sync();
+            if result.is_ok() {
+                app.window
+                    .set_announce("Recorded as a proposed fact.".into());
+            }
         })
     });
 
@@ -2927,6 +3174,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
         None => byron_app::provider::ProviderState::new(settings_dir()),
     };
+    let mut workspace = Workspace::new(journal);
+    workspace.set_provider(&provider);
     let settings = byron_app::settings::Settings::new(provider);
 
     let window = AppWindow::new()?;
@@ -2941,7 +3190,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.set_theme_choice(if dark { "dark" } else { "light" }.into());
     let app = Rc::new(App {
         window,
-        workspace: RefCell::new(Workspace::new(journal)),
+        workspace: RefCell::new(workspace),
         toasts,
         journal_timer: Timer::default(),
         settings: RefCell::new(settings),
@@ -3043,23 +3292,8 @@ fn set_plan_links(w: &AppWindow, kind: &str, links: Vec<SelectOption>) {
     }
 }
 
-/// Where Byron keeps its machine settings: the folder the former Tauri build used
-/// (`com.jethac.byron` under the platform's config folder).
 fn settings_dir() -> std::path::PathBuf {
-    let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(std::path::PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME")
-            .map(|home| std::path::PathBuf::from(home).join("Library/Application Support"))
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
-            })
-    };
-    base.unwrap_or_else(std::env::temp_dir)
-        .join("com.jethac.byron")
+    byron_app::settings::default_dir()
 }
 
 fn clear_voice_form(w: &AppWindow) {

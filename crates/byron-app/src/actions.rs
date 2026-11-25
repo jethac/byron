@@ -22,6 +22,7 @@
 
 use std::path::Path;
 
+use crate::actions_assist as assist;
 use crate::actions_checks as c;
 use crate::actions_here as h;
 use crate::actions_lines as sl;
@@ -96,11 +97,26 @@ pub struct ActionSpec {
     run: fn(&AgentSession, &Map<String, Value>, bool) -> ActionResult,
 }
 
+impl ActionSpec {
+    /// Whether a caller can preview it: every write, and every action that
+    /// sends something out only after an approved preview.
+    pub fn previews(&self) -> bool {
+        self.writes || self.params.iter().any(|p| p.name == "approval")
+    }
+}
+
 /// One caller's view of one project: the project, and the scope everything
 /// it reads is filtered through.
 pub struct AgentSession {
     pub(crate) project: StudioProject,
     scope: Scope,
+    /// The machine's model settings, for the assistance actions. A session
+    /// without them refuses those actions and runs every other one.
+    provider: std::sync::OnceLock<Option<crate::provider::ProviderState>>,
+    /// Where to read them from on first use, for a session that was not
+    /// given them: nothing reads the settings until an assistance action
+    /// needs them.
+    provider_loader: Option<fn() -> crate::provider::ProviderState>,
 }
 
 impl AgentSession {
@@ -112,7 +128,38 @@ impl AgentSession {
                 "Pass the folder that contains byron.json, or create a project first with `byron init`.",
             )
         })?;
-        Ok(Self { project, scope })
+        Ok(Self {
+            project,
+            scope,
+            provider: std::sync::OnceLock::new(),
+            provider_loader: None,
+        })
+    }
+
+    /// Give the session the machine's model settings, so the assistance
+    /// actions can preview and send requests. The scope is unchanged: what
+    /// a request carries is still only what this session can see.
+    pub fn with_provider(self, provider: &crate::provider::ProviderState) -> Self {
+        let _ = self
+            .provider
+            .set(Some(crate::provider::ProviderState(std::sync::Arc::clone(
+                &provider.0,
+            ))));
+        self
+    }
+
+    /// Read the machine's model settings with `load`, but only when an
+    /// assistance action first needs them.
+    pub fn with_provider_loader(mut self, load: fn() -> crate::provider::ProviderState) -> Self {
+        self.provider_loader = Some(load);
+        self
+    }
+
+    /// The model settings, loading them on first use.
+    pub(crate) fn provider(&self) -> Option<&crate::provider::ProviderState> {
+        self.provider
+            .get_or_init(|| self.provider_loader.map(|load| load()))
+            .as_ref()
     }
 
     /// An Author session over a project that is already open. The desktop
@@ -122,6 +169,8 @@ impl AgentSession {
         Self {
             project,
             scope: Scope::Author,
+            provider: std::sync::OnceLock::new(),
+            provider_loader: None,
         }
     }
 
@@ -961,6 +1010,75 @@ static REGISTRY: &[ActionSpec] = &[
         run: t::thread_drop,
     },
     ActionSpec {
+        name: "assist_ask",
+        title: "Ask a model about the canon",
+        journey: "B-23",
+        description: "Ask a question of the canon as it stands at a point in the story. Only facts this session can see, revealed by then, are sent, and the answer cites them. With no fact established there, it says so without calling a model. A dry run shows every item that would be sent, the provider and the model; sending needs that preview's approval.",
+        params: &[
+            ParamSpec { name: "question", kind: ParamKind::String, required: true, help: "The question, in a line." },
+            ParamSpec { name: "at", kind: ParamKind::String, required: true, help: "The point it is asked from (book.chapter.scene). Nothing revealed later is sent." },
+            ParamSpec { name: "approval", kind: ParamKind::String, required: false, help: "The approval a dry run returned. Required to send." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Makes a retried send safe: the same key is never sent twice." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: assist::assist_ask,
+    },
+    ActionSpec {
+        name: "assist_critique",
+        title: "Have a model critique a scene",
+        journey: "B-39",
+        description: "Send one scene's saved text (never an unsaved draft) for critique, with the author's continuity findings for it in an Author session. The critique is returned, not written anywhere. A dry run shows what would be sent; sending needs its approval.",
+        params: &[
+            ParamSpec { name: "scene", kind: ParamKind::String, required: true, help: "The scene: its id or its position (book.chapter.scene)." },
+            ParamSpec { name: "approval", kind: ParamKind::String, required: false, help: "The approval a dry run returned. Required to send." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Makes a retried send safe: the same key is never sent twice." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: assist::assist_critique,
+    },
+    ActionSpec {
+        name: "assist_extract",
+        title: "Extract facts from a scene with a model",
+        journey: "B-24",
+        description: "Send one scene's saved text and the project's entities, and get back suggested facts. Nothing enters canon until each is accepted with assist_accept. A dry run shows what would be sent; sending needs its approval. Author sessions only.",
+        params: &[
+            ParamSpec { name: "scene", kind: ParamKind::String, required: true, help: "The scene: its id or its position (book.chapter.scene)." },
+            ParamSpec { name: "approval", kind: ParamKind::String, required: false, help: "The approval a dry run returned. Required to send." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Makes a retried send safe: the same key is never sent twice." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: assist::assist_extract,
+    },
+    ActionSpec {
+        name: "assist_accept",
+        title: "Accept an extracted fact",
+        journey: "B-24",
+        description: "Record one suggestion from an extraction as a proposed fact, with the model as its provenance. The scene must still be the text that was sent. Accepting the same suggestion again changes nothing. Author sessions only.",
+        params: &[
+            ParamSpec { name: "request_id", kind: ParamKind::String, required: true, help: "The request_id assist_extract returned." },
+            ParamSpec { name: "index", kind: ParamKind::Integer, required: true, help: "The suggestion's index." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: assist::assist_accept,
+    },
+    ActionSpec {
+        name: "assist_keep",
+        title: "Keep a model's response in the notebook",
+        journey: "B-39",
+        description: "Keep an answer or critique, as edited, in the author's notebook, which no kit carries. Keeping the same text again changes nothing. Author sessions only.",
+        params: &[
+            ParamSpec { name: "request_id", kind: ParamKind::String, required: true, help: "The request_id the send returned." },
+            ParamSpec { name: "text", kind: ParamKind::String, required: true, help: "What to keep." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: assist::assist_keep,
+    },
+    ActionSpec {
         name: "thread_reopen",
         title: "Reopen a thread",
         journey: "B-30",
@@ -1389,12 +1507,16 @@ pub fn input_schema(action: &ActionSpec) -> Value {
             }),
         );
     }
-    if action.writes {
+    if action.previews() {
         properties.insert(
             "dry_run".to_string(),
             json!({
                 "type": "boolean",
-                "description": "Report what would change and change nothing.",
+                "description": if action.writes {
+                    "Report what would change and change nothing."
+                } else {
+                    "Show exactly what would be sent, and to whom, and send nothing."
+                },
             }),
         );
     }
@@ -1449,7 +1571,7 @@ fn check_arguments<'a>(
     };
     let mut dry_run = false;
     for (key, value) in args {
-        if key == "dry_run" && action.writes {
+        if key == "dry_run" && action.previews() {
             dry_run = value.as_bool().ok_or_else(|| {
                 ActionError::new(
                     "`dry_run` must be true or false.",

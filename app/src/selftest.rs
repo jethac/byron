@@ -185,10 +185,15 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-15"],         // 51 an early name is underlined as it is typed
     &["B-14"],         // 52 the sidebar: who is here, as the reader knows them
     &["B-47"],         // 53 settings: theme, a provider, its key, a role
-    &["B-33"],         // 54 Story Lines: threads across chapters, quiet and shared
-    &["B-49"],         // 55 Story Lines to the other screen, selection shared
-    &["B-02", "B-47"], // 56 the project and the theme are kept for next launch
-    &["B-13"],         // 57 after a crash the project says which scene has a draft
+    &["B-37"],         // 54 Assist: a stand-in model bound to ask, critic, extractor
+    &["B-38", "B-23"], // 55 Assist: a question previewed item by item, nothing sent
+    &["B-23"],         // 56 Assist: sent; the answer kept in the notebook
+    &["B-39"],         // 57 Assist: the saved scene critiqued; nothing written
+    &["B-24"],         // 58 Assist: a suggested fact accepted as proposed
+    &["B-33"],         // 59 Story Lines: threads across chapters, quiet and shared
+    &["B-49"],         // 60 Story Lines to the other screen, selection shared
+    &["B-02", "B-47"], // 61 the project and the theme are kept for next launch
+    &["B-13"],         // 62 after a crash the project says which scene has a draft
 ];
 
 /// One line per journey, for the report and the docs.
@@ -217,6 +222,11 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-47", "Settings and theme"),
     ("B-48", "Keyboard, Japanese input and screen reader"),
     ("B-49", "Dock panels across two screens"),
+    ("B-23", "Ask the canon a question"),
+    ("B-24", "Review extraction proposals"),
+    ("B-37", "Set up models per role"),
+    ("B-38", "See what the model will be sent"),
+    ("B-39", "Continue, rewrite or critique with a model"),
     ("B-14", "Canon at my cursor"),
     ("B-15", "Warn me when a name comes too early"),
     ("B-17", "Plan context on the Desk"),
@@ -232,6 +242,107 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("A-03", "Let an agent work through MCP"),
     ("A-06", "Preview before an agent changes anything"),
 ];
+
+/// A stand-in for an OpenAI-compatible model on a loopback port, so the
+/// Assist steps make real HTTP requests and no live call. It records every
+/// request body; an extraction is answered with a fact about the character
+/// named in the request's entity list.
+struct StandIn {
+    base_url: String,
+    bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+fn stand_in() -> &'static StandIn {
+    static STAND_IN: std::sync::OnceLock<StandIn> = std::sync::OnceLock::new();
+    STAND_IN.get_or_init(|| {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the stand-in model");
+        let base_url = format!("http://{}/v1", listener.local_addr().expect("its address"));
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&bodies);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    head.push(byte[0]);
+                }
+                let length: usize = String::from_utf8_lossy(&head)
+                    .to_lowercase()
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                let _ = stream.read_exact(&mut body);
+                let body = String::from_utf8_lossy(&body).into_owned();
+                let content = if body.contains("Extract canon facts") {
+                    // `- id: ent_x · kind: character · name: Mira`
+                    let id = body
+                        .split("- id: ")
+                        .skip(1)
+                        .find(|rest| rest.contains("kind: character"))
+                        .and_then(|rest| rest.split_whitespace().next())
+                        .unwrap_or("ent_unknown")
+                        .to_string();
+                    serde_json::json!({"facts": [{
+                        "subject": id,
+                        "predicate": "keeps_watch_on",
+                        "object": {"literal": "the bridge"},
+                        "true_from": "1.1.1",
+                        "revealed_at": "1.1.1"
+                    }]})
+                    .to_string()
+                } else if body.contains("Critique this scene") {
+                    "SELFTEST-CRITIQUE Tighten the second paragraph.".to_string()
+                } else {
+                    "SELFTEST-ANSWER She is a cadet [1].".to_string()
+                };
+                seen.lock().expect("bodies").push(body);
+                let answer = serde_json::json!({
+                    "choices": [{"message": {"role": "assistant", "content": content}}],
+                    "model": "standin-model",
+                })
+                .to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+            }
+        });
+        StandIn { base_url, bodies }
+    })
+}
+
+fn stand_in_bodies() -> Vec<String> {
+    stand_in().bodies.lock().expect("bodies").clone()
+}
+
+/// Show Assist as Ctrl+Shift+A does.
+fn show_assist(app: &App) {
+    if app.window.get_view() != "assist" {
+        for (pressed, text) in [
+            (true, SharedString::from(slint::platform::Key::Control)),
+            (true, SharedString::from(slint::platform::Key::Shift)),
+            (true, SharedString::from("A")),
+            (false, SharedString::from("A")),
+            (false, SharedString::from(slint::platform::Key::Shift)),
+            (false, SharedString::from(slint::platform::Key::Control)),
+        ] {
+            let event = if pressed {
+                WindowEvent::KeyPressed { text }
+            } else {
+                WindowEvent::KeyReleased { text }
+            };
+            app.window.window().dispatch_event(event);
+        }
+    }
+}
 
 const STEPS: &[Step] = &[
     ("launcher is shown with no project", |app, _| {
@@ -3069,6 +3180,240 @@ const STEPS: &[Step] = &[
                 format!("the roles read {lines:?}"),
             )?;
             Ok(format!("{}; {}", row.detail, lines[0]))
+        },
+    ),
+    (
+        "Assist: a stand-in model is set up in Settings and bound to ask, critique and extraction",
+        |app, _| {
+            let w = &app.window;
+            w.set_provider_name("standin".into());
+            w.set_provider_url(stand_in().base_url.as_str().into());
+            w.set_provider_model("standin-model".into());
+            w.set_provider_key_name("".into());
+            w.invoke_save_provider();
+            check(
+                w.get_settings_error() == "",
+                format!("the stand-in was refused: {}", w.get_settings_error()),
+            )?;
+            for role in ["ask", "critic", "extractor"] {
+                w.set_bind_role(role.into());
+                w.set_bind_provider("standin".into());
+                w.set_bind_budget("256".into());
+                w.invoke_bind_role_to_provider();
+                check(
+                    w.get_settings_error() == "",
+                    format!("{role} was refused: {}", w.get_settings_error()),
+                )?;
+            }
+            let lines: Vec<String> = w
+                .get_binding_lines()
+                .iter()
+                .map(|l| l.to_string())
+                .collect();
+            check(
+                ["ask", "critic", "extractor"].iter().all(|role| {
+                    lines
+                        .iter()
+                        .any(|l| l.starts_with(&format!("{role}: standin")))
+                }),
+                format!("the roles read {lines:?}"),
+            )?;
+            Ok(lines.join("; "))
+        },
+    ),
+    (
+        "Assist: Ctrl+Shift+A; a question is previewed item by item, and nothing is sent",
+        |app, _| {
+            show_assist(app);
+            let w = &app.window;
+            check(
+                w.get_view() == "assist",
+                format!("{WAIT}Ctrl+Shift+A did not show Assist"),
+            )?;
+            w.set_assist_operation("ask".into());
+            w.set_assist_question("What is Mira's rank?".into());
+            // Everything revealed anywhere in the story so far.
+            w.set_assist_at("1.99.1".into());
+            w.invoke_assist_preview("ask".into(), w.get_assist_question(), w.get_assist_at());
+            check(
+                w.get_assist_previewed(),
+                format!(
+                    "no preview: {} {}",
+                    w.get_assist_error(),
+                    w.get_assist_next()
+                ),
+            )?;
+            check(
+                w.get_assist_config()
+                    .starts_with("standin at http://127.0.0.1:"),
+                format!("it would go to {}", w.get_assist_config()),
+            )?;
+            let items: Vec<String> = w.get_assist_items().iter().map(|i| i.to_string()).collect();
+            check(
+                items.iter().any(|i| i.starts_with("Fact 1"))
+                    && items.iter().any(|i| i.starts_with("Question")),
+                format!("the items are {items:?}"),
+            )?;
+            check(
+                w.get_assist_messages()
+                    .contains("Question: What is Mira's rank?"),
+                "the messages are not shown",
+            )?;
+            check(stand_in_bodies().is_empty(), "a preview sent something")?;
+            Ok(format!(
+                "{} items; {}",
+                items.len(),
+                w.get_assist_estimate()
+            ))
+        },
+    ),
+    (
+        "Assist: Send; the answer arrives while the window stays live, and is kept in the notebook",
+        |app, _| {
+            let w = &app.window;
+            if !w.get_assist_sending() && !w.get_assist_answered() {
+                w.invoke_assist_send();
+                return Err(format!("{WAIT}sent; waiting for the stand-in"));
+            }
+            check(w.get_assist_answered(), format!("{WAIT}no answer yet"))?;
+            check(
+                w.get_assist_response() == "SELFTEST-ANSWER She is a cadet [1].",
+                format!(
+                    "the answer reads {:?} {}",
+                    w.get_assist_response(),
+                    w.get_assist_error()
+                ),
+            )?;
+            let bodies = stand_in_bodies();
+            check(
+                bodies.len() == 1,
+                format!("{} requests reached the model", bodies.len()),
+            )?;
+            let sent: serde_json::Value =
+                serde_json::from_str(&bodies[0]).map_err(|e| e.to_string())?;
+            check(
+                sent["messages"][1]["content"]
+                    .as_str()
+                    .is_some_and(|c| w.get_assist_messages().contains(c)),
+                "what was sent is not what was previewed",
+            )?;
+            if !w.get_assist_kept() {
+                w.invoke_assist_keep(w.get_assist_response());
+            }
+            check(
+                w.get_assist_kept(),
+                format!("not kept: {}", w.get_assist_error()),
+            )?;
+            check(
+                app.workspace
+                    .borrow()
+                    .notebook()
+                    .notes
+                    .iter()
+                    .any(|n| n.body == "SELFTEST-ANSWER She is a cadet [1]."),
+                "the notebook does not hold the answer",
+            )?;
+            Ok("answered; kept in the notebook".into())
+        },
+    ),
+    (
+        "Assist: the scene on the Desk is critiqued from its saved text, and nothing is written",
+        |app, _| {
+            let w = &app.window;
+            if w.get_assist_operation() != "critique" {
+                let id = w.get_scenes().row_data(0).ok_or("no scene")?.id;
+                w.invoke_select_scene(id);
+                show_assist(app);
+                w.set_assist_operation("critique".into());
+                w.invoke_assist_preview("critique".into(), "".into(), "".into());
+                check(
+                    w.get_assist_previewed(),
+                    format!(
+                        "no preview: {} {}",
+                        w.get_assist_error(),
+                        w.get_assist_next()
+                    ),
+                )?;
+                check(
+                    w.get_assist_messages()
+                        .contains(app.workspace.borrow().desk().saved_text.as_str()),
+                    "the preview does not hold the saved scene",
+                )?;
+                w.invoke_assist_send();
+                return Err(format!("{WAIT}sent; waiting for the critique"));
+            }
+            check(
+                w.get_assist_response() == "SELFTEST-CRITIQUE Tighten the second paragraph.",
+                format!("{WAIT}the critique reads {:?}", w.get_assist_response()),
+            )?;
+            check(
+                app.workspace.borrow().desk().save_state == byron_app::workspace::SaveState::Clean
+                    && !app
+                        .workspace
+                        .borrow()
+                        .desk()
+                        .saved_text
+                        .contains("SELFTEST-CRITIQUE"),
+                "the critique reached the scene",
+            )?;
+            Ok(format!("{} requests sent in all", stand_in_bodies().len()))
+        },
+    ),
+    (
+        "Assist: a fact suggested from the scene enters canon only when accepted, as proposed",
+        |app, _| {
+            let w = &app.window;
+            let proposed = |app: &App| {
+                app.workspace
+                    .borrow()
+                    .snapshot()
+                    .map(|s| {
+                        s.facts
+                            .iter()
+                            .filter(|f| f.predicate == "keeps_watch_on")
+                            .map(|f| format!("{:?}", f.confidence))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            };
+            if w.get_assist_operation() != "extract" {
+                w.set_assist_operation("extract".into());
+                w.invoke_assist_preview("extract".into(), "".into(), "".into());
+                check(
+                    w.get_assist_previewed(),
+                    format!(
+                        "no preview: {} {}",
+                        w.get_assist_error(),
+                        w.get_assist_next()
+                    ),
+                )?;
+                w.invoke_assist_send();
+                return Err(format!("{WAIT}sent; waiting for the suggestions"));
+            }
+            let suggestion = w
+                .get_assist_suggestions()
+                .row_data(0)
+                .ok_or(format!("{WAIT}no suggestion yet"))?;
+            check(
+                suggestion.acceptable && !suggestion.accepted,
+                format!("the suggestion: {:?}", suggestion.text),
+            )?;
+            check(
+                proposed(app).is_empty(),
+                "a suggestion entered canon before it was accepted",
+            )?;
+            w.invoke_assist_accept(suggestion.index);
+            check(
+                proposed(app) == ["Proposed"],
+                format!("canon holds {:?}: {}", proposed(app), w.get_assist_error()),
+            )?;
+            check(
+                w.get_assist_suggestions()
+                    .row_data(0)
+                    .is_some_and(|s| s.accepted),
+                "the suggestion is not marked accepted",
+            )?;
+            Ok(suggestion.text.to_string())
         },
     ),
     (

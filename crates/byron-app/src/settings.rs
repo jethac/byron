@@ -25,6 +25,33 @@ pub const ROLES: [(Role, &str); 7] = [
     (Role::Embedder, "embedder"),
 ];
 
+/// Where Byron keeps its machine settings (providers, preferences): the
+/// folder the former Tauri build used, `com.jethac.byron` under the
+/// platform's config folder. The desktop app, `byron do` and `byron mcp`
+/// share it, so a provider set up in the app is the one the command line
+/// uses.
+pub fn default_dir() -> std::path::PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(std::path::PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME")
+            .map(|home| std::path::PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+            })
+    };
+    base.unwrap_or_else(std::env::temp_dir)
+        .join("com.jethac.byron")
+}
+
+/// The machine's model settings, with keys in the OS keychain.
+pub fn machine_provider() -> ProviderState {
+    ProviderState::new(default_dir())
+}
+
 pub fn role_from(word: &str) -> Option<Role> {
     ROLES.iter().find(|(_, w)| *w == word).map(|(r, _)| *r)
 }

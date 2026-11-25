@@ -55,6 +55,17 @@ impl StudioState {
         name: &str,
         args: &serde_json::Value,
     ) -> Result<serde_json::Value, crate::actions::ActionError> {
+        self.author_action_with(name, args, None)
+    }
+
+    /// [`Self::author_action`], with the machine's model settings for the
+    /// assistance actions.
+    pub fn author_action_with(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+        provider: Option<&crate::provider::ProviderState>,
+    ) -> Result<serde_json::Value, crate::actions::ActionError> {
         use crate::actions::{self, ActionError, AgentSession};
         let mut guard = self.0.lock().map_err(|_| {
             ActionError::new(
@@ -68,7 +79,10 @@ impl StudioState {
                 "Open or create a project first.",
             ));
         };
-        let session = AgentSession::author(project);
+        let mut session = AgentSession::author(project);
+        if let Some(provider) = provider {
+            session = session.with_provider(provider);
+        }
         let result = actions::call(&session, name, args);
         *guard = Some(session.into_project());
         result

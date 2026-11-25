@@ -797,7 +797,7 @@ impl ProviderService {
 
     /// A snapshot of a completed request's identity, for validating a
     /// delayed capture or acceptance.
-    fn executed_identity(
+    pub(crate) fn executed_identity(
         &self,
         request_id: &str,
     ) -> Option<(RequestOrigin, ProviderOperation, Vec<SuggestionPayload>)> {
