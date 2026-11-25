@@ -1476,12 +1476,14 @@ const STEPS: &[Step] = &[
             from_cli == shown,
             format!("the command line said {from_cli}, the window shows {shown}"),
         )?;
-        app.window.invoke_close_action();
+        // The form stays open: the next step's shortcut is pressed over it.
         Ok(format!("identical: {} finding(s)", from_cli["count"]))
     }),
     (
         "Ledger: an idea is caught with Ctrl+6 and Catch idea",
         |app, _| {
+            // Pressed over the form of the action the palette just ran: the
+            // form must hold the focus, or the shell gets no keys at all.
             if app.window.get_view() != "ledger" {
                 press(app, slint::platform::Key::Control, Some('6'));
             }

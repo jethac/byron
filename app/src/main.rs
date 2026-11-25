@@ -1183,7 +1183,11 @@ impl App {
     /// Choose a registry action, as the palette and the Actions menu do.
     pub fn open_action(&self, name: &str) {
         let _ = self.workspace.borrow_mut().open_action(name);
-        self.window.set_view("action".into());
+        // Through `show_view`: the palette that chose the action gives the
+        // focus back to what had it as it closes, which is no longer shown.
+        // Without a focused item the shell gets no keys and every shortcut
+        // is dead until a click.
+        self.show_view("action");
         self.sync();
         self.announce_action();
     }
