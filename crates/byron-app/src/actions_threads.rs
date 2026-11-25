@@ -11,6 +11,8 @@ use byron_studio::Position;
 use serde_json::{json, Map, Value};
 
 use crate::actions::{store_error, text, ActionError, AgentSession};
+use crate::actions_checks::resolve_entity;
+use std::collections::HashMap;
 
 type ActionResult = Result<Value, ActionError>;
 
@@ -23,7 +25,24 @@ fn status_name(status: ThreadStatus) -> &'static str {
     }
 }
 
-fn row(thread: &Thread, author: bool, attention: &[String]) -> Value {
+/// The author's name for each entity, by id.
+fn entity_names(session: &AgentSession) -> Result<HashMap<String, String>, ActionError> {
+    Ok(session
+        .project
+        .store()
+        .entities(&Scope::Author, None)
+        .map_err(store_error)?
+        .into_iter()
+        .map(|e| (e.id.as_str().to_string(), e.canonical))
+        .collect())
+}
+
+fn row(
+    thread: &Thread,
+    author: bool,
+    attention: &[String],
+    names: &HashMap<String, String>,
+) -> Value {
     let mut row = json!({
         "id": thread.id.as_str(),
         "title": thread.title,
@@ -39,6 +58,15 @@ fn row(thread: &Thread, author: bool, attention: &[String]) -> Value {
         row["notes"] = json!(thread.notes);
         row["overdue"] = json!(!attention.is_empty());
         row["attention"] = json!(attention);
+        // Who the thread concerns, by the author's names for them.
+        row["entities"] = json!(thread
+            .entities
+            .iter()
+            .map(|id| json!({
+                "id": id.as_str(),
+                "name": names.get(id.as_str()).cloned().unwrap_or_default(),
+            }))
+            .collect::<Vec<_>>());
     }
     row
 }
@@ -106,8 +134,14 @@ fn save(session: &AgentSession, thread: Thread) -> Result<(), ActionError> {
         })
 }
 
-fn outcome(dry_run: bool, changed: bool, thread: &Thread) -> Value {
-    json!({ "dry_run": dry_run, "changed": changed, "thread": row(thread, true, &[]) })
+fn outcome(
+    session: &AgentSession,
+    dry_run: bool,
+    changed: bool,
+    thread: &Thread,
+) -> Result<Value, ActionError> {
+    let names = entity_names(session)?;
+    Ok(json!({ "dry_run": dry_run, "changed": changed, "thread": row(thread, true, &[], &names) }))
 }
 
 pub(crate) fn thread_list(session: &AgentSession, _: &Map<String, Value>, _: bool) -> ActionResult {
@@ -121,6 +155,11 @@ pub(crate) fn thread_list(session: &AgentSession, _: &Map<String, Value>, _: boo
         byron_core::checker::check(store, &Scope::Author).map_err(store_error)?
     } else {
         Vec::new()
+    };
+    let names = if author {
+        entity_names(session)?
+    } else {
+        HashMap::new()
     };
     let mut counts = [0usize; 5];
     let rows: Vec<Value> = threads
@@ -148,7 +187,7 @@ pub(crate) fn thread_list(session: &AgentSession, _: &Map<String, Value>, _: boo
                 ThreadStatus::Dropped => 4,
             };
             counts[slot] += 1;
-            row(thread, author, &attention)
+            row(thread, author, &attention, &names)
         })
         .collect();
     let mut result = json!({
@@ -181,13 +220,13 @@ pub(crate) fn thread_idea_add(
         if changed && !dry_run {
             save(session, thread.clone())?;
         }
-        return Ok(outcome(dry_run, changed, &thread));
+        return outcome(session, dry_run, changed, &thread);
     }
     let thread = Thread::new_bunny(title, notes.unwrap_or_default());
     if !dry_run {
         save(session, thread.clone())?;
     }
-    Ok(outcome(dry_run, true, &thread))
+    outcome(session, dry_run, true, &thread)
 }
 
 pub(crate) fn thread_promote(
@@ -220,7 +259,7 @@ pub(crate) fn thread_promote(
     if changed && !dry_run {
         save(session, thread.clone())?;
     }
-    Ok(outcome(dry_run, changed, &thread))
+    outcome(session, dry_run, changed, &thread)
 }
 
 pub(crate) fn thread_pay(
@@ -262,7 +301,7 @@ pub(crate) fn thread_pay(
     if changed && !dry_run {
         save(session, thread.clone())?;
     }
-    Ok(outcome(dry_run, changed, &thread))
+    outcome(session, dry_run, changed, &thread)
 }
 
 pub(crate) fn thread_drop(
@@ -287,7 +326,7 @@ pub(crate) fn thread_drop(
     if changed && !dry_run {
         save(session, thread.clone())?;
     }
-    Ok(outcome(dry_run, changed, &thread))
+    outcome(session, dry_run, changed, &thread)
 }
 
 pub(crate) fn thread_reopen(
@@ -310,5 +349,96 @@ pub(crate) fn thread_reopen(
     if changed && !dry_run {
         save(session, thread.clone())?;
     }
-    Ok(outcome(dry_run, changed, &thread))
+    outcome(session, dry_run, changed, &thread)
+}
+
+/// Change what a thread is: its title, notes, where it opens, how long it
+/// may go quiet, whether the plot rests on it, and who it concerns. Only
+/// what is given changes; its status and payoff stay as they are.
+pub(crate) fn thread_edit(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Editing a thread")?;
+    let wanted = need(args, "thread", "an id or title from thread_list")?;
+    let threads = all_threads(session)?;
+    let mut thread = find(&threads, wanted)?;
+    let before = serde_json::to_value(&thread).ok();
+    if let Some(title) = args.get("title").and_then(Value::as_str) {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(ActionError::new(
+                "`title` is empty.",
+                "Give the thread a title, or leave `title` out to keep the one it has.",
+            ));
+        }
+        if threads
+            .iter()
+            .any(|t| t.id != thread.id && t.title == title)
+        {
+            return Err(ActionError::new(
+                format!("Another thread is already titled `{title}`."),
+                "Choose a title of its own, so the thread can be found by it.",
+            ));
+        }
+        thread.title = title.to_string();
+    }
+    if let Some(notes) = args.get("notes").and_then(Value::as_str) {
+        thread.notes = notes.to_string();
+    }
+    if let Some(opened) = text(args, "opened_at") {
+        if thread.status == ThreadStatus::Bunny {
+            return Err(ActionError::new(
+                format!(
+                    "`{}` is still an idea, with no place in the story.",
+                    thread.title
+                ),
+                "Give it its place with thread_promote.",
+            ));
+        }
+        let opened = position("opened_at", opened)?;
+        if thread.paid_at.is_some_and(|paid| paid < opened) {
+            return Err(ActionError::new(
+                format!(
+                    "`opened_at` {opened} is after the thread is paid at {}.",
+                    thread.paid_at.map(|p| p.to_string()).unwrap_or_default()
+                ),
+                "A promise is made before it is kept: give a position at or before the payoff.",
+            ));
+        }
+        thread.opened_at = Some(opened);
+    }
+    // A string, as `plan_save`'s `until` is: empty clears it.
+    if let Some(gap) = args.get("max_gap").and_then(Value::as_str) {
+        let gap = gap.trim();
+        thread.max_gap = if gap.is_empty() {
+            None
+        } else {
+            Some(gap.parse::<u32>().map_err(|_| {
+                ActionError::new(
+                    format!("`max_gap` is `{gap}`."),
+                    "Give a whole number of chapters, or an empty value for no limit.",
+                )
+            })?)
+        };
+    }
+    if let Some(load_bearing) = args.get("load_bearing").and_then(Value::as_bool) {
+        thread.load_bearing = load_bearing;
+    }
+    if let Some(list) = args.get("entities").and_then(Value::as_str) {
+        let mut ids = Vec::new();
+        for wanted in list.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+            let id = resolve_entity(session, &Scope::Author, wanted)?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        thread.entities = ids;
+    }
+    let changed = serde_json::to_value(&thread).ok() != before;
+    if changed && !dry_run {
+        save(session, thread.clone())?;
+    }
+    outcome(session, dry_run, changed, &thread)
 }

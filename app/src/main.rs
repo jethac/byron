@@ -750,6 +750,47 @@ impl App {
                 })
             });
         });
+
+    /// Fill the Ledger's edit form from the selected idea or thread, with a
+    /// box for every entity, ticked for those it concerns.
+    fn fill_thread_edit(&self) {
+        let ws = self.workspace.borrow();
+        let w = &self.window;
+        let selected = w.get_ledger_selected();
+        let Some(thread) = ws
+            .ledger()
+            .threads
+            .iter()
+            .find(|thread| thread.id.as_str() == selected.as_str())
+        else {
+            return;
+        };
+        w.set_thread_edit_title(thread.title.as_str().into());
+        w.set_thread_edit_notes(thread.notes.as_str().into());
+        w.set_thread_edit_opened(thread.opened_at.clone().unwrap_or_default().into());
+        w.set_thread_edit_gap(
+            thread
+                .max_gap
+                .map(|gap| gap.to_string())
+                .unwrap_or_default()
+                .into(),
+        );
+        w.set_thread_edit_load_bearing(thread.load_bearing);
+        let entities: Vec<ThreadEntityRow> = ws
+            .snapshot()
+            .map(|snapshot| {
+                snapshot
+                    .entities
+                    .iter()
+                    .map(|entity| ThreadEntityRow {
+                        id: entity.id.as_str().into(),
+                        name: entity.canonical.as_str().into(),
+                        on: thread.entities.iter().any(|e| e.id == entity.id.as_str()),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        w.set_thread_edit_entities(ModelRc::new(VecModel::from(entities)));
     }
 
     /// The Map and the Desk's plan context: what `plan_list` and
@@ -1364,7 +1405,11 @@ impl App {
     /// Choose a registry action, as the palette and the Actions menu do.
     pub fn open_action(&self, name: &str) {
         let _ = self.workspace.borrow_mut().open_action(name);
-        self.window.set_view("action".into());
+        // Through `show_view`: the palette that chose the action gives the
+        // focus back to what had it as it closes, which is no longer shown.
+        // Without a focused item the shell gets no keys and every shortcut
+        // is dead until a click.
+        self.show_view("action");
         self.sync();
         self.announce_action();
     }
@@ -2614,6 +2659,42 @@ fn wire(app: &Rc<App>) {
         with_app(|app| {
             app.window.set_ledger_selected(id);
             app.sync();
+            app.fill_thread_edit();
+        })
+    });
+    w.on_toggle_thread_entity(|id, on| {
+        with_app(|app| {
+            let rows = app.window.get_thread_edit_entities();
+            for index in 0..rows.row_count() {
+                if let Some(mut row) = rows.row_data(index)
+                    && row.id == id
+                {
+                    row.on = on;
+                    rows.set_row_data(index, row);
+                }
+            }
+        })
+    });
+    w.on_save_thread_edit(|| {
+        with_app(|app| {
+            let w = &app.window;
+            let edit = byron_app::workspace::ThreadEdit {
+                title: w.get_thread_edit_title().to_string(),
+                notes: w.get_thread_edit_notes().to_string(),
+                opened_at: w.get_thread_edit_opened().to_string(),
+                max_gap: w.get_thread_edit_gap().to_string(),
+                load_bearing: w.get_thread_edit_load_bearing(),
+                entities: w
+                    .get_thread_edit_entities()
+                    .iter()
+                    .filter(|row| row.on)
+                    .map(|row| row.id.to_string())
+                    .collect(),
+            };
+            let id = w.get_ledger_selected();
+            if app.ledger_button("Thread saved", |ws| ws.edit_thread(&id, &edit)) {
+                app.fill_thread_edit();
+            }
         })
     });
     w.on_catch_idea(|title, notes| {

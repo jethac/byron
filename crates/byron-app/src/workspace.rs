@@ -581,6 +581,30 @@ pub struct LedgerThread {
     /// What the continuity check says about it, if anything.
     #[serde(default)]
     pub attention: Vec<String>,
+    /// Who it concerns, by the author's names for them.
+    #[serde(default)]
+    pub entities: Vec<LedgerEntity>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
+pub struct LedgerEntity {
+    pub id: String,
+    pub name: String,
+}
+
+/// What the Ledger's edit form sends. Every field is sent: the form shows
+/// the thread as it is, so an unchanged field changes nothing.
+#[derive(Debug, Clone, Default)]
+pub struct ThreadEdit {
+    pub title: String,
+    pub notes: String,
+    /// Empty for an idea, which has no place in the story yet.
+    pub opened_at: String,
+    /// Empty for no limit.
+    pub max_gap: String,
+    pub load_bearing: bool,
+    /// Entity ids.
+    pub entities: Vec<String>,
 }
 
 /// An action chosen from the palette, with what the author has typed for
@@ -1706,6 +1730,27 @@ impl Workspace {
 
     pub fn reopen_thread(&mut self, id: &str) -> Result<(), crate::actions::ActionError> {
         self.ledger_action("thread_reopen", serde_json::json!({ "thread": id }))
+    }
+
+    /// Change a thread's title, notes, place, quiet limit, weight and who it
+    /// concerns, through `thread_edit`.
+    pub fn edit_thread(
+        &mut self,
+        id: &str,
+        edit: &ThreadEdit,
+    ) -> Result<(), crate::actions::ActionError> {
+        let mut args = serde_json::json!({
+            "thread": id,
+            "title": edit.title,
+            "notes": edit.notes,
+            "max_gap": edit.max_gap.trim(),
+            "load_bearing": edit.load_bearing,
+            "entities": edit.entities.join(","),
+        });
+        if !edit.opened_at.trim().is_empty() {
+            args["opened_at"] = serde_json::json!(edit.opened_at.trim());
+        }
+        self.ledger_action("thread_edit", args)
     }
 
     // ------------------------------------------------------------ actions

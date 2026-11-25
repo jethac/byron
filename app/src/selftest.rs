@@ -167,27 +167,28 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-29"],         // 33 Ledger: promote it to a thread
     &["B-30"],         // 34 Ledger: overdue at a glance, as the check says
     &["B-30"],         // 35 Ledger: paid, dropped, reopened
-    &["B-16"],         // 36 mark a selection made with the keyboard
-    &["B-31"],         // 37 a rewrite makes the marker wait; reattach it
-    &["B-31"],         // 38 a second rewrite; let it go
-    &["B-18"],         // 39 Ctrl+7 opens the notebook mid-sentence
-    &["B-18"],         // 40 type a note, Enter; the draft is untouched
-    &["B-21"],         // 41 names the reader learns, with where
-    &["B-22"],         // 42 what a reader knows before and after the reveal
-    &["B-20"],         // 43 a taken name asks before adding a namesake
-    &["B-20"],         // 44 the whole fact: entity value, end, date, confidence, who knows
-    &["B-32"],         // 45 Map: Ctrl+8, an act and a scene under it, with links
-    &["B-32"],         // 46 Map: edit keeps the links; a bad span is refused
-    &["B-17"],         // 47 Desk: covering plan nodes above the editor
-    &["B-35"],         // 48 Ctrl+9: findings by severity, evidence, stable
-    &["B-34"],         // 49 voice phases from the palette, span and card
-    &["B-15"],         // 50 an early name is underlined as it is typed
-    &["B-14"],         // 51 the sidebar: who is here, as the reader knows them
-    &["B-47"],         // 52 settings: theme, a provider, its key, a role
-    &["B-33"],         // 53 Story Lines: threads across chapters, quiet and shared
-    &["B-49"],         // 54 Story Lines to the other screen, selection shared
-    &["B-02", "B-47"], // 55 the project and the theme are kept for next launch
-    &["B-13"],         // 56 after a crash the project says which scene has a draft
+    &["B-30"],         // 36 Ledger: edit a thread and who it concerns
+    &["B-16"],         // 37 mark a selection made with the keyboard
+    &["B-31"],         // 38 a rewrite makes the marker wait; reattach it
+    &["B-31"],         // 39 a second rewrite; let it go
+    &["B-18"],         // 40 Ctrl+7 opens the notebook mid-sentence
+    &["B-18"],         // 41 type a note, Enter; the draft is untouched
+    &["B-21"],         // 42 names the reader learns, with where
+    &["B-22"],         // 43 what a reader knows before and after the reveal
+    &["B-20"],         // 44 a taken name asks before adding a namesake
+    &["B-20"],         // 45 the whole fact: entity value, end, date, confidence, who knows
+    &["B-32"],         // 46 Map: Ctrl+8, an act and a scene under it, with links
+    &["B-32"],         // 47 Map: edit keeps the links; a bad span is refused
+    &["B-17"],         // 48 Desk: covering plan nodes above the editor
+    &["B-35"],         // 49 Ctrl+9: findings by severity, evidence, stable
+    &["B-34"],         // 50 voice phases from the palette, span and card
+    &["B-15"],         // 51 an early name is underlined as it is typed
+    &["B-14"],         // 52 the sidebar: who is here, as the reader knows them
+    &["B-47"],         // 53 settings: theme, a provider, its key, a role
+    &["B-33"],         // 54 Story Lines: threads across chapters, quiet and shared
+    &["B-49"],         // 55 Story Lines to the other screen, selection shared
+    &["B-02", "B-47"], // 56 the project and the theme are kept for next launch
+    &["B-13"],         // 57 after a crash the project says which scene has a draft
 ];
 
 /// One line per journey, for the report and the docs.
@@ -1476,12 +1477,14 @@ const STEPS: &[Step] = &[
             from_cli == shown,
             format!("the command line said {from_cli}, the window shows {shown}"),
         )?;
-        app.window.invoke_close_action();
+        // The form stays open: the next step's shortcut is pressed over it.
         Ok(format!("identical: {} finding(s)", from_cli["count"]))
     }),
     (
         "Ledger: an idea is caught with Ctrl+6 and Catch idea",
         |app, _| {
+            // Pressed over the form of the action the palette just ran: the
+            // form must hold the focus, or the shell gets no keys at all.
             if app.window.get_view() != "ledger" {
                 press(app, slint::platform::Key::Control, Some('6'));
             }
@@ -1688,6 +1691,127 @@ const STEPS: &[Step] = &[
                 format!("announced: {}", app.window.get_announce()),
             )?;
             Ok(summary.to_string())
+        },
+    ),
+    (
+        "Ledger: a thread's title, notes, quiet limit, weight and who it concerns are edited",
+        |app, _| {
+            // Someone for the thread to concern, from the Canon panel.
+            press(app, slint::platform::Key::Control, Some('4'));
+            if app.window.get_entity_options().row_count() == 0 {
+                app.window
+                    .invoke_add_entity("The keeper".into(), "character".into());
+            }
+            press(app, slint::platform::Key::Control, Some('6'));
+            check(
+                app.window.get_view() == "ledger",
+                "Ctrl+6 did not show the Ledger",
+            )?;
+            let id = app
+                .window
+                .get_ledger_rows()
+                .iter()
+                .find(|row| row.title == "The keeper knows")
+                .ok_or("no thread The keeper knows")?
+                .id;
+            app.window.invoke_select_thread(id.clone());
+            check(
+                app.window.get_thread_edit_title() == "The keeper knows"
+                    && app.window.get_thread_edit_opened() == "1.1.1"
+                    && app.window.get_thread_edit_gap() == "1",
+                format!(
+                    "the form shows {:?} at {:?}, gap {:?}",
+                    app.window.get_thread_edit_title(),
+                    app.window.get_thread_edit_opened(),
+                    app.window.get_thread_edit_gap()
+                ),
+            )?;
+            let entity = app
+                .window
+                .get_thread_edit_entities()
+                .row_data(0)
+                .ok_or("no entity box in the form")?;
+            check(!entity.on, "a new thread already concerns someone")?;
+            app.window
+                .set_thread_edit_title("The keeper knows her name".into());
+            app.window
+                .set_thread_edit_notes("SELFTEST-THREAD-NOTE".into());
+            app.window.set_thread_edit_gap("3".into());
+            app.window.set_thread_edit_load_bearing(true);
+            app.window
+                .invoke_toggle_thread_entity(entity.id.clone(), true);
+            app.window.invoke_save_thread_edit();
+            check(
+                app.window.get_ledger_error() == "",
+                format!(
+                    "refused: {} {}",
+                    app.window.get_ledger_error(),
+                    app.window.get_ledger_next()
+                ),
+            )?;
+            let saved = app
+                .workspace
+                .borrow()
+                .ledger()
+                .threads
+                .iter()
+                .find(|t| t.id == id.as_str())
+                .cloned()
+                .ok_or("the thread vanished")?;
+            check(
+                saved.title == "The keeper knows her name"
+                    && saved.notes == "SELFTEST-THREAD-NOTE"
+                    && saved.max_gap == Some(3)
+                    && saved.load_bearing
+                    && saved.status == "open"
+                    && saved
+                        .entities
+                        .iter()
+                        .map(|e| e.name.as_str())
+                        .collect::<Vec<_>>()
+                        == [entity.name.as_str()],
+                format!("saved as {saved:?}"),
+            )?;
+            check(
+                app.window.get_announce().starts_with("Thread saved."),
+                format!("announced: {}", app.window.get_announce()),
+            )?;
+            // The form shows what was saved: the box stays ticked.
+            check(
+                app.window
+                    .get_thread_edit_entities()
+                    .iter()
+                    .any(|row| row.id == entity.id && row.on),
+                "the form lost who the thread concerns",
+            )?;
+            // An empty title is not offered; a bad limit is refused and the
+            // thread keeps what it had.
+            app.window.set_thread_edit_gap("lots".into());
+            app.window.invoke_save_thread_edit();
+            check(
+                app.window.get_ledger_next().contains("whole number"),
+                format!("a bad limit: {}", app.window.get_ledger_next()),
+            )?;
+            // Back to what later steps expect, still concerning the entity.
+            app.window.set_thread_edit_title("The keeper knows".into());
+            app.window.set_thread_edit_gap("1".into());
+            app.window.invoke_save_thread_edit();
+            let back = app
+                .workspace
+                .borrow()
+                .ledger()
+                .threads
+                .iter()
+                .find(|t| t.id == id.as_str())
+                .cloned()
+                .ok_or("the thread vanished")?;
+            check(
+                back.title == "The keeper knows"
+                    && back.max_gap == Some(1)
+                    && back.entities.len() == 1,
+                format!("after the second edit: {back:?}"),
+            )?;
+            Ok(format!("{} concerns {}", back.title, back.entities[0].name))
         },
     ),
     (
