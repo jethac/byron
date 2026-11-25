@@ -52,9 +52,18 @@
         # Story Lines (B-33): the map has the focus, arrows read the beats
         # in story words, and Enter opens the scene on the Desk.
         @{ Name = 'Ctrl+0 announces Story Lines with its counts'; Press = 'ctrl+0'; Expect = 'Story Lines', 'threads' }
-        @{ Name = 'Right reads the next beat on the thread'; Press = 'right'; Expect = 'Chapter' }
+        @{ Name = 'Right reads the next beat on the thread'; Press = 'right'; Expect = 'The keeper knows' }
         @{ Name = 'the map uses story words only'; Press = 'down'; Absent = 'station', 'track', 'railway' }
         @{ Name = 'Enter opens the beat''s scene on the Desk and says so'; Press = 'enter'; Expect = 'Opened', 'on the Desk' }
+
+        # Story Lines in its own window (B-49): opened from the palette, the
+        # new window takes the keyboard and says what it is; its map reads
+        # the beats; closing it returns to the main window.
+        @{ Name = 'the palette finds the second-screen command'; Press = 'ctrl+k'; Expect = 'Command palette' }
+        @{ Name = 'typing narrows to it'; Type = 'other screen'; Expect = 'n' }
+        @{ Name = 'Enter opens Story Lines in its own window, which says its name'; Press = 'enter'; Expect = 'Story Lines' }
+        @{ Name = 'Up in the window moves to the other thread and reads its beat'; Press = 'up'; Expect = 'The keeper knows' }
+        @{ Name = 'Alt+F4 closes the window and the main window is back'; Press = 'alt+f4'; Expect = 'Byron' }
         @{ Name = 'a menu button is announced'; Focus = 'Actions'; Expect = 'Actions', 'button' }
     )
 }
