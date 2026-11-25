@@ -25,6 +25,7 @@ use std::path::Path;
 use crate::actions_checks as c;
 use crate::actions_markers as m;
 use crate::actions_notebook as n;
+use crate::actions_plan as pl;
 use crate::actions_project as p;
 use crate::actions_threads as t;
 
@@ -180,6 +181,23 @@ impl AgentSession {
                     plant: plant.clone(),
                 })
             }
+        }
+    }
+
+    /// Refuse a position past the session's bound; an Author has none.
+    pub(crate) fn require_within_bound(
+        &self,
+        requested: Position,
+        name: &str,
+    ) -> Result<(), ActionError> {
+        match self.bound() {
+            None => Ok(()),
+            Some(bound) => self.within_bound(requested, bound).map_err(|e| {
+                ActionError::new(
+                    e.message.replacen("`upto`", &format!("`{name}`"), 1),
+                    e.next,
+                )
+            }),
         }
     }
 
@@ -1157,6 +1175,52 @@ static REGISTRY: &[ActionSpec] = &[
         writes: true,
         aliases: &[],
         run: p::archive_export,
+    },
+    ActionSpec {
+        name: "plan_list",
+        title: "The plan",
+        journey: "B-32",
+        description: "Every plan node the scope can see, with its span, status and synopsis. An Author session also sees each node's summary and the threads and facts it carries.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: pl::plan_list,
+    },
+    ActionSpec {
+        name: "plan_save",
+        title: "Plan a part of the story",
+        journey: "B-32",
+        description: "Add a plan node, or change one by id: its label, span, parent, order, status, summary, synopsis, and the threads and facts it carries. Arguments left out keep what the node has; an empty string clears. Without id or request_key, the same label at the same start under the same parent is the same node.",
+        params: &[
+            ParamSpec { name: "label", kind: ParamKind::String, required: false, help: "What it is: \"Act one\", \"chapter\", \"the duel\". Required for a new node." },
+            ParamSpec { name: "from", kind: ParamKind::String, required: false, help: "Where its span starts (book.chapter.scene). Required for a new node." },
+            ParamSpec { name: "until", kind: ParamKind::String, required: false, help: "Where its span ends, not included. An empty string makes it open-ended." },
+            ParamSpec { name: "summary", kind: ParamKind::String, required: false, help: "What happens, written with hindsight. Never leaves an Author scope." },
+            ParamSpec { name: "synopsis", kind: ParamKind::String, required: false, help: "A reader-safe line, the only plan text a kit may carry. An empty string clears it." },
+            ParamSpec { name: "status", kind: ParamKind::String, required: false, help: "planned (default), drafted, written or cut." },
+            ParamSpec { name: "parent", kind: ParamKind::String, required: false, help: "Id of the node it belongs under. An empty string makes it top-level." },
+            ParamSpec { name: "order", kind: ParamKind::Integer, required: false, help: "Its place among its siblings; a new node goes last." },
+            ParamSpec { name: "threads", kind: ParamKind::String, required: false, help: "Threads it carries: ids or exact titles, separated by commas. An empty string clears." },
+            ParamSpec { name: "facts_to_establish", kind: ParamKind::String, required: false, help: "Fact ids that become true or known in it, separated by commas." },
+            ParamSpec { name: "facts_to_plant", kind: ParamKind::String, required: false, help: "Fact ids it only hints at, separated by commas." },
+            ParamSpec { name: "id", kind: ParamKind::String, required: false, help: "Id of an existing node to change." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Any string of your own for this request. Sending it again with the same key finds the node it created." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: pl::plan_save,
+    },
+    ActionSpec {
+        name: "plan_context",
+        title: "What the plan says about here",
+        journey: "B-17",
+        description: "The plan nodes whose span covers a position, innermost first, with their summaries and the threads and facts they carry (summaries and links for an Author session only).",
+        params: &[
+            ParamSpec { name: "at", kind: ParamKind::String, required: true, help: "The position, usually a scene's (book.chapter.scene)." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: pl::plan_context,
     },
 ];
 

@@ -102,6 +102,7 @@ pub struct Workspace {
     markers: Markers,
     notebook: Notebook,
     names: Names,
+    plan: Plan,
 }
 
 /// Names the reader learns (B-21) and what a reader knows at a position
@@ -118,6 +119,108 @@ pub struct Names {
     pub known_facts: Vec<String>,
     /// The last refusal, with its next step. A later success clears it.
     pub error: Option<crate::actions::ActionError>,
+}
+
+/// The plan (B-32) as `plan_list` returns it, in tree order, and the nodes
+/// covering the open scene (B-17) as `plan_context` returns them.
+#[derive(Debug, Clone, Default)]
+pub struct Plan {
+    /// Each node after its parent, siblings by start and order.
+    pub nodes: Vec<PlanNodeRow>,
+    /// The nodes covering the open scene, innermost first.
+    pub context: Vec<PlanNodeRow>,
+    /// The last refusal, with its next step. A later success clears it.
+    pub error: Option<crate::actions::ActionError>,
+}
+
+/// One plan node, as the plan actions return it.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct PlanNodeRow {
+    pub id: String,
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub order: u32,
+    pub label: String,
+    pub from: String,
+    pub until: Option<String>,
+    /// planned, drafted, written or cut.
+    pub status: String,
+    #[serde(default)]
+    pub synopsis: Option<String>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub threads: Vec<PlanLink>,
+    #[serde(default)]
+    pub facts_to_establish: Vec<PlanLink>,
+    #[serde(default)]
+    pub facts_to_plant: Vec<PlanLink>,
+    /// How many ancestors it has in the list; 0 at the top.
+    #[serde(skip)]
+    pub depth: usize,
+}
+
+/// A thread or fact a plan node carries, with how the author reads it.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct PlanLink {
+    pub id: String,
+    #[serde(alias = "title")]
+    pub label: String,
+}
+
+/// A plan node as the author enters or edits it. Every field is sent, so
+/// an emptied field clears it; positions are `b.c.s` text, links are ids.
+#[derive(Debug, Clone, Default)]
+pub struct PlanInput {
+    pub id: Option<String>,
+    pub label: String,
+    pub parent: String,
+    pub from: String,
+    pub until: String,
+    pub summary: String,
+    pub synopsis: String,
+    pub status: String,
+    pub threads: Vec<String>,
+    pub facts_to_establish: Vec<String>,
+    pub facts_to_plant: Vec<String>,
+}
+
+/// Put each node after its parent, depth first; siblings keep the order
+/// the action gave (start, then order). A node whose parent is not in the
+/// list is shown at the top.
+fn tree_order(nodes: Vec<PlanNodeRow>) -> Vec<PlanNodeRow> {
+    fn visit(
+        parent: Option<&str>,
+        depth: usize,
+        nodes: &[PlanNodeRow],
+        placed: &mut Vec<bool>,
+        out: &mut Vec<PlanNodeRow>,
+    ) {
+        for (i, node) in nodes.iter().enumerate() {
+            if placed[i] || node.parent.as_deref() != parent {
+                continue;
+            }
+            placed[i] = true;
+            let mut node = node.clone();
+            node.depth = depth;
+            let id = node.id.clone();
+            out.push(node);
+            visit(Some(&id), depth + 1, nodes, placed, out);
+        }
+    }
+    let mut placed = vec![false; nodes.len()];
+    let mut out = Vec::with_capacity(nodes.len());
+    visit(None, 0, &nodes, &mut placed, &mut out);
+    // Orphans (a parent outside the list) and anything left by a cycle.
+    for i in 0..nodes.len() {
+        if !placed[i] {
+            placed[i] = true;
+            let id = nodes[i].id.clone();
+            out.push(nodes[i].clone());
+            visit(Some(&id), 1, &nodes, &mut placed, &mut out);
+        }
+    }
+    out
 }
 
 /// The notebook, as the `note_list` action returns it, newest first.
@@ -387,6 +490,7 @@ impl Workspace {
             markers: Markers::default(),
             notebook: Notebook::default(),
             names: Names::default(),
+            plan: Plan::default(),
         }
     }
 
@@ -519,6 +623,80 @@ impl Workspace {
             .map(|_| ());
         self.notebook.error = result.clone().err();
         self.refresh_notebook();
+        result
+    }
+
+    // --------------------------------------------------------------- plan
+
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    /// Read the plan again (the `plan_list` action), and what it says
+    /// about the open scene.
+    pub fn refresh_plan(&mut self) {
+        let error = self.plan.error.take();
+        match self.panel_action("plan_list", &serde_json::json!({})) {
+            Ok(list) => {
+                let nodes: Vec<PlanNodeRow> =
+                    serde_json::from_value(list["nodes"].clone()).unwrap_or_default();
+                self.plan.nodes = tree_order(nodes);
+                self.plan.error = error;
+            }
+            Err(refused) => {
+                self.plan.nodes = Vec::new();
+                self.plan.error = Some(refused);
+            }
+        }
+        self.refresh_plan_context();
+    }
+
+    /// B-17: the plan nodes covering the open scene, innermost first (the
+    /// `plan_context` action). Reading it saves nothing.
+    fn refresh_plan_context(&mut self) {
+        let position = self
+            .desk
+            .active_scene
+            .as_deref()
+            .and_then(|id| self.scene(id))
+            .map(|scene| scene.position.to_string());
+        self.plan.context = match position {
+            None => Vec::new(),
+            Some(at) => self
+                .studio
+                .author_action("plan_context", &serde_json::json!({ "at": at }))
+                .ok()
+                .and_then(|found| serde_json::from_value(found["nodes"].clone()).ok())
+                .unwrap_or_default(),
+        };
+    }
+
+    /// B-32: add a plan node, or change one (`input.id`). Returns its id.
+    /// On a refusal nothing changes and the caller keeps its form.
+    pub fn save_plan_node(
+        &mut self,
+        input: &PlanInput,
+    ) -> Result<String, crate::actions::ActionError> {
+        let mut args = serde_json::json!({
+            "label": input.label.trim(),
+            "from": input.from.trim(),
+            "until": input.until.trim(),
+            "summary": input.summary.trim(),
+            "synopsis": input.synopsis.trim(),
+            "status": if input.status.is_empty() { "planned" } else { input.status.as_str() },
+            "parent": input.parent.trim(),
+            "threads": input.threads.join(","),
+            "facts_to_establish": input.facts_to_establish.join(","),
+            "facts_to_plant": input.facts_to_plant.join(","),
+        });
+        if let Some(id) = &input.id {
+            args["id"] = serde_json::json!(id);
+        }
+        let result = self
+            .panel_action("plan_save", &args)
+            .map(|saved| saved["node"]["id"].as_str().unwrap_or_default().to_string());
+        self.plan.error = result.clone().err();
+        self.refresh_plan();
         result
     }
 
@@ -816,6 +994,7 @@ impl Workspace {
             self.refresh_checkpoints();
             self.refresh_translator_notes();
             self.refresh_markers();
+            self.refresh_plan_context();
         }
         result
     }
@@ -994,6 +1173,7 @@ impl Workspace {
         self.markers = Markers::default();
         self.notebook = Notebook::default();
         self.names = Names::default();
+        self.plan = Plan::default();
         self.refresh_checkpoints();
         self.refresh_translator_notes();
     }
@@ -1078,6 +1258,7 @@ impl Workspace {
         };
         self.offer_recovery();
         self.refresh_markers();
+        self.refresh_plan_context();
     }
 
     /// Read the journal entry for the active scene and offer it when it

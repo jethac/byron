@@ -2174,3 +2174,92 @@ fn a_name_is_learned_at_a_position_and_the_preview_shows_a_reader_there() {
         "the last good preview stays"
     );
 }
+
+/// B-32 and B-17: the Map panel plans top-down through `plan_save`, lists
+/// what `plan_list` returns in tree order, and the Desk shows the nodes
+/// covering the open scene, innermost first, without saving anything.
+#[test]
+fn the_map_plans_top_down_and_the_desk_shows_the_covering_nodes() {
+    use byron_app::workspace::PlanInput;
+    let mut f = fixture();
+    f.ws.catch_idea("The lamp", "").unwrap();
+    let idea = f.ws.ledger().threads[0].id.clone();
+    f.ws.promote_thread(&idea, "1.1.1", "").unwrap();
+    f.ws.refresh_plan();
+    assert!(f.ws.plan().nodes.is_empty() && f.ws.plan().context.is_empty());
+
+    // An act over the chapter, and a scene under it, the scene added first.
+    f.ws.edit("Unsaved while planning.");
+    let act =
+        f.ws.save_plan_node(&PlanInput {
+            label: "Act one".into(),
+            from: "1.1.1".into(),
+            summary: "Everything starts.".into(),
+            threads: vec![idea.clone()],
+            ..PlanInput::default()
+        })
+        .unwrap();
+    assert_eq!(
+        f.ws.desk().save_state,
+        SaveState::Clean,
+        "a write saves the draft first"
+    );
+    let scene =
+        f.ws.save_plan_node(&PlanInput {
+            label: "The arrival".into(),
+            parent: act.clone(),
+            from: "1.1.1".into(),
+            until: "1.1.2".into(),
+            summary: "She lands.".into(),
+            status: "drafted".into(),
+            ..PlanInput::default()
+        })
+        .unwrap();
+    let plan = f.ws.plan().clone();
+    let tree: Vec<(&str, usize)> = plan
+        .nodes
+        .iter()
+        .map(|n| (n.label.as_str(), n.depth))
+        .collect();
+    assert_eq!(tree, [("Act one", 0), ("The arrival", 1)]);
+    assert_eq!(plan.nodes[0].threads[0].label, "The lamp");
+
+    // S1 (1.1.1) is on the Desk: both nodes cover it, the scene innermost.
+    let covering: Vec<&str> = plan.context.iter().map(|n| n.label.as_str()).collect();
+    assert_eq!(covering, ["The arrival", "Act one"]);
+    // S2 (1.1.2) is past the scene node's end.
+    assert!(f.ws.open_scene(&f.s2));
+    let covering: Vec<String> =
+        f.ws.plan()
+            .context
+            .iter()
+            .map(|n| n.label.clone())
+            .collect();
+    assert_eq!(covering, ["Act one"]);
+
+    // A refusal is kept with its next step; nothing changes.
+    let refused =
+        f.ws.save_plan_node(&PlanInput {
+            id: Some(scene.clone()),
+            label: "The arrival".into(),
+            parent: act.clone(),
+            from: "1.1.2".into(),
+            until: "1.1.1".into(),
+            ..PlanInput::default()
+        })
+        .unwrap_err();
+    assert_eq!(f.ws.plan().error, Some(refused));
+    assert_eq!(f.ws.plan().nodes[1].until.as_deref(), Some("1.1.2"));
+
+    // An edit sends the whole form: an emptied field clears.
+    f.ws.save_plan_node(&PlanInput {
+        id: Some(act.clone()),
+        label: "Act one".into(),
+        from: "1.1.1".into(),
+        ..PlanInput::default()
+    })
+    .unwrap();
+    let act_row = f.ws.plan().nodes[0].clone();
+    assert!(act_row.summary.is_empty() && act_row.threads.is_empty());
+    assert!(f.ws.plan().error.is_none());
+}

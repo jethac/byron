@@ -83,6 +83,17 @@ export struct LedgerRow {
     overdue: bool,
 }
 
+/// One plan node in the Map, listed after its parent.
+export struct PlanRow {
+    id: string,
+    label: string,
+    /// Span, status and what it carries, in words.
+    detail: string,
+    summary: string,
+    /// How many ancestors it has; 0 at the top.
+    depth: int,
+}
+
 /// One parameter of an action, as the action form shows it.
 export struct ActionField {
     name: string,
@@ -292,6 +303,40 @@ export component AppWindow inherits WorkspaceShell {
     callback reopen-thread(id: string);
     callback select-thread(id: string);
 
+    // ---- the Map: the plan, top-down (B-32)
+    in property <[PlanRow]> plan-rows;
+    in property <string> plan-error;
+    /// "Top level" and every node, for the parent picker.
+    in property <[SelectOption]> plan-parent-options;
+    in property <[SelectOption]> thread-options;
+    in property <[SelectOption]> fact-options;
+    /// Empty to add a node; a node id to edit that node.
+    in-out property <string> plan-id;
+    in-out property <string> plan-label;
+    in-out property <string> plan-parent;
+    in-out property <string> plan-from: "1.1.1";
+    /// Empty when the span is open-ended.
+    in-out property <string> plan-until;
+    in-out property <string> plan-status: "planned";
+    in-out property <string> plan-summary;
+    in-out property <string> plan-synopsis;
+    /// What the node carries, ids with their labels.
+    in property <[SelectOption]> plan-threads;
+    in property <[SelectOption]> plan-establish;
+    in property <[SelectOption]> plan-plant;
+    in-out property <string> plan-thread-pick;
+    in-out property <string> plan-fact-pick;
+    /// `kind` is "thread", "establish" or "plant".
+    callback add-plan-link(kind: string, id: string);
+    callback remove-plan-link(kind: string, id: string);
+    callback save-plan-node();
+    callback edit-plan-node(id: string);
+    /// Leave an edit and go back to an empty new-node form.
+    callback new-plan-node();
+    /// B-17: the plan nodes covering the open scene, one line each,
+    /// innermost first.
+    in property <[string]> plan-context;
+
     // ---- an action chosen from the palette
     /// Registry name of the chosen action; empty when none.
     in property <string> action-name;
@@ -319,6 +364,8 @@ export component AppWindow inherits WorkspaceShell {
     changed view => {
         if (root.view == "ledger") {
             idea-field.focus-input();
+        } else if (root.view == "map") {
+            plan-label-field.focus-input();
         } else if (root.view == "notebook") {
             // One shortcut, then type the note.
             note-field.focus-input();
@@ -509,7 +556,7 @@ export component AppWindow inherits WorkspaceShell {
     // a button, the panel a shortcut brought up, and a save.
     Announcement { text: root.announce; }
     Announcement {
-        text: !root.project-open ? "" : root.view == "desk" ? "Desk" : root.view == "checkpoints" ? "Checkpoints" : root.view == "kits" ? "Kits and publishing" : root.view == "canon" ? "Canon" : root.view == "returns" ? "Translator returns" : root.view == "ledger" ? "Ledger, " + root.ledger-summary : root.view == "notebook" ? "Notebook, " + root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes") : root.view == "action" ? root.action-title : "";
+        text: !root.project-open ? "" : root.view == "desk" ? "Desk" : root.view == "checkpoints" ? "Checkpoints" : root.view == "kits" ? "Kits and publishing" : root.view == "canon" ? "Canon" : root.view == "returns" ? "Translator returns" : root.view == "ledger" ? "Ledger, " + root.ledger-summary : root.view == "map" ? "Map, " + root.plan-rows.length + (root.plan-rows.length == 1 ? " plan node" : " plan nodes") : root.view == "notebook" ? "Notebook, " + root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes") : root.view == "action" ? root.action-title : "";
     }
     Announcement {
         // A successful save is said by its toast; a failed one has no toast.
@@ -1125,6 +1172,128 @@ export component AppWindow inherits WorkspaceShell {
                 }
             }
         }
+        // The Map: the plan, top-down.
+        VerticalLayout {
+            visible: root.view == "map";
+            PaneTitle {
+                text: "Map";
+                hint: root.plan-rows.length + (root.plan-rows.length == 1 ? " plan node" : " plan nodes") + " · Ctrl+1 back to the Desk";
+            }
+            VerticalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                padding: 12px;
+                spacing: 8px;
+                Paragraph {
+                    text: "Plan the story from the top: arcs, acts, chapters, scenes, beats. Each part covers a span of the story and can carry threads and facts. The summary is yours alone; only the synopsis may go out in a kit.";
+                    font-size: 12px;
+                    color: Theme.color.text-muted;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    plan-label-field := TextField { horizontal-stretch: 1; label: root.plan-id == "" ? "New plan node" : "Editing a plan node"; placeholder: "Act one, chapter 3, the duel"; text <=> root.plan-label; }
+                    Select { width: 240px; label: "Belongs under"; value <=> root.plan-parent; options: root.plan-parent-options; }
+                    Select {
+                        width: 140px;
+                        label: "Status";
+                        value <=> root.plan-status;
+                        options: [
+                            { value: "planned", label: "Planned" },
+                            { value: "drafted", label: "Drafted" },
+                            { value: "written", label: "Written" },
+                            { value: "cut", label: "Cut" },
+                        ];
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    TextField { width: 130px; label: "Span from"; text <=> root.plan-from; }
+                    TextField { width: 170px; label: "Span until (optional)"; placeholder: "open-ended"; text <=> root.plan-until; }
+                    TextField { horizontal-stretch: 1; label: "Synopsis a reader may see (optional)"; text <=> root.plan-synopsis; }
+                }
+                TextField { label: "Summary (yours alone, written with hindsight)"; text <=> root.plan-summary; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select { width: 260px; label: "A thread it carries"; value <=> root.plan-thread-pick; options: root.thread-options; }
+                    VerticalLayout { alignment: end; Button { text: "Add thread"; variant: ButtonVariant.outline; enabled: root.plan-thread-pick != ""; clicked => { root.add-plan-link("thread", root.plan-thread-pick); } } }
+                    for link in root.plan-threads: VerticalLayout {
+                        alignment: end;
+                        Button {
+                            text: "" + link.label + " ×";
+                            variant: ButtonVariant.outline;
+                            accessible-label: "Remove " + link.label + " from the threads it carries";
+                            clicked => { root.remove-plan-link("thread", link.value); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select { width: 260px; label: "A fact"; value <=> root.plan-fact-pick; options: root.fact-options; }
+                    VerticalLayout { alignment: end; Button { text: "Establish here"; variant: ButtonVariant.outline; enabled: root.plan-fact-pick != ""; clicked => { root.add-plan-link("establish", root.plan-fact-pick); } } }
+                    VerticalLayout { alignment: end; Button { text: "Plant here"; variant: ButtonVariant.outline; enabled: root.plan-fact-pick != ""; clicked => { root.add-plan-link("plant", root.plan-fact-pick); } } }
+                    for link in root.plan-establish: VerticalLayout {
+                        alignment: end;
+                        Button {
+                            text: "Establishes " + link.label + " ×";
+                            variant: ButtonVariant.outline;
+                            accessible-label: "Remove " + link.label + " from the facts it establishes";
+                            clicked => { root.remove-plan-link("establish", link.value); }
+                        }
+                    }
+                    for link in root.plan-plant: VerticalLayout {
+                        alignment: end;
+                        Button {
+                            text: "Plants " + link.label + " ×";
+                            variant: ButtonVariant.outline;
+                            accessible-label: "Remove " + link.label + " from the facts it plants";
+                            clicked => { root.remove-plan-link("plant", link.value); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    if root.plan-id != "": Button { text: "Stop editing"; variant: ButtonVariant.outline; clicked => { root.new-plan-node(); } }
+                    Button { text: root.plan-id == "" ? "Add plan node" : "Save plan node"; enabled: root.plan-label != ""; clicked => { root.save-plan-node(); } }
+                }
+                if root.plan-error != "": Paragraph { text: root.plan-error; font-size: 12px; color: Theme.color.danger; }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            if root.plan-rows.length == 0: VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                Label { text: "No plan yet."; horizontal-alignment: center; color: Theme.color.text-muted; }
+            }
+            if root.plan-rows.length > 0: ListView {
+                vertical-stretch: 1;
+                accessible-label: "Plan, " + root.plan-rows.length + " nodes";
+                for row[index] in root.plan-rows: Rectangle {
+                    height: 52px;
+                    background: row.id == root.plan-id ? Theme.color.accent-subtle : plan-touch.has-hover ? Theme.color.surface-hover : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.label + ". " + row.detail + (row.summary == "" ? "" : ". " + row.summary);
+                    accessible-item-index: index;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: row.id == root.plan-id;
+                    accessible-action-default => { root.edit-plan-node(row.id); }
+                    plan-touch := TouchArea { clicked => { root.edit-plan-node(row.id); } }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
+                    HorizontalLayout {
+                        padding-left: 12px + row.depth * 20px;
+                        padding-right: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Label { text: row.label; overflow: elide; accessible-role: none; }
+                            Label { text: row.detail + (row.summary == "" ? "" : " · " + row.summary); font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+                        }
+                    }
+                }
+            }
+        }
         // The Ledger: ideas, and the promises the story has made.
         VerticalLayout {
             visible: root.view == "ledger";
@@ -1319,6 +1488,22 @@ export component AppWindow inherits WorkspaceShell {
             if root.journal-error != "": Notice {
                 message: "Draft recovery is unavailable. You can keep writing and saving.";
                 detail: root.journal-error;
+            }
+            // B-17: what the plan says about this scene, above the text.
+            if root.active-scene != "": Rectangle {
+                background: Theme.color.surface-raised;
+                accessible-role: groupbox;
+                accessible-label: "Plan context: " + (root.plan-context.length == 0 ? "no plan node covers this scene yet" : root.plan-context[0]);
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+                VerticalLayout {
+                    padding: 6px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 2px;
+                    Label { text: "Plan context"; font-size: 11px; font-weight: 600; color: Theme.color.text-muted; accessible-role: none; }
+                    if root.plan-context.length == 0: Label { text: "No plan node covers this scene yet. Ctrl+8 opens the Map."; font-size: 11px; color: Theme.color.text-muted; accessible-role: none; }
+                    for line in root.plan-context: Label { text: line; font-size: 11px; overflow: elide; accessible-role: none; }
+                }
             }
             editor := ProseEditor {
                 vertical-stretch: 1;

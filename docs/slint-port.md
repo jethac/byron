@@ -65,10 +65,10 @@ asynchronous, with their request identity and cancellation, in
 | Draft recovery on the active scene | `DeskPanel`, `editorStore` | Built | `workspace` |
 | Recovered drafts of other scenes | `DeskPanel` | Not started | Not started |
 | Markers from a selection | `DeskPanel`, `MarkerLinkFields` | Not started | Services only |
-| Plan context on the Desk | `PlanContext` | Not started | Not started |
+| Plan context on the Desk | `PlanContext` | Built (B-17) | `workspace`, `plan_context` |
 | Canon | `CanonPanel`, `lib/canon` | Entities and facts built; aliases, entity editing and the Reader preview not | `workspace` (same extent) |
 | Ledger | `LedgerPanel`, `lib/threadLifecycle` | Not started | Services only |
-| Map (plan, phases) | `MapPanel`, `PlanLinkEditor` | Not started | Services only |
+| Map (plan, phases) | `MapPanel`, `PlanLinkEditor` | Plan built (B-32); voice phases not | `workspace`, `plan_*` |
 | Divergence review | `DivergenceReview`, `divergenceStore` | Built | `workspace` |
 | Translator returns | `TranslatorReturnPanel`, `translatorReturnStore` | Built | `workspace` |
 | Queue (findings, proposals) | `QueuePanel` | Not started | Services only |
@@ -198,12 +198,10 @@ The self-test is organised by the critical user journeys (CUJs) of the
 journey list Jetha approved on 2026-11-23. Every Ship-tier journey becomes
 a scenario named by its id, driving the real window against isolated data;
 a journey counts as done when its scenario passes on Linux CI and on the
-Windows desktop. Today there are 44 steps for 30 journeys, all passing on
-Windows (debug build, 2026-11-24). On Linux the first 26 steps (18
-journeys) passed on Ubuntu under WSL with `xvfb-run` and
-`SLINT_BACKEND=winit-skia-software`, which is what the CI job `app` does;
-steps 27 to 43 have not been run on Linux, and the CI job has not yet run
-on the CI runner itself. Step 31 needs `BYRON_CLI` set to the built
+Windows desktop. Today there are 47 steps for 32 journeys, all passing on
+Windows (debug build, 2026-11-25). The CI job `app` runs the same
+self-test on the Linux runner under `xvfb-run`; each merge's run is the
+Linux evidence (main `232b371`: 30 of 30 journeys, 43 of 43 steps). Step 31 needs `BYRON_CLI` set to the built
 `byron` binary; without it that step fails.
 
 | Journey | Steps | |
@@ -216,6 +214,7 @@ on the CI runner itself. Step 31 needs `BYRON_CLI` set to the built
 | B-12 Switch scenes without losing a draft | 7, 10 | |
 | B-13 Recover what I was typing after a crash | 6 | the journal write only; the offer after a restart is tested in `cargo test`, not on the window |
 | B-16 Mark a selection | 36 | kind and note; the selection is made with Shift+arrows and the button reads it from the editor; no thread or fact picker on the bar, no way to remove a marker |
+| B-17 Plan context on the Desk | 47 | the covering nodes, innermost first, with summary, threads and facts, above the editor; reading them saves nothing |
 | B-18 Drop an idea in the notebook | 39, 40 | Ctrl+7, type, Enter, with real keys; the scene being written is not saved or changed; a kit exported afterwards is searched for the note. No edit or delete; "never sent to a model" is not tested, because nothing sends anything to a model yet |
 | B-20 Record source canon with citations | 17, 43, 44 | the whole fact: text or entity value, true from and until, revealed at, in-world date, confidence, who knows it, citation, source; a taken name asks before a namesake is added, and namesakes are told apart in every picker and row. A fact cannot be deleted; an "extracted by" provenance is shown but cannot be set |
 | B-21 Names the reader learns over time | 41 | name, known from, register; no known-until field on the panel, no edit or delete |
@@ -232,6 +231,7 @@ on the CI runner itself. Step 31 needs `BYRON_CLI` set to the built
 | B-48 Keyboard, Japanese input and screen reader | 8 | shortcut only; IME is the harness check, NVDA not written |
 | B-29 Catch ideas and promote them to threads | 32, 33 | Ctrl+6 lands in the idea field; no entity links or load-bearing switch on the panel yet |
 | B-30 Track my promises | 34, 35 | overdue is what the continuity check says; planned-end payoffs need the plan, which has no panel |
+| B-32 Plan top-down | 45, 46 | Map on Ctrl+8: label, parent, span, status, summary, synopsis, threads, facts to establish and to plant; an edit loads the whole node; a span that ends before it starts is refused. Nodes cannot be deleted or reordered by dragging; `order` is set through the action only |
 | B-31 Reattach markers after I change the prose | 37, 38 | a waiting marker is a notice on its scene; there is no list of every waiting marker across scenes |
 | B-35 Run the continuity check | 30 | run from the palette, result shown as JSON; no checker queue panel yet |
 | A-01 Do anything from the keyboard | 27 to 30 | every registry action is in Ctrl+K and the Actions menu; only Save and the Go commands have shortcuts |
@@ -240,7 +240,7 @@ on the CI runner itself. Step 31 needs `BYRON_CLI` set to the built
 | A-06 Preview before an agent changes anything | 27 | Preview on the action form is the dry run |
 
 Ship journeys with no scenario yet, because the panel is not built: B-14
-B-15, B-17, B-32 to B-34, B-47, B-49. A-04 and A-05 are tested
+B-15, B-33, B-34, B-47, B-49. A-04 and A-05 are tested
 outside the window: `crates/byron-app/tests/actions.rs` and
 `crates/byron-cli/tests/cross_app_mcp.rs`.
 

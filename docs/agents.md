@@ -68,6 +68,9 @@ action's argument schema.
 | `continuity_check` | B-35 | no | Run the continuity check over the story or a range; Author only (old name: `check`) |
 | `kit_leak_test` | B-42 | no | Export reader and translator kits to a temporary folder and verify nothing hidden is in them; Author only (old name: `leaktest`) |
 | `archive_import` | B-46 | yes | Import a whole project from an Author archive; a scoped kit is refused |
+| `plan_list` | B-32 | no | The plan nodes the scope can see, with span, status and synopsis; an Author session also sees each summary and the threads and facts it carries |
+| `plan_save` | B-32 | yes | Add a plan node or change one by id: label, span, parent, order, status, summary, synopsis, threads, facts to establish and to plant |
+| `plan_context` | B-17 | no | The plan nodes covering a position, innermost first; the Desk shows these above the editor |
 
 The older commands `byron init`, `byron import md`, `byron publish`,
 `byron kit export` and `byron kit diff` now run these actions. They kept their names and arguments; two behaviours
@@ -213,7 +216,7 @@ refused.
 ## Not done
 
 - Ship journeys with no action yet are the ones whose panel is not built
-  either: the plan, voice phases. There is no action to
+  either: voice phases. There is no action to
   delete or edit a marker; the store has no such operation yet.
 - The Ledger panel's buttons run registry actions (`thread_*`), and what
   it lists is what `thread_list` returns. The Desk's marker bar does the
