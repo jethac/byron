@@ -832,6 +832,7 @@ static REGISTRY: &[ActionSpec] = &[
             ParamSpec { name: "title", kind: ParamKind::String, required: true, help: "The scene's title." },
             ParamSpec { name: "chapter", kind: ParamKind::Integer, required: true, help: "Chapter number, from 1." },
             ParamSpec { name: "scene", kind: ParamKind::Integer, required: true, help: "Scene number within the chapter, from 1." },
+            ParamSpec { name: "book", kind: ParamKind::Integer, required: false, help: "Book number in a series, from 1. Book 1 when left out." },
         ],
         writes: true,
         aliases: &[],

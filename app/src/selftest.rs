@@ -132,68 +132,70 @@ fn journal_draft(app: &App, scene: &str) -> Result<Option<String>, String> {
 
 /// The journeys each step of [`STEPS`] belongs to, in the same order.
 const JOURNEYS: &[&[&str]] = &[
-    &["B-01"],         //  1 launcher shown
-    &["B-01"],         //  2 create a project
-    &["B-10"],         //  3 scene at position zero refused
-    &["B-10"],         //  4 add scenes, reading order
-    &["B-10"],         //  5 type with real key events
-    &["B-13"],         //  6 draft reaches the journal
-    &["B-12"],         //  7 switching asks; keep
-    &["B-10", "B-48"], //  8 Ctrl+S
-    &["B-02", "B-10"], //  9 Unicode save, close, reopen
-    &["B-12"],         // 10 discard and switch
-    &["B-40"],         // 11 first checkpoint
-    &["B-40"],         // 12 pending changes
-    &["B-41"],         // 13 restore as a copy
-    &["B-42"],         // 14 kit through a scene
-    &["B-43"],         // 15 kit diff
-    &["B-45"],         // 16 publish
-    &["B-20"],         // 17 canon with citations
-    &["B-27"],         // 18 fix-it fork
-    &["B-28"],         // 19 divergence review
-    &["B-44"],         // 20 translator returns
-    &["B-03"],         // 21 close asks: keep
-    &["B-03"],         // 22 close: discard
-    &["B-03"],         // 23 close: save
-    &["B-04"],         // 24 Markdown chapters in
-    &["B-46"],         // 25 author archive to another machine
-    &["B-46"],         // 26 scoped kit refused as a project move
-    &["A-01", "A-06"], // 27 an action's form previews, then runs
-    &["A-01"],         // 28 Ctrl+K opens the palette
-    &["A-01"],         // 29 the palette finds an action by typing
-    &["A-01", "B-35"], // 30 the palette runs the continuity check
-    &["A-02", "A-03"], // 31 `byron do` returns the same result
-    &["B-29"],         // 32 Ledger: catch an idea
-    &["B-29"],         // 33 Ledger: promote it to a thread
-    &["B-30"],         // 34 Ledger: overdue at a glance, as the check says
-    &["B-30"],         // 35 Ledger: paid, dropped, reopened
-    &["B-30"],         // 36 Ledger: edit a thread and who it concerns
-    &["B-16"],         // 37 mark a selection made with the keyboard
-    &["B-31"],         // 38 a rewrite makes the marker wait; reattach it
-    &["B-31"],         // 39 a second rewrite; let it go
-    &["B-18"],         // 40 Ctrl+7 opens the notebook mid-sentence
-    &["B-18"],         // 41 type a note, Enter; the draft is untouched
-    &["B-21"],         // 42 names the reader learns, with where
-    &["B-22"],         // 43 what a reader knows before and after the reveal
-    &["B-20"],         // 44 a taken name asks before adding a namesake
-    &["B-20"],         // 45 the whole fact: entity value, end, date, confidence, who knows
-    &["B-32"],         // 46 Map: Ctrl+8, an act and a scene under it, with links
-    &["B-32"],         // 47 Map: edit keeps the links; a bad span is refused
-    &["B-17"],         // 48 Desk: covering plan nodes above the editor
-    &["B-35"],         // 49 Ctrl+9: findings by severity, evidence, stable
-    &["B-34"],         // 50 voice phases from the palette, span and card
-    &["B-15"],         // 51 an early name is underlined as it is typed
-    &["B-14"],         // 52 the sidebar: who is here, as the reader knows them
-    &["B-47"],         // 53 settings: theme, a provider, its key, a role
-    &["B-37"],         // 54 Assist: a stand-in model bound to ask, critic, extractor
-    &["B-38", "B-23"], // 55 Assist: a question previewed item by item, nothing sent
-    &["B-23"],         // 56 Assist: sent; the answer kept in the notebook
-    &["B-39"],         // 57 Assist: the saved scene critiqued; nothing written
-    &["B-24"],         // 58 Assist: a suggested fact accepted as proposed
-    &["B-33"],         // 59 Story Lines: threads across chapters, quiet and shared
-    &["B-49"],         // 60 Story Lines to the other screen, selection shared
-    &["B-02", "B-47"], // 61 the project and the theme are kept for next launch
-    &["B-13"],         // 62 after a crash the project says which scene has a draft
+    &["B-01"],                 //  1 launcher shown
+    &["B-01"],                 //  2 create a project
+    &["B-10"],                 //  3 scene at position zero refused
+    &["B-10"],                 //  4 add scenes, reading order
+    &["B-10"],                 //  5 type with real key events
+    &["B-13"],                 //  6 draft reaches the journal
+    &["B-12"],                 //  7 switching asks; keep
+    &["B-10", "B-48"],         //  8 Ctrl+S
+    &["B-02", "B-10"],         //  9 Unicode save, close, reopen
+    &["B-12"],                 // 10 discard and switch
+    &["B-40"],                 // 11 first checkpoint
+    &["B-40"],                 // 12 pending changes
+    &["B-41"],                 // 13 restore as a copy
+    &["B-42"],                 // 14 kit through a scene
+    &["B-43"],                 // 15 kit diff
+    &["B-45"],                 // 16 publish
+    &["B-20"],                 // 17 canon with citations
+    &["B-27"],                 // 18 fix-it fork
+    &["B-28"],                 // 19 divergence review
+    &["B-44"],                 // 20 translator returns
+    &["B-03"],                 // 21 close asks: keep
+    &["B-03"],                 // 22 close: discard
+    &["B-03"],                 // 23 close: save
+    &["B-04"],                 // 24 Markdown chapters in
+    &["B-46"],                 // 25 author archive to another machine
+    &["B-46"],                 // 26 scoped kit refused as a project move
+    &["A-01", "A-06"],         // 27 an action's form previews, then runs
+    &["A-01"],                 // 28 Ctrl+K opens the palette
+    &["A-01"],                 // 29 the palette finds an action by typing
+    &["A-01", "B-35"],         // 30 the palette runs the continuity check
+    &["A-02", "A-03"],         // 31 `byron do` returns the same result
+    &["B-29"],                 // 32 Ledger: catch an idea
+    &["B-29"],                 // 33 Ledger: promote it to a thread
+    &["B-30"],                 // 34 Ledger: overdue at a glance, as the check says
+    &["B-30"],                 // 35 Ledger: paid, dropped, reopened
+    &["B-30"],                 // 36 Ledger: edit a thread and who it concerns
+    &["B-16"],                 // 37 mark a selection made with the keyboard
+    &["B-31"],                 // 38 a rewrite makes the marker wait; reattach it
+    &["B-31"],                 // 39 a second rewrite; let it go
+    &["B-18"],                 // 40 Ctrl+7 opens the notebook mid-sentence
+    &["B-18"],                 // 41 type a note, Enter; the draft is untouched
+    &["B-21"],                 // 42 names the reader learns, with where
+    &["B-22"],                 // 43 what a reader knows before and after the reveal
+    &["B-20"],                 // 44 a taken name asks before adding a namesake
+    &["B-20"],                 // 45 the whole fact: entity value, end, date, confidence, who knows
+    &["B-32"],                 // 46 Map: Ctrl+8, an act and a scene under it, with links
+    &["B-32"],                 // 47 Map: edit keeps the links; a bad span is refused
+    &["B-17"],                 // 48 Desk: covering plan nodes above the editor
+    &["B-35"],                 // 49 Ctrl+9: findings by severity, evidence, stable
+    &["B-34"],                 // 50 voice phases from the palette, span and card
+    &["B-15"],                 // 51 an early name is underlined as it is typed
+    &["B-14"],                 // 52 the sidebar: who is here, as the reader knows them
+    &["B-47"],                 // 53 settings: theme, a provider, its key, a role
+    &["B-37"],                 // 54 Assist: a stand-in model bound to ask, critic, extractor
+    &["B-38", "B-23"],         // 55 Assist: a question previewed item by item, nothing sent
+    &["B-23"],                 // 56 Assist: sent; the answer kept in the notebook
+    &["B-39"],                 // 57 Assist: the saved scene critiqued; nothing written
+    &["B-24"],                 // 58 Assist: a suggested fact accepted as proposed
+    &["B-33"],                 // 59 Story Lines: threads across chapters, quiet and shared
+    &["B-49"],                 // 60 Story Lines to the other screen, selection shared
+    &["B-20", "B-21"],         // 61 Canon: an entity renamed with notes; a name gets an end
+    &["B-10", "B-16", "B-30"], // 62 book 2; a marker linked to a thread and a fact; paid at the Desk
+    &["B-02", "B-47"],         // 63 the project and the theme are kept for next launch
+    &["B-13"],                 // 64 after a crash the project says which scene has a draft
 ];
 
 /// One line per journey, for the report and the docs.
@@ -377,7 +379,7 @@ const STEPS: &[Step] = &[
         app.window
             .invoke_create_scene("Zero".into(), "0".into(), "1".into());
         check(
-            app.window.get_scene_error() == "Chapter and scene numbers start at 1",
+            app.window.get_scene_error() == "Book, chapter and scene numbers start at 1",
             format!("unexpected message: {}", app.window.get_scene_error()),
         )?;
         check(
@@ -3660,6 +3662,199 @@ const STEPS: &[Step] = &[
                 at.x,
                 at.y,
                 monitors.len()
+            ))
+        },
+    ),
+    (
+        "Canon: an entity is renamed and given notes, keeping its id; a name gets an end, edited in place",
+        |app, _| {
+            let w = &app.window;
+            press(app, slint::platform::Key::Control, Some('4'));
+            check(
+                w.get_view() == "canon",
+                format!("{WAIT}Ctrl+4 did not show Canon"),
+            )?;
+            let first = w
+                .get_entity_options()
+                .row_data(0)
+                .ok_or("no entity to edit")?;
+            w.set_entity_edit_id(first.value.clone());
+            w.invoke_load_entity(first.value.clone());
+            let before = w.get_entity_edit_name();
+            check(
+                before == first.label.split(" (").next().unwrap_or_default(),
+                format!("the form shows {before:?} for {:?}", first.label),
+            )?;
+            let count = |app: &App| {
+                app.workspace
+                    .borrow()
+                    .snapshot()
+                    .map(|s| s.entities.len())
+                    .unwrap_or_default()
+            };
+            let entities = count(app);
+            w.set_entity_edit_name(format!("{before} Renamed").into());
+            w.set_entity_edit_notes("SELFTEST-ENTITY-NOTE".into());
+            w.invoke_save_entity_edit();
+            let saved = app
+                .workspace
+                .borrow()
+                .snapshot()
+                .and_then(|s| {
+                    s.entities
+                        .iter()
+                        .find(|e| e.id.as_str() == first.value.as_str())
+                        .cloned()
+                })
+                .ok_or("the entity lost its id")?;
+            check(
+                saved.canonical == format!("{before} Renamed")
+                    && saved.notes == "SELFTEST-ENTITY-NOTE"
+                    && count(app) == entities,
+                format!(
+                    "saved as {:?} / {:?}, {} entities: {}",
+                    saved.canonical,
+                    saved.notes,
+                    count(app),
+                    w.get_canon_error()
+                ),
+            )?;
+            // Back to its name, for the steps after.
+            w.set_entity_edit_name(before.clone());
+            w.invoke_save_entity_edit();
+
+            // A recorded name: load it, give it an end, record it again.
+            let names = |app: &App| {
+                app.workspace
+                    .borrow()
+                    .snapshot()
+                    .map(|s| s.aliases.clone())
+                    .unwrap_or_default()
+            };
+            let aliases = names(app);
+            let alias = aliases.first().ok_or("no recorded name")?.clone();
+            w.invoke_load_alias(0);
+            check(
+                w.get_alias_name() == alias.name.as_str()
+                    && w.get_alias_from() == alias.known_from.to_string().as_str(),
+                format!(
+                    "the name form shows {:?} from {:?}",
+                    w.get_alias_name(),
+                    w.get_alias_from()
+                ),
+            )?;
+            // A chapter after it is first known.
+            let until = format!(
+                "{}.{}.1",
+                alias.known_from.book,
+                alias.known_from.chapter + 1
+            );
+            w.set_alias_until(until.as_str().into());
+            w.invoke_record_alias(
+                w.get_alias_entity(),
+                w.get_alias_name(),
+                w.get_alias_from(),
+                w.get_alias_register(),
+            );
+            let after = names(app);
+            let edited = after
+                .iter()
+                .find(|a| a.id == alias.id)
+                .ok_or("the name lost its id")?;
+            check(
+                after.len() == aliases.len()
+                    && edited.known_until.map(|p| p.to_string()).as_deref() == Some(until.as_str()),
+                format!(
+                    "{} names; until {:?}; {} / announced {}",
+                    after.len(),
+                    edited.known_until,
+                    w.get_names_error(),
+                    w.get_announce()
+                ),
+            )?;
+            check(
+                w.get_alias_lines().iter().any(|l| {
+                    l.contains(&format!("“{}”", alias.name))
+                        && l.contains(&format!("until {until}"))
+                }),
+                "the list does not show the end",
+            )?;
+            Ok(format!(
+                "{before} kept its id; {} until {until}",
+                alias.name
+            ))
+        },
+    ),
+    (
+        "Desk: a scene in book 2; the marker bar links a marker to a thread and a fact; Mark paid starts at the Desk",
+        |app, _| {
+            let w = &app.window;
+            press(app, slint::platform::Key::Control, Some('1'));
+            w.set_new_scene_book("2".into());
+            w.invoke_create_scene("The second book".into(), "1".into(), "1".into());
+            w.set_new_scene_book("1".into());
+            let row = w
+                .get_scenes()
+                .iter()
+                .find(|r| r.title == "The second book")
+                .ok_or(format!("no scene in book 2: {}", w.get_scene_error()))?;
+            check(
+                row.position == "2.1.1",
+                format!("it is at {}", row.position),
+            )?;
+            w.invoke_select_scene(row.id.clone());
+            w.set_draft_text("The second book begins.".into());
+            w.invoke_draft_edited("The second book begins.".into());
+            w.invoke_save();
+            // A thread and a fact from the bar's choices.
+            let thread = w
+                .get_marker_thread_options()
+                .iter()
+                .find(|o| !o.value.is_empty())
+                .ok_or("no thread to link")?;
+            let fact = w
+                .get_marker_fact_options()
+                .iter()
+                .find(|o| !o.value.is_empty())
+                .ok_or("no fact to link")?;
+            w.set_marker_thread(thread.value.clone());
+            w.set_marker_fact(fact.value.clone());
+            w.set_marker_kind("foreshadow".into());
+            // "The second" in "The second book begins."
+            w.invoke_mark_selection(0, 10, "foreshadow".into(), "".into());
+            let marker = app
+                .workspace
+                .borrow()
+                .snapshot()
+                .and_then(|s| s.markers.iter().find(|m| m.position.book == 2).cloned())
+                .ok_or(format!(
+                    "no marker in book 2: {} {}",
+                    w.get_marker_error(),
+                    w.get_marker_next()
+                ))?;
+            check(
+                marker.thread.as_ref().map(|t| t.as_str()) == Some(thread.value.as_str())
+                    && marker.fact.as_ref().map(|f| f.as_str()) == Some(fact.value.as_str()),
+                format!("the marker links {:?} and {:?}", marker.thread, marker.fact),
+            )?;
+            w.set_marker_thread("".into());
+            w.set_marker_fact("".into());
+
+            // In the Ledger, paying an open thread starts where the Desk is.
+            press(app, slint::platform::Key::Control, Some('6'));
+            let open = w
+                .get_ledger_rows()
+                .iter()
+                .find(|r| r.status == "open")
+                .ok_or("no open thread")?;
+            w.invoke_select_thread(open.id.clone());
+            check(
+                w.get_thread_position() == "2.1.1",
+                format!("Mark paid would record {:?}", w.get_thread_position()),
+            )?;
+            Ok(format!(
+                "2.1.1; marker links {} and {}",
+                thread.label, fact.label
             ))
         },
     ),
