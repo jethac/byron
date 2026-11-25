@@ -1778,6 +1778,166 @@ fn ideas_become_threads_and_the_ledger_shows_what_is_owed() {
     );
 }
 
+/// The former React Ledger's edit form: a thread's title, notes, quiet
+/// limit, weight and the entities it concerns are edited in place. Only what
+/// is given changes, a repeat changes nothing, and readers never see who the
+/// author tied it to.
+#[test]
+fn a_thread_is_edited_and_concerns_the_entities_it_names() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    author_tool(
+        &session,
+        "thread_idea_add",
+        json!({"title": "The keeper knows"}),
+    );
+    author_tool(
+        &session,
+        "thread_promote",
+        json!({"thread": "The keeper knows", "opened_at": "1.2.1"}),
+    );
+    let edit = json!({
+        "thread": "The keeper knows",
+        "title": "The keeper knows her name",
+        "notes": "AUTHOR-ONLY why it matters",
+        "max_gap": "2",
+        "load_bearing": true,
+        "entities": "Truename Vance",
+    });
+
+    // A dry run says what would change and changes nothing.
+    let mut dry = edit.clone();
+    dry["dry_run"] = json!(true);
+    let previewed = author_tool(&session, "thread_edit", dry);
+    assert_eq!(previewed["changed"], json!(true));
+    assert_eq!(
+        author_tool(&session, "thread_list", json!({}))["threads"][0]["title"],
+        "The keeper knows"
+    );
+
+    let edited = author_tool(&session, "thread_edit", edit.clone());
+    let thread = &edited["thread"];
+    assert_eq!(edited["changed"], json!(true));
+    assert_eq!(thread["title"], "The keeper knows her name");
+    assert_eq!(thread["status"], "open", "the status is not an edit");
+    assert_eq!(thread["opened_at"], "1.2.1");
+    assert_eq!(
+        (thread["max_gap"].clone(), thread["load_bearing"].clone()),
+        (json!(2), json!(true))
+    );
+    assert_eq!(
+        thread["entities"],
+        json!([{"id": "ent_heroine", "name": "Truename Vance"}])
+    );
+    // The same edit again changes nothing; by id it finds the same thread.
+    let mut again = edit.clone();
+    again["thread"] = thread["id"].clone();
+    assert_eq!(
+        author_tool(&session, "thread_edit", again)["changed"],
+        json!(false)
+    );
+    let listed = author_tool(&session, "thread_list", json!({}));
+    assert_eq!(listed["threads"][0]["entities"][0]["id"], "ent_heroine");
+
+    // Only what is given changes; an empty list clears who it concerns.
+    let cleared = author_tool(
+        &session,
+        "thread_edit",
+        json!({"thread": "The keeper knows her name", "entities": "", "max_gap": ""}),
+    );
+    assert_eq!(cleared["thread"]["entities"], json!([]));
+    assert_eq!(cleared["thread"]["max_gap"], Value::Null);
+    assert_eq!(cleared["thread"]["notes"], "AUTHOR-ONLY why it matters");
+
+    // A reader sees the thread but not who the author tied it to, its
+    // notes, or a way to change it.
+    let reader = reader(&path, 9);
+    let (seen, is_error) = tool(&reader, "thread_list", json!({}));
+    assert!(!is_error, "{seen}");
+    let text = seen.to_string();
+    assert!(
+        !text.contains("entities") && !text.contains("AUTHOR-ONLY"),
+        "{seen}"
+    );
+    let (refused, is_error) = tool(
+        &reader,
+        "thread_edit",
+        json!({"thread": "The keeper knows her name", "title": "x"}),
+    );
+    assert!(
+        is_error && refused["next"].as_str().unwrap().contains("author"),
+        "{refused}"
+    );
+
+    // Refusals say what to do next, and change nothing.
+    author_tool(
+        &session,
+        "thread_idea_add",
+        json!({"title": "Still an idea"}),
+    );
+    author_tool(
+        &session,
+        "thread_pay",
+        json!({"thread": "The keeper knows her name", "paid_at": "1.4.1"}),
+    );
+    for (arguments, next) in [
+        (
+            json!({"thread": "The keeper knows her name", "entities": "Nobody"}),
+            "canon_at",
+        ),
+        (
+            json!({"thread": "The keeper knows her name", "title": "  "}),
+            "title",
+        ),
+        (
+            json!({"thread": "The keeper knows her name", "title": "Still an idea"}),
+            "title of its own",
+        ),
+        (
+            json!({"thread": "Still an idea", "opened_at": "1.1.1"}),
+            "thread_promote",
+        ),
+        (
+            json!({"thread": "The keeper knows her name", "opened_at": "1.5.1"}),
+            "before the payoff",
+        ),
+        (
+            json!({"thread": "The keeper knows her name", "max_gap": "lots"}),
+            "whole number",
+        ),
+        (
+            json!({"thread": "No such thread", "title": "x"}),
+            "thread_list",
+        ),
+    ] {
+        let (refused, is_error) = tool(&session, "thread_edit", arguments.clone());
+        assert!(
+            is_error && refused["next"].as_str().unwrap().contains(next),
+            "{arguments}: {refused}"
+        );
+    }
+    let after = author_tool(&session, "thread_list", json!({}));
+    let kept = after["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == thread["id"])
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (
+            kept["title"].clone(),
+            kept["opened_at"].clone(),
+            kept["status"].clone()
+        ),
+        (
+            json!("The keeper knows her name"),
+            json!("1.2.1"),
+            json!("paid")
+        )
+    );
+}
+
 // ---- B-16, B-31: markers -----------------------------------------------------
 
 /// Words are marked by quoting them; the marker carries a kind, a note and
