@@ -3,7 +3,44 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-26 (React and Tauri removed; IME and NVDA reruns done).
+Last updated: 2026-11-26 (model assistance, release builds, the #92 workflow on release builds, audit gaps).
+
+**State at 2026-11-26, later.** Main is `6f96c66`. Merged since #130, each on green Windows gates and Linux CI:
+
+- **#132:** after the palette ran an action, nothing had the focus and every shortcut was dead until a click. This was the self-test's one-off "Ctrl+6 did not show the Ledger", which only showed when step 31 failed first. Step 32 now presses Ctrl+6 over the open form on every run.
+- **#133:** release builds. A tag builds a Linux tarball, a Windows zip and, for stable tags, a per-user MSI. The self-test runs on each unpacked archive and on the installed MSI, which is then uninstalled. The PR's own run passed 38 of 38 journeys on all three. See `docs/releasing.md`.
+- **#134:** a thread's title, notes, quiet limit, weight and who it concerns are edited from the Ledger (`thread_edit`).
+- **#135:** model assistance.
+  - `assist_ask`, `assist_critique`, `assist_extract`, `assist_accept` and `assist_keep` are in the registry, and the Assist panel opens with Ctrl+Shift+A.
+  - Nothing is sent before a preview whose approval the send quotes.
+  - The context is built in the session's scope: reader and translator sessions never send later facts, unrevealed names, citations or findings.
+  - Tests use a loopback model: `tests/assist.rs` and self-test steps 54 to 58.
+- **#136:** the #92 author workflow from 2026-10-11, scripted (`byron-studio --workflow`, `docs/author-workflow-92.md`). It passed 12 of 12 on Linux and Windows release builds; the evidence is in `docs/evidence/author-workflow/`.
+- **#137:** user-facing React behaviour the audit had counted as shell-only:
+  - markers linked to a thread and a fact;
+  - scenes in any book;
+  - entity rename and notes;
+  - names with an end date, edited in place;
+  - Mark paid starting where the Desk is;
+  - a comparison on show that follows canon edits.
+
+The self-test is now 64 steps for 43 journeys.
+
+Still open:
+- **Lower audit gaps, not ported:**
+  - waiting markers across scenes;
+  - provenance back to authored;
+  - a model per role;
+  - a quick note on the Desk;
+  - recovery details in the banner;
+  - one-step open threads;
+  - load-bearing shown on the Ledger row.
+- **Continue and rewrite with a model (B-39):** not built.
+- **Removing items from a preview (B-38):** not built.
+- **IME and NVDA:** not rerun on the panels added since `ecb5e13` (Assist, the thread form, the marker bar's links).
+- **No tag has been pushed,** so there is no draft release yet.
+
+**Earlier on 2026-11-26.**
 
 **State at 2026-11-26.** Main is `46a79d2` (#130, merged with a merge commit; Windows gates and Linux CI green). The React frontend (`src/`, 41 test files, 421
 test cases) and the Tauri crate (`src-tauri/`, 69 tests) are deleted, with
