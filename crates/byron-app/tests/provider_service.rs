@@ -2,9 +2,13 @@
 //! loopback fake HTTP server and an in-memory (or erroring) key store, so no
 //! real model endpoint, secret service or credential is ever touched.
 //!
-//! Exercises the same command modules and registry used by the desktop.
+//! Exercises `byron_app::provider` and `byron_app::session` directly. Ported
+//! from the removed Tauri crate's `tests/provider_service.rs`: the
+//! project-bound tests drive the same functions through a small JSON
+//! dispatcher instead of Tauri's IPC mock.
 
-use byron_lib::{commands, provider_commands};
+use byron_app::runtime::block_on;
+use byron_app::{provider as provider_commands, session as commands};
 
 use std::sync::Arc;
 
@@ -290,7 +294,7 @@ fn settings_round_trip_and_config_file_never_contains_key_material() {
         .0
         .save_config(provider_config(&mock.base_url, Some("test-key")))
         .expect("save config");
-    tauri::async_runtime::block_on(state.0.set_key("test-key", SECRET)).expect("set key");
+    block_on(state.0.set_key("test-key", SECRET)).expect("set key");
 
     // A fresh service over the same directory sees the persisted config.
     let reloaded = ProviderState::with_key_store(dir.path().to_path_buf(), keys);
@@ -308,7 +312,7 @@ fn settings_round_trip_and_config_file_never_contains_key_material() {
     assert!(file.contains("test-key"));
 
     // The key itself still resolves from the (fake) OS keychain.
-    let status = tauri::async_runtime::block_on(reloaded.0.key_status("test-key")).unwrap();
+    let status = block_on(reloaded.0.key_status("test-key")).unwrap();
     assert!(status);
 }
 
@@ -325,7 +329,7 @@ fn execute_sends_the_approved_messages_with_budget_clamp_and_stored_key() {
         .0
         .save_binding(role_binding(Role::Ask, "local", "test-model", 512))
         .unwrap();
-    tauri::async_runtime::block_on(state.0.set_key("test-key", SECRET)).unwrap();
+    block_on(state.0.set_key("test-key", SECRET)).unwrap();
 
     let revision = state.0.settings_view().revision;
     let request = execute_request_with_revision(
@@ -337,7 +341,7 @@ fn execute_sends_the_approved_messages_with_budget_clamp_and_stored_key() {
         ask_messages(),
         revision,
     );
-    let response = tauri::async_runtime::block_on(state.0.execute(request)).expect("execute");
+    let response = block_on(state.0.execute(request)).expect("execute");
     assert_eq!(response.text, "Answer");
     assert_eq!(response.input_tokens, Some(3));
     assert_eq!(response.output_tokens, Some(5));
@@ -394,7 +398,7 @@ fn execute_without_a_key_ref_sends_no_authorization_header() {
         }],
         revision,
     );
-    tauri::async_runtime::block_on(state.0.execute(request)).expect("execute");
+    block_on(state.0.execute(request)).expect("execute");
     let sent = &mock.requests()[0];
     assert!(
         sent.header("Authorization").is_none(),
@@ -414,7 +418,7 @@ fn execute_reports_missing_binding_and_missing_key_clearly() {
 
     // No binding for the operation's role.
     let revision = state.0.settings_view().revision;
-    let error = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
+    let error = block_on(state.0.execute(execute_request_with_revision(
         "req-3",
         ProviderOperation::Ask,
         "local",
@@ -435,7 +439,7 @@ fn execute_reports_missing_binding_and_missing_key_clearly() {
         .save_binding(role_binding(Role::Ask, "local", "test-model", 128))
         .unwrap();
     let revision = state.0.settings_view().revision;
-    let error = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
+    let error = block_on(state.0.execute(execute_request_with_revision(
         "req-4",
         ProviderOperation::Ask,
         "local",
@@ -481,7 +485,7 @@ fn execute_rejects_when_settings_changed_since_the_request_was_prepared() {
         .save_binding(role_binding(Role::Ask, "local", "other-model", 128))
         .unwrap();
     let revision = state.0.settings_view().revision;
-    let error = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
+    let error = block_on(state.0.execute(execute_request_with_revision(
         "req-5",
         ProviderOperation::Ask,
         "local",
@@ -515,7 +519,7 @@ fn execute_rejects_oversized_requests_before_any_network_call() {
         content: "x".repeat(300_000),
     }];
     let revision = state.0.settings_view().revision;
-    let error = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
+    let error = block_on(state.0.execute(execute_request_with_revision(
         "req-6",
         ProviderOperation::Extract,
         "local",
@@ -560,7 +564,7 @@ fn cancelled_request_is_discarded_and_reports_cancellation() {
         ask_messages(),
         revision,
     );
-    let task = tauri::async_runtime::spawn(async move { task_state.execute(request).await });
+    let task = byron_app::runtime::spawn(async move { task_state.execute(request).await });
 
     // Wait until the request actually reached the (stalling) server, so the
     // cancellation races a real in-flight call rather than the queue.
@@ -576,7 +580,7 @@ fn cancelled_request_is_discarded_and_reports_cancellation() {
         state.0.cancel("cancel-me"),
         "an in-flight task should be aborted"
     );
-    let outcome = tauri::async_runtime::block_on(task);
+    let outcome = block_on(task);
     match outcome {
         // The outer task wraps execute's own Result.
         Ok(Err(error)) => {
@@ -637,14 +641,12 @@ fn duplicate_request_id_is_refused_and_never_reaches_http() {
         )
     };
 
-    let first = tauri::async_runtime::block_on(state.0.execute(request("send-1")))
-        .expect("first execution with this id");
+    let first = block_on(state.0.execute(request("send-1"))).expect("first execution with this id");
     assert_eq!(first.text, "first answer");
 
     // The same identifier must not reuse — let alone overwrite — the
     // completed identity. It is refused before any network activity.
-    let error = tauri::async_runtime::block_on(state.0.execute(request("send-1")))
-        .expect_err("duplicate request id");
+    let error = block_on(state.0.execute(request("send-1"))).expect_err("duplicate request id");
     let message = error.to_string().to_lowercase();
     assert!(message.contains("already"), "unclear error: {error}");
     assert_eq!(
@@ -725,16 +727,16 @@ fn key_set_status_delete_round_trip_with_empty_value_deleting() {
     let dir = tempfile::tempdir().unwrap();
     let state = service_with_keys(&dir, Arc::new(MemoryKeys::default()));
 
-    tauri::async_runtime::block_on(state.0.set_key("k", SECRET)).unwrap();
+    block_on(state.0.set_key("k", SECRET)).unwrap();
     assert!(
-        tauri::async_runtime::block_on(state.0.key_status("k")).unwrap(),
+        block_on(state.0.key_status("k")).unwrap(),
         "key should be stored"
     );
     // Empty value deletes, matching byron-providers keychain semantics.
-    tauri::async_runtime::block_on(state.0.set_key("k", "")).unwrap();
-    assert!(!tauri::async_runtime::block_on(state.0.key_status("k")).unwrap());
-    tauri::async_runtime::block_on(state.0.delete_key("k")).unwrap();
-    assert!(!tauri::async_runtime::block_on(state.0.key_status("k")).unwrap());
+    block_on(state.0.set_key("k", "")).unwrap();
+    assert!(!block_on(state.0.key_status("k")).unwrap());
+    block_on(state.0.delete_key("k")).unwrap();
+    assert!(!block_on(state.0.key_status("k")).unwrap());
 }
 
 #[test]
@@ -743,7 +745,7 @@ fn keychain_absence_is_reported_clearly_and_never_leaks_the_value() {
     let mock = mock::MockServer::start(chat_ok("unused"));
     let state = service_with_keys(&dir, Arc::new(BrokenKeys));
 
-    let error = tauri::async_runtime::block_on(state.0.set_key("k", SECRET)).expect_err("broken");
+    let error = block_on(state.0.set_key("k", SECRET)).expect_err("broken");
     let message = error.to_string().to_lowercase();
     assert!(message.contains("keychain"), "unclear error: {error}");
     assert!(
@@ -760,7 +762,7 @@ fn keychain_absence_is_reported_clearly_and_never_leaks_the_value() {
         .save_binding(role_binding(Role::Ask, "local", "test-model", 64))
         .unwrap();
     let revision = state.0.settings_view().revision;
-    let error = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
+    let error = block_on(state.0.execute(execute_request_with_revision(
         "req-7",
         ProviderOperation::Ask,
         "local",
@@ -873,7 +875,7 @@ fn failed_persistence_leaves_confirmed_settings_and_calls_unchanged() {
 
     // Calls keep using the previously confirmed binding and endpoint.
     let revision = state.0.settings_view().revision;
-    let response = tauri::async_runtime::block_on(state.0.execute(execute_request_with_revision(
+    let response = block_on(state.0.execute(execute_request_with_revision(
         "req-tx",
         ProviderOperation::Ask,
         "local",
@@ -940,7 +942,7 @@ fn same_name_settings_changes_reject_a_prepared_request_before_http() {
     // request must be refused before any network call.
     let moved = provider_config("http://127.0.0.1:9/v1", None);
     state.0.save_config(moved).unwrap();
-    let error = tauri::async_runtime::block_on(state.0.execute(request(prepared)))
+    let error = block_on(state.0.execute(request(prepared)))
         .expect_err("endpoint changed under the prepared request");
     assert!(
         error.to_string().to_lowercase().contains("changed"),
@@ -959,15 +961,14 @@ fn same_name_settings_changes_reject_a_prepared_request_before_http() {
     let mut hot = role_binding(Role::Ask, "local", "test-model", 128);
     hot.params.temperature = Some(0.9);
     state.0.save_binding(hot).unwrap();
-    let error = tauri::async_runtime::block_on(state.0.execute(request(prepared)))
+    let error = block_on(state.0.execute(request(prepared)))
         .expect_err("temperature changed under the prepared request");
     assert!(error.to_string().to_lowercase().contains("changed"));
     assert!(mock.requests().is_empty());
 
     // A fresh preview (current revision) after the temperature change works.
     let fresh = state.0.settings_view().revision;
-    let response =
-        tauri::async_runtime::block_on(state.0.execute(request(fresh))).expect("fresh request");
+    let response = block_on(state.0.execute(request(fresh))).expect("fresh request");
     assert_eq!(response.text, "Answer");
     assert_eq!(mock.requests().len(), 1);
 
@@ -976,7 +977,7 @@ fn same_name_settings_changes_reject_a_prepared_request_before_http() {
         .0
         .save_binding(role_binding(Role::Ask, "local", "test-model", 4096))
         .unwrap();
-    let error = tauri::async_runtime::block_on(state.0.execute(request(fresh)))
+    let error = block_on(state.0.execute(request(fresh)))
         .expect_err("budget changed under the prepared request");
     assert!(error.to_string().to_lowercase().contains("changed"));
     assert_eq!(mock.requests().len(), 1);
@@ -987,7 +988,7 @@ fn same_name_settings_changes_reject_a_prepared_request_before_http() {
         .0
         .save_config(provider_config(&mock.base_url, Some("test-key")))
         .unwrap();
-    let error = tauri::async_runtime::block_on(state.0.execute(request(fresh)))
+    let error = block_on(state.0.execute(request(fresh)))
         .expect_err("key reference changed under the prepared request");
     assert!(error.to_string().to_lowercase().contains("changed"));
     assert_eq!(
@@ -999,7 +1000,7 @@ fn same_name_settings_changes_reject_a_prepared_request_before_http() {
     // Removals also invalidate: removing the binding rejects a prepared ask.
     let fresh = state.0.settings_view().revision;
     state.0.remove_binding(Role::Ask).unwrap();
-    let error = tauri::async_runtime::block_on(state.0.execute(request(fresh)))
+    let error = block_on(state.0.execute(request(fresh)))
         .expect_err("binding removed under the prepared request");
     assert!(
         error.to_string().to_lowercase().contains("changed")
@@ -1043,192 +1044,99 @@ fn settings_view_revision_is_opaque_and_advances_on_every_confirmed_change() {
     assert_eq!(state.0.settings_view().revision, before);
 }
 
-#[test]
-fn command_wrappers_are_registered_and_reachable_through_the_tauri_harness() {
-    use tauri::{
-        ipc::{CallbackFn, InvokeBody},
-        test::{
-            get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY,
-        },
-        webview::InvokeRequest,
-        WebviewWindow,
-    };
-
-    let invoke =
-        |view: &WebviewWindow<MockRuntime>, command: &str, body: Value| -> Result<Value, Value> {
-            get_ipc_response(
-                view,
-                InvokeRequest {
-                    cmd: command.into(),
-                    callback: CallbackFn(0),
-                    error: CallbackFn(1),
-                    // The app origin a local webview reports: Windows serves it over http.
-                    url: if cfg!(windows) {
-                        "http://tauri.localhost"
-                    } else {
-                        "tauri://localhost"
-                    }
-                    .parse()
-                    .unwrap(),
-                    body: InvokeBody::Json(body),
-                    headers: Default::default(),
-                    invoke_key: INVOKE_KEY.into(),
-                },
-            )
-            .map(|response| response.deserialize().unwrap())
-        };
-
-    let dir = tempfile::tempdir().unwrap();
-    let mock = mock::MockServer::start(chat_ok("Answer"));
-    let app = mock_builder()
-        .manage(StudioState::new())
-        .manage(ProviderState::with_key_store(
-            dir.path().to_path_buf(),
-            Arc::new(MemoryKeys::default()),
-        ))
-        .invoke_handler(byron_lib::invoke_handler())
-        .build(mock_context(noop_assets()))
-        .unwrap();
-    let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
-        .build()
-        .unwrap();
-
-    let settings = invoke(&view, "provider_settings", json!({})).unwrap();
-    assert_eq!(settings["settings"]["providers"], json!({}));
-    assert_eq!(settings["revision"], json!(0));
-
-    let config = json!({
-        "name": "local",
-        "kind": "open_ai_compatible",
-        "base_url": mock.base_url,
-        "model": "test-model",
-        "key_ref": "test-key"
-    });
-    invoke(&view, "provider_save_config", json!({ "config": config })).unwrap();
-    invoke(
-        &view,
-        "provider_set_key",
-        json!({ "name": "test-key", "value": SECRET }),
-    )
-    .unwrap();
-    let status = invoke(&view, "provider_key_status", json!({ "name": "test-key" })).unwrap();
-    assert_eq!(status, json!(true));
-
-    let binding = json!({
-        "role": "ask",
-        "provider": "local",
-        "model": "test-model",
-        "budget_tokens": 512,
-        "params": { "temperature": 0.2 }
-    });
-    invoke(
-        &view,
-        "provider_save_binding",
-        json!({ "binding": binding }),
-    )
-    .unwrap();
-
-    // The settings view carries the opaque revision a prepared request
-    // must echo back.
-    let view_settings = invoke(&view, "provider_settings", json!({})).unwrap();
-    let revision = view_settings["revision"].as_u64().expect("revision");
-    assert!(
-        view_settings["settings"]["providers"]
-            .as_object()
-            .unwrap()
-            .is_empty()
-            || view_settings["settings"]["providers"]["local"].is_object(),
-        "settings payload shape"
-    );
-
-    // Assistance runs inside a project: origin identity is required and
-    // verified against the actually open project.
-    let project_dir = tempfile::tempdir().unwrap();
-    let created = invoke(
-        &view,
-        "create_series",
-        json!({ "path": project_dir.path().join("origin.byron"), "title": "Origin", "kind": "original" }),
-    )
-    .unwrap();
-    // The origin a client echoes back is the path the snapshot reports (the
-    // canonical one), which is not always the path it asked to create: on
-    // Windows it gains a `\\?\` prefix, on macOS `/var` becomes `/private/var`.
-    let project_path =
-        std::path::PathBuf::from(created["project"]["path"].as_str().expect("project path"));
-
-    let response = invoke(
-        &view,
-        "provider_execute",
-        json!({
-            "request": {
-                "request_id": "ipc-1",
-                "operation": "ask",
-                "provider": "local",
-                "model": "test-model",
-                "max_output_tokens": 9999,
-                "revision": revision,
-                "origin": { "project_path": project_path },
-                "messages": [
-                    { "role": "system", "content": "system text" },
-                    { "role": "user", "content": "user question" }
-                ]
-            }
-        }),
-    )
-    .unwrap();
-    assert_eq!(response["text"], "Answer");
-    assert_eq!(response["request_id"], "ipc-1");
-    assert_eq!(
-        response["origin"]["project_path"],
-        json!(project_path.to_string_lossy())
-    );
-
-    // The executed request can be captured into its own project's
-    // notebook through the project-bound command.
-    let snapshot = invoke(
-        &view,
-        "provider_capture_result",
-        json!({ "capture": { "request_id": "ipc-1", "body": "Captured answer", "project_path": project_path
-         } }),
-    )
-    .unwrap();
-    assert_eq!(snapshot["notebook"][0]["body"], "Captured answer");
-
-    // The stored key must not appear anywhere in the settings payload.
-    let settings = invoke(&view, "provider_settings", json!({})).unwrap();
-    let rendered = settings.to_string();
-    assert!(
-        !rendered.contains(SECRET),
-        "settings must never carry key material"
-    );
-
-    let cancelled = invoke(&view, "provider_cancel", json!({ "id": "ipc-1" })).unwrap();
-    assert_eq!(cancelled, json!(false), "nothing in flight");
-
-    let removed = invoke(&view, "provider_remove_config", json!({ "name": "local" })).unwrap();
-    assert!(removed["settings"]["providers"]
-        .as_object()
-        .unwrap()
-        .is_empty());
-}
-
 // ================================================== project-bound results
 
-/// End-to-end harness for the project-bound commands: real Tauri handlers,
+/// End-to-end harness for the project-bound commands: the real functions,
 /// a real StudioState, on-disk SQLite projects and the fake HTTP server.
 mod bound {
     use super::*;
-    use tauri::{
-        ipc::{CallbackFn, InvokeBody},
-        test::{
-            get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime, INVOKE_KEY,
-        },
-        webview::InvokeRequest,
-        WebviewWindow,
-    };
+
+    /// The two pieces of shell state the provider commands take, shared so
+    /// a request can run on another thread while the test switches project.
+    #[derive(Clone)]
+    pub struct Invoker {
+        studio: Arc<StudioState>,
+        provider: Arc<ProviderState>,
+    }
+
+    fn arg<T: serde::de::DeserializeOwned>(body: &Value, name: &str) -> Result<T, Value> {
+        serde_json::from_value(body[name].clone())
+            .map_err(|error| Value::String(format!("invalid argument {name}: {error}")))
+    }
+
+    fn reply<T: serde::Serialize>(result: Result<T, String>) -> Result<Value, Value> {
+        result
+            .map(|value| serde_json::to_value(value).unwrap())
+            .map_err(Value::String)
+    }
+
+    impl Invoker {
+        /// Calls the named command with its JSON arguments, as the shell did.
+        pub fn invoke(&self, command: &str, body: Value) -> Result<Value, Value> {
+            let studio = &*self.studio;
+            let provider = &*self.provider;
+            match command {
+                "create_series" => reply(commands::create_series(
+                    arg(&body, "path")?,
+                    arg(&body, "title")?,
+                    arg(&body, "kind")?,
+                    studio,
+                )),
+                "open_series" => reply(commands::open_series(arg(&body, "path")?, studio)),
+                "close_series" => reply(commands::close_series(studio)),
+                "fork_series" => reply(commands::fork_series(
+                    arg(&body, "path")?,
+                    arg(&body, "title")?,
+                    studio,
+                )),
+                "create_scene" => reply(commands::create_scene(
+                    arg(&body, "title")?,
+                    arg(&body, "position")?,
+                    studio,
+                )),
+                "save_scene" => reply(commands::save_scene(
+                    arg(&body, "id")?,
+                    arg(&body, "text")?,
+                    studio,
+                )),
+                "upsert_entity" => reply(commands::upsert_entity(arg(&body, "entity")?, studio)),
+                "upsert_fact" => reply(commands::upsert_fact(arg(&body, "fact")?, studio)),
+                "provider_settings" => reply(provider_commands::provider_settings(provider)),
+                "provider_save_config" => reply(block_on(provider_commands::provider_save_config(
+                    arg(&body, "config")?,
+                    provider,
+                ))),
+                "provider_save_binding" => reply(block_on(
+                    provider_commands::provider_save_binding(arg(&body, "binding")?, provider),
+                )),
+                "provider_execute" => reply(block_on(provider_commands::provider_execute(
+                    arg(&body, "request")?,
+                    provider,
+                    studio,
+                ))),
+                "provider_cancel" => reply(provider_commands::provider_cancel(
+                    arg(&body, "id")?,
+                    provider,
+                )),
+                "provider_capture_result" => reply(provider_commands::provider_capture_result(
+                    arg(&body, "capture")?,
+                    provider,
+                    studio,
+                )),
+                "provider_accept_suggestion" => {
+                    reply(provider_commands::provider_accept_suggestion(
+                        arg(&body, "accept")?,
+                        provider,
+                        studio,
+                    ))
+                }
+                other => Err(Value::String(format!("command {other} not found"))),
+            }
+        }
+    }
 
     pub struct Harness {
-        pub view: WebviewWindow<MockRuntime>,
+        pub invoker: Invoker,
         pub mock: mock::MockServer,
         /// Provider settings dir and project tempdirs, kept alive for the
         /// whole test.
@@ -1241,46 +1149,22 @@ mod bound {
         ) -> Self {
             let mock = mock::MockServer::start(responder);
             let config_dir = tempfile::tempdir().unwrap();
-            let app = mock_builder()
-                .manage(StudioState::new())
-                .manage(ProviderState::with_key_store(
+            let invoker = Invoker {
+                studio: Arc::new(StudioState::new()),
+                provider: Arc::new(ProviderState::with_key_store(
                     config_dir.path().to_path_buf(),
                     Arc::new(MemoryKeys::default()),
-                ))
-                .invoke_handler(byron_lib::invoke_handler())
-                .build(mock_context(noop_assets()))
-                .unwrap();
-            let view = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
-                .build()
-                .unwrap();
+                )),
+            };
             Harness {
-                view,
+                invoker,
                 mock,
                 _tempdirs: vec![config_dir],
             }
         }
 
         pub fn invoke(&self, command: &str, body: Value) -> Result<Value, Value> {
-            get_ipc_response(
-                &self.view,
-                InvokeRequest {
-                    cmd: command.into(),
-                    callback: CallbackFn(0),
-                    error: CallbackFn(1),
-                    // The app origin a local webview reports: Windows serves it over http.
-                    url: if cfg!(windows) {
-                        "http://tauri.localhost"
-                    } else {
-                        "tauri://localhost"
-                    }
-                    .parse()
-                    .unwrap(),
-                    body: InvokeBody::Json(body),
-                    headers: Default::default(),
-                    invoke_key: INVOKE_KEY.into(),
-                },
-            )
-            .map(|response| response.deserialize().unwrap())
+            self.invoker.invoke(command, body)
         }
 
         pub fn configure(&self) {
@@ -1962,33 +1846,9 @@ fn delayed_response_cannot_be_captured_after_open_or_fork() {
         "messages": ask_messages()
     });
 
-    let view = h.view.clone();
+    let invoker = h.invoker.clone();
     let handle = std::thread::spawn(move || {
-        use tauri::{
-            ipc::{CallbackFn, InvokeBody},
-            test::{get_ipc_response, INVOKE_KEY},
-            webview::InvokeRequest,
-        };
-        get_ipc_response(
-            &view,
-            InvokeRequest {
-                cmd: "provider_execute".into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                // The app origin a local webview reports: Windows serves it over http.
-                url: if cfg!(windows) {
-                    "http://tauri.localhost"
-                } else {
-                    "tauri://localhost"
-                }
-                .parse()
-                .unwrap(),
-                body: InvokeBody::Json(json!({ "request": request })),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.into(),
-            },
-        )
-        .map(|response| response.deserialize::<Value>().unwrap())
+        invoker.invoke("provider_execute", json!({ "request": request }))
     });
 
     // Wait for the request to actually reach the server, then fork the
@@ -2472,34 +2332,10 @@ fn duplicate_request_id_cannot_overwrite_an_active_request() {
         "messages": ask_messages()
     });
 
-    let view = h.view.clone();
+    let invoker = h.invoker.clone();
     let request_for_thread = request.clone();
     let handle = std::thread::spawn(move || {
-        use tauri::{
-            ipc::{CallbackFn, InvokeBody},
-            test::{get_ipc_response, INVOKE_KEY},
-            webview::InvokeRequest,
-        };
-        get_ipc_response(
-            &view,
-            InvokeRequest {
-                cmd: "provider_execute".into(),
-                callback: CallbackFn(0),
-                error: CallbackFn(1),
-                // The app origin a local webview reports: Windows serves it over http.
-                url: if cfg!(windows) {
-                    "http://tauri.localhost"
-                } else {
-                    "tauri://localhost"
-                }
-                .parse()
-                .unwrap(),
-                body: InvokeBody::Json(json!({ "request": request_for_thread })),
-                headers: Default::default(),
-                invoke_key: INVOKE_KEY.into(),
-            },
-        )
-        .map(|response| response.deserialize::<Value>().unwrap())
+        invoker.invoke("provider_execute", json!({ "request": request_for_thread }))
     });
 
     // Wait until the request is genuinely in flight at the (stalling)
@@ -2641,35 +2477,9 @@ fn cancelled_identity_reuse_race_keeps_the_new_reservation_cancellable() {
         })
     };
     let spawn_execute = |h: &bound::Harness, id: &'static str| {
-        let view = h.view.clone();
+        let invoker = h.invoker.clone();
         let body = request_for(id);
-        std::thread::spawn(move || {
-            use tauri::{
-                ipc::{CallbackFn, InvokeBody},
-                test::{get_ipc_response, INVOKE_KEY},
-                webview::InvokeRequest,
-            };
-            get_ipc_response(
-                &view,
-                InvokeRequest {
-                    cmd: "provider_execute".into(),
-                    callback: CallbackFn(0),
-                    error: CallbackFn(1),
-                    // The app origin a local webview reports: Windows serves it over http.
-                    url: if cfg!(windows) {
-                        "http://tauri.localhost"
-                    } else {
-                        "tauri://localhost"
-                    }
-                    .parse()
-                    .unwrap(),
-                    body: InvokeBody::Json(json!({ "request": body })),
-                    headers: Default::default(),
-                    invoke_key: INVOKE_KEY.into(),
-                },
-            )
-            .map(|response| response.deserialize::<Value>().unwrap())
-        })
+        std::thread::spawn(move || invoker.invoke("provider_execute", json!({ "request": body })))
     };
     let wait_for_requests = |h: &bound::Harness, at_least: usize, total_seen: &mut usize| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

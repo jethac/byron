@@ -9,7 +9,6 @@ members = [
     "crates/byron-cli",
     "crates/byron-studio",
     "crates/byron-app",
-    "src-tauri",
 ]
 # The Slint desktop app is its own workspace (see app/Cargo.toml).
 exclude = ["app"]

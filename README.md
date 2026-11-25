@@ -8,8 +8,10 @@ author writes the prose and maintains source citations; deterministic checks hel
 track continuity. Reference projects can be forked into fix-it projects with
 retained IDs and source provenance, leaving the reference unchanged.
 
-The desktop uses React 19, Tauri 2, the pinned jethaForge workbench, Rust, and
-SQLite FTS5. Linux is the lead development platform.
+The desktop is a native Slint app (`app/`, binary `byron-studio`) on
+jethaForge's Slint shell, over Rust crates and SQLite FTS5. The React and Tauri
+desktop was removed on 2026-11-26; every journey it served has a Slint screen
+and a self-test step.
 
 - [PRD.md](PRD.md) — product requirements and philosophy
 - [TDD.md](TDD.md) — technical design and canon format
@@ -22,8 +24,9 @@ SQLite FTS5. Linux is the lead development platform.
 The current integration includes project creation/opening, explicit prose saves,
 manual canon and notebook records, reference-to-fix-it forks, plans and voice
 phases, selection annotations, and an annotation review queue. Rust integration
-tests exercise persistence, source separation, and real Tauri IPC. Frontend tests
-cover save failures, typing during saves, and navigation guards.
+tests exercise persistence, source separation, the action registry, the MCP
+server and the Desk's save and navigation guards; `byron-studio --selftest`
+drives every user journey on the real window.
 
 The CLI and desktop Kits panel implement project/import/export operations,
 Markdown/HTML/DOCX publishing, Author archives, and scoped kits. Markdown preserves
@@ -76,8 +79,8 @@ The combined Linux AppImage passed a synthetic author workflow: manual source
 canon with citations, source-preserving fix-it fork, Unicode prose save/reopen,
 explicit divergence review, private notebook, scoped export and kit diff,
 Markdown/HTML/DOCX publishing, checkpoint creation and restore into a new copy.
-The reference files remained unchanged. Full verification passed 435 frontend
-and 398 Rust tests, typecheck, lint, formatting, and Clippy.
+The reference files remained unchanged. (That run was on the former React and
+Tauri desktop.)
 
 This is a verified local development build for the agreed author workflow.
 The PRD and TDD also describe future work, including the graphical map and
@@ -88,52 +91,36 @@ for delivery evidence.
 
 ## Development
 
-Install Rust 1.88 or newer, Node 24.15 or newer with npm, and the Tauri Linux development libraries (GTK 3,
-WebKit2GTK 4.1, and their build dependencies). Both Cargo and npm dependencies
-include the private jethaForge repository; authenticated Git access is required.
-Locally, use Git credentials with read access to `splatterfacegames/jethaforge`.
-See [shared-stack authentication](scripts/configure-shared-stack-auth.sh) for CI runners.
+Install Rust 1.88 or newer. The Slint app needs, on Linux, the fontconfig and
+xkbcommon development files (`libfontconfig1-dev`, `libxkbcommon-dev`); the
+keychain tests need a Secret Service (gnome-keyring) on a session bus. The app
+depends on the private jethaForge repository: use Git credentials with read
+access to `splatterfacegames/jethaforge`, and see
+[shared-stack authentication](scripts/configure-shared-stack-auth.sh) for CI
+runners.
 
 From the repository root:
 
 ```bash
-npm ci
-npm run build
-cargo test --workspace
+cargo test --workspace --locked
 cargo run -p byron-cli -- --help
-npm run tauri:dev
 ```
 
-Build frontend assets before testing the Rust workspace: the desktop's default
-custom-protocol build embeds them. Frontend checks and a native development build:
+The desktop app is its own Cargo workspace:
 
 ```bash
-npm run typecheck
-npm run lint
-npm test -- --run
-CARGO_TARGET_DIR="$PWD/src-tauri/target" npm run tauri:build -- --debug --no-bundle
-CARGO_TARGET_DIR="$PWD/src-tauri/target" npm run tauri:build -- --debug --bundles appimage
+cargo build --manifest-path app/Cargo.toml --locked
+cargo run --manifest-path app/Cargo.toml -- --open path/to/project.byron
+BYRON_CLI=target/debug/byron cargo run --manifest-path app/Cargo.toml -- --selftest /tmp/byron-selftest
 ```
 
-With the target directory above, the debug bundle is
-`src-tauri/target/debug/bundle/appimage/Byron_0.1.0_amd64.AppImage`. Run it directly,
-or use the extraction mode when FUSE is unavailable:
-
-```bash
-./src-tauri/target/debug/bundle/appimage/Byron_0.1.0_amd64.AppImage --appimage-extract-and-run
-```
-
-Building without `--debug` puts release artifacts under `src-tauri/target/release`
-when using the same `CARGO_TARGET_DIR`. Bundle names follow the configured version
-and architecture. The native executable is `byron-desktop`; the CLI executable is `byron`.
-Projects use `byron.json` and `canon.db`. Development model credentials belong in
-worker environments, never project files. Writing and manual canon maintenance
-do not require model calls.
-
-Before integrating panel CSS or dock layout changes, check the native app at
-1280×800 and resize Desk to about 380 pixels. Verify readable prose, scrolling to
-scene/notebook/annotation controls, usable Canon details, and exact text after
-typing, resizing, saving, and reopening. Frontend unit tests do not measure layout.
+`--selftest <empty dir>` runs every user journey against scratch data in that
+folder and exits 0 only if all of them pass; see [docs/slint-port.md](docs/slint-port.md).
+The real-input checks (Japanese IME, NVDA) are in
+[app/checks/README.md](app/checks/README.md). The native executable is
+`byron-studio`; the CLI executable is `byron`. Projects use `byron.json` and
+`canon.db`. Development model credentials belong in worker environments, never
+project files. Writing and manual canon maintenance do not require model calls.
 
 ## Layout
 
@@ -145,8 +132,8 @@ crates/byron-formats/    Project interchange, Markdown import, Markdown/HTML/DOC
 crates/byron-git/        Local checkpoint, log, and diff APIs
 crates/byron-providers/  Optional provider adapters and role configuration
 crates/byron-embed/      Embedding placeholder
-src/                    React workbench and author panels
-src-tauri/              Linux desktop host and typed IPC adapters
+crates/byron-app/        Application services, the action registry, the MCP server, the Desk model
+app/                     The Slint desktop app (its own Cargo workspace) and its self-test
 ```
 
 Scoped kits retain only the prose and canon visible at their bound. Importing a

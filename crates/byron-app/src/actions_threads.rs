@@ -280,8 +280,10 @@ pub(crate) fn thread_drop(
         ));
     }
     let changed = thread.status != ThreadStatus::Dropped;
+    // A recorded payoff is kept: dropping settles the thread, it does not
+    // rewrite where it was paid. Readers see `paid_at` only while the
+    // status is `paid`.
     thread.status = ThreadStatus::Dropped;
-    thread.paid_at = None;
     if changed && !dry_run {
         save(session, thread.clone())?;
     }

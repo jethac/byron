@@ -1,7 +1,7 @@
 //! The Desk state machine, against the real backend (a project on disk and
 //! a real draft journal in a temporary directory).
 //!
-//! These are the behaviours of the React app's `editorStore` and Desk panel
+//! These are the behaviours of the former React app's `editorStore` and Desk panel
 //! tests, ported. Each test names the frontend test it carries over. Tests
 //! about a save "in flight" have no port: calls are synchronous here, so
 //! the interleavings they exercised cannot occur (see the module docs of
@@ -2365,4 +2365,180 @@ fn the_check_voices_and_the_desk_sidebar_run_through_the_actions() {
         .unwrap_err();
     assert_eq!(f.ws.voices().error, Some(refused));
     assert_eq!(f.ws.voices().phases.len(), 1);
+}
+
+// ---- Ported when the React and Tauri desktop was removed ------------------
+
+/// projectStore "keeps the launcher state and error on a failed open".
+#[test]
+fn opening_a_project_that_fails_keeps_the_current_one() {
+    let mut f = fixture();
+    let before = f.ws.project_path().unwrap().to_string();
+    let scenes: Vec<String> = f.ws.scenes().iter().map(|s| s.id.clone()).collect();
+    let missing = f._dir.path().join("no such project.byron");
+
+    assert!(f.ws.open_project(missing.to_str().unwrap()).is_err());
+    assert_eq!(f.ws.project_path(), Some(before.as_str()));
+    let after: Vec<String> = f.ws.scenes().iter().map(|s| s.id.clone()).collect();
+    assert_eq!(after, scenes);
+    assert_eq!(f.ws.desk().active_scene.as_deref(), Some(f.s1.as_str()));
+    assert!(!missing.exists(), "a failed open creates nothing");
+    // The backend still has the project: a save still works.
+    f.ws.edit("Still mine.");
+    assert!(f.ws.save());
+}
+
+/// The removed Tauri tests `kit_commands_require_an_open_project`,
+/// `restore_requires_an_open_project` and
+/// `translator_commands_require_an_open_project`, and translatorReturnStore's
+/// two "refuses without an open project" tests.
+#[test]
+fn panel_operations_without_a_project_refuse_and_change_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::new(DraftJournalState::open(dir.path().join("journal")));
+    let out = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+    let notes = dir.path().join("notes.jsonl");
+    std::fs::write(&notes, b"").unwrap();
+
+    let refusals = [
+        ws.export_kit("translator", "1.1.1", &out("kit")),
+        ws.import(&out("kit"), false),
+        ws.checkpoint("nothing open"),
+        ws.publish("markdown", &out("md")),
+        ws.publish("html", &out("html")),
+        ws.publish("docx", &out("docx")),
+        ws.restore_checkpoint("0000000", &out("restored")),
+        ws.import_translator_notes(notes.to_str().unwrap()),
+        ws.decide_translator_note("proposal", true),
+    ];
+    for (index, refused) in refusals.into_iter().enumerate() {
+        let error = refused.expect_err("refused with no project open");
+        assert!(
+            error.to_lowercase().contains("no project"),
+            "refusal {index}: {error}"
+        );
+    }
+    for name in ["kit", "md", "html", "docx", "restored"] {
+        assert!(!dir.path().join(name).exists(), "{name} was written");
+    }
+    assert!(ws.project_path().is_none());
+}
+
+/// CanonPanel "edits the selected entity with its retained id".
+#[test]
+fn renaming_an_entity_keeps_its_id_and_facts() {
+    use byron_studio::EntityKind;
+    let (_dir, mut ws, mira, rank, _) = reference_project();
+    let kept = ws
+        .save_entity(Some(&mira), EntityKind::Character, "Mira Okafor", "")
+        .unwrap();
+    assert_eq!(kept, mira);
+    let snapshot = ws.snapshot().unwrap();
+    let named: Vec<&str> = snapshot
+        .entities
+        .iter()
+        .filter(|e| e.id.as_str() == mira)
+        .map(|e| e.canonical.as_str())
+        .collect();
+    assert_eq!(named, ["Mira Okafor"]);
+    assert_eq!(snapshot.entities.len(), 2, "no entity was added");
+    let fact = snapshot
+        .facts
+        .iter()
+        .find(|f| f.id.as_str() == rank)
+        .unwrap();
+    assert_eq!(fact.subject.as_str(), mira);
+}
+
+/// DeskPanel "never annotates when the save fails and keeps the prose".
+#[test]
+fn a_failed_save_before_marking_marks_nothing() {
+    let mut f = fixture();
+    let s2 = f.s2.clone();
+    assert!(f.ws.open_scene(&s2));
+    f.ws.edit("  Saved two — 東京 🌊\n\n  second paragraph, edited  ");
+    break_backend(&f.ws);
+    assert!(f.ws.mark_selection(2, 7, "note", "", None).is_err());
+    assert!(f.ws.markers().marks.is_empty());
+    assert!(f.ws.markers().error.is_some());
+    assert_eq!(
+        f.ws.desk().draft,
+        "  Saved two — 東京 🌊\n\n  second paragraph, edited  "
+    );
+    assert_eq!(f.ws.desk().save_state, SaveState::Error);
+
+    mend_backend(&f.ws);
+    f.ws.mark_selection(2, 7, "note", "", None).unwrap();
+    assert_eq!(f.ws.markers().marks.len(), 1);
+    assert_eq!(f.ws.desk().save_state, SaveState::Clean);
+}
+
+/// DeskPanel.recovery "requires conflict review when the saved scene changed
+/// since the draft". Restoring stays the author's choice.
+#[test]
+fn a_draft_typed_on_an_older_save_is_flagged_before_restore() {
+    let mut f = fixture();
+    f.ws.edit("Draft on the first save.");
+    f.ws.flush_journal();
+    let path = f.ws.project_path().unwrap().to_string();
+
+    // Another window saves the scene after the draft was journaled.
+    let mut other = Workspace::new(DraftJournalState::open(f._dir.path().join("other")));
+    other.open_project(&path).unwrap();
+    assert!(other.open_scene(&f.s1));
+    other.edit("A newer save.");
+    assert!(other.save());
+
+    let mut ws = Workspace::new(DraftJournalState::open(f._dir.path().join("journal")));
+    ws.open_project(&path).unwrap();
+    assert!(ws.open_scene(&f.s1));
+    let offer = ws.desk().recovery.clone().expect("offer");
+    assert_eq!(offer.base_text, "Saved one.");
+    assert_eq!(ws.desk().saved_text, "A newer save.");
+    assert!(ws.recovery_base_changed());
+
+    ws.restore_recovery();
+    assert_eq!(ws.desk().draft, "Draft on the first save.");
+    assert!(!ws.recovery_base_changed(), "nothing is offered any more");
+
+    // A draft typed on the current save is not flagged.
+    let mut g = fixture();
+    g.ws.edit("Draft on the current save.");
+    g.ws.flush_journal();
+    let path = g.ws.project_path().unwrap().to_string();
+    let mut ws = Workspace::new(DraftJournalState::open(g._dir.path().join("journal")));
+    ws.open_project(&path).unwrap();
+    assert!(ws.open_scene(&g.s1));
+    assert!(ws.desk().recovery.is_some());
+    assert!(!ws.recovery_base_changed());
+}
+
+/// The removed Tauri test
+/// `checkpoint_keeps_live_sqlite_wal_visible_to_other_processes`: while the
+/// app holds the project open, a checkpoint leaves the database readable by
+/// another opener, which sees what the app sees.
+#[test]
+fn checkpointing_a_live_project_keeps_its_database_readable_elsewhere() {
+    let mut f = fixture();
+    let path = std::path::PathBuf::from(f.ws.project_path().unwrap());
+    let same = |ws: &Workspace| {
+        let elsewhere = byron_studio::StudioProject::open(&path)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        let here = ws.snapshot().unwrap();
+        assert_eq!(
+            serde_json::to_value(&elsewhere.scenes).unwrap(),
+            serde_json::to_value(&here.scenes).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&elsewhere.entities).unwrap(),
+            serde_json::to_value(&here.entities).unwrap()
+        );
+    };
+    f.ws.checkpoint("first").unwrap();
+    same(&f.ws);
+    f.ws.edit("Written after the checkpoint.");
+    assert!(f.ws.save());
+    same(&f.ws);
 }

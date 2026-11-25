@@ -33,21 +33,6 @@ jobs:
             command -v "$tool" >/dev/null || { echo "::error::$tool is not installed on the runner (packages: dbus, gnome-keyring)"; missing=1; }
           done
           exit $missing
-      - name: Authenticate private shared-stack dependency
-        shell: bash
-        env:
-          BYRON_SHARED_STACK_READ_TOKEN: ${{ secrets.BYRON_SHARED_STACK_READ_TOKEN }}
-          BYRON_SHARED_STACK_DEPLOY_KEY: ${{ secrets.BYRON_SHARED_STACK_DEPLOY_KEY }}
-        run: bash scripts/configure-shared-stack-auth.sh
-      - uses: actions/setup-node@v4
-        # No `cache: npm`: its post-job save to GitHub's cache service hung
-        # and held the only runner. The self-hosted runner keeps ~/.npm.
-        with:
-          node-version: 24
-      # The desktop is part of the workspace. Tauri embeds these assets when
-      # compiling its default custom-protocol feature, including clippy/tests.
-      - run: npm ci
-      - run: npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -65,28 +50,6 @@ jobs:
             printf "%s" ci-keyring | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             cargo test --workspace --locked
           '
-
-  frontend:
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Authenticate private shared-stack dependency
-        shell: bash
-        env:
-          BYRON_SHARED_STACK_READ_TOKEN: ${{ secrets.BYRON_SHARED_STACK_READ_TOKEN }}
-          BYRON_SHARED_STACK_DEPLOY_KEY: ${{ secrets.BYRON_SHARED_STACK_DEPLOY_KEY }}
-        run: bash scripts/configure-shared-stack-auth.sh
-      - uses: actions/setup-node@v4
-        # No `cache: npm`: its post-job save to GitHub's cache service hung
-        # and held the only runner. The self-hosted runner keeps ~/.npm.
-        with:
-          node-version: 24
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
 
   # The Slint desktop app. It is its own Cargo workspace (app/), so the jobs
   # above do not build it. This job builds it and runs every user-journey

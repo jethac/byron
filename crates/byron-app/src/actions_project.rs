@@ -13,7 +13,7 @@ use byron_studio::translator_returns::{self as returns, TranslatorNoteDecision};
 use byron_studio::{ProjectSnapshot, StudioProject};
 use serde_json::{json, Map, Value};
 
-use crate::actions::{store_error, text, ActionError, AgentSession};
+use crate::actions::{path_text, store_error, text, ActionError, AgentSession};
 
 type ActionResult = Result<Value, ActionError>;
 
@@ -23,6 +23,20 @@ fn need<'a>(
     example: &str,
 ) -> Result<&'a str, ActionError> {
     text(args, name).ok_or_else(|| {
+        ActionError::new(
+            format!("`{name}` is required."),
+            format!("Call again with `{name}`, for example {example}."),
+        )
+    })
+}
+
+/// [`need`] for a path, which keeps its exact bytes.
+fn need_path<'a>(
+    args: &'a Map<String, Value>,
+    name: &str,
+    example: &str,
+) -> Result<&'a str, ActionError> {
+    path_text(args, name).ok_or_else(|| {
         ActionError::new(
             format!("`{name}` is required."),
             format!("Call again with `{name}`, for example {example}."),
@@ -107,7 +121,7 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 
 /// Create a project folder. Runs with or without a session.
 pub fn create_project(args: &Map<String, Value>, dry_run: bool) -> ActionResult {
-    let path = Path::new(need(args, "path", "a folder that does not exist yet")?);
+    let path = Path::new(need_path(args, "path", "a folder that does not exist yet")?);
     let kind = text(args, "kind").unwrap_or("original");
     if !["original", "reference", "fix_it"].contains(&kind) {
         return Err(ActionError::new(
@@ -312,7 +326,7 @@ pub(crate) fn manuscript_import(
     dry_run: bool,
 ) -> ActionResult {
     session.require_author("Importing a manuscript")?;
-    let path = PathBuf::from(need(args, "path", "a folder of .md chapter files")?);
+    let path = PathBuf::from(need_path(args, "path", "a folder of .md chapter files")?);
     let existing: Vec<(String, String)> = snapshot(session)?
         .scenes
         .into_iter()
@@ -353,7 +367,7 @@ pub(crate) fn archive_import(
     dry_run: bool,
 ) -> ActionResult {
     session.require_author("Importing an archive")?;
-    let path = PathBuf::from(need(
+    let path = PathBuf::from(need_path(
         args,
         "path",
         "a folder exported as an Author archive",
@@ -466,7 +480,7 @@ pub(crate) fn publish(
     if dry_run {
         return Ok(json!({ "dry_run": true, "changed": true, "format": format, "scenes": scenes }));
     }
-    let out = PathBuf::from(need(args, "out", "a folder that does not exist yet")?);
+    let out = PathBuf::from(need_path(args, "out", "a folder that does not exist yet")?);
     let changed = write_fresh_folder(&out, "The manuscript", |to| produce(store, to))?;
     Ok(
         json!({ "dry_run": false, "changed": changed, "format": format, "scenes": scenes, "path": out.display().to_string() }),
@@ -481,8 +495,8 @@ pub(crate) fn kit_diff(_: &AgentSession, args: &Map<String, Value>, _: bool) -> 
 
 /// The comparison itself, which needs only the two folders.
 pub(crate) fn kit_diff_folders(args: &Map<String, Value>) -> ActionResult {
-    let old = PathBuf::from(need(args, "old", "the folder of the earlier kit")?);
-    let new = PathBuf::from(need(args, "new", "the folder of the later kit")?);
+    let old = PathBuf::from(need_path(args, "old", "the folder of the earlier kit")?);
+    let new = PathBuf::from(need_path(args, "new", "the folder of the later kit")?);
     let entries = byron_formats::diff_kits(&old, &new).map_err(|e| {
         ActionError::new(
             format!("The two folders could not be compared: {e:#}"),
@@ -544,7 +558,11 @@ pub(crate) fn returns_import(
     dry_run: bool,
 ) -> ActionResult {
     session.require_author("Importing translator notes")?;
-    let path = PathBuf::from(need(args, "path", "the .jsonl file the translator sent")?);
+    let path = PathBuf::from(need_path(
+        args,
+        "path",
+        "the .jsonl file the translator sent",
+    )?);
     let store = session.project.store();
     let mut report = None;
     let mut error = None;
@@ -683,7 +701,7 @@ pub(crate) fn checkpoint_restore(
             json!({ "dry_run": true, "changed": true, "id": id, "note": "The restore makes a copy in `out`; this project is never changed." }),
         );
     }
-    let out = PathBuf::from(need(args, "out", "a folder that does not exist yet")?);
+    let out = PathBuf::from(need_path(args, "out", "a folder that does not exist yet")?);
     if out.exists() {
         // Restoring the same checkpoint to the same place again is not an
         // error: restore beside it and compare what the two copies hold.
@@ -729,7 +747,7 @@ pub(crate) fn project_fork(
             json!({ "dry_run": true, "changed": true, "title": title, "source": source.path, "kind": "fix_it" }),
         );
     }
-    let out = PathBuf::from(need(args, "out", "a folder that does not exist yet")?);
+    let out = PathBuf::from(need_path(args, "out", "a folder that does not exist yet")?);
     if out.join("byron.json").is_file() {
         let existing = StudioProject::open(&out)
             .ok()
@@ -1049,7 +1067,7 @@ pub(crate) fn archive_export(
     if dry_run {
         return Ok(json!({ "dry_run": true, "changed": true, "scenes": scenes }));
     }
-    let out = PathBuf::from(need(args, "out", "a folder that does not exist yet")?);
+    let out = PathBuf::from(need_path(args, "out", "a folder that does not exist yet")?);
     let changed = write_fresh_folder(&out, "The archive", |to| {
         byron_formats::export_series(store, &byron_studio::Scope::Author, to)
     })?;

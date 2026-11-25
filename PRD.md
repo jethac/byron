@@ -12,7 +12,7 @@
 
 ### What we are building
 
-**Byron** is a local-first desktop tool for writing long-form serialized fiction and for translating it. It is built on the Housecat stack (jethaForge workbench, Tauri 2, React 19, Rust, SQLite, embedded git) and on the time-scoped memory core proven in A.T.L.A.N.T.A.
+**Byron** is a local-first desktop tool for writing long-form serialized fiction and for translating it. It is built on the Housecat stack (jethaForge's Slint workbench, Rust, SQLite, embedded git) and on the time-scoped memory core proven in A.T.L.A.N.T.A.
 
 Its central object is not the manuscript. It is the **canon store**: every fact, name, relationship, and thread in the story, tagged with the chapter where it becomes true and the chapter where the reader learns it. Everything else in Byron is a view over that store:
 
@@ -99,7 +99,7 @@ Non-users for v1: screenwriters (Fountain import only), interactive fiction, col
 | Open interchange | A documented canon format plus the manuscript formats writers already use |
 | Provable non-leakage | Leak invariants and property tests from A.T.L.A.N.T.A. run in CI |
 | Quiet by default | No generation runs unless asked; the checker is the loudest thing in the app |
-| Cross-platform | Windows, macOS, Linux via Tauri 2 |
+| Cross-platform | Windows, macOS, Linux (a native Slint app) |
 | Shared workbench | jethaForge supplies shell, docking, native windows, palette, settings, and controls; Byron supplies only panels and domain |
 
 ---
@@ -294,7 +294,7 @@ Byron's own canon format is documented and stable from v0.1. See TDD section 5.
 | Kit spoils the translator | Translator scope is a hard filter with redaction controls and leak tests. |
 | Scope creep into a full CAT tool | Translator-side editing stays in Housecat. Byron exports; Housecat translates. |
 | Format churn breaks kits | Canon format versioned from 0.1 with migration tests. |
-| Two Tauri apps drift | Shared crates for providers, git, and SQLite plumbing. See TDD section 2. |
+| Two desktop apps drift | Shared crates for providers, git, and SQLite plumbing. See TDD section 2. |
 
 ---
 
@@ -303,7 +303,7 @@ Byron's own canon format is documented and stable from v0.1. See TDD section 5.
 | Milestone | Scope | Exit criterion |
 |---|---|---|
 | **M0 Schema** | Canon format, SQLite store, scope predicates, CLI import of a markdown manuscript, leak tests | Property tests green on a 500-chapter synthetic series |
-| **M1 Editor** | Tauri shell, chapter editor, canon sidebar, aliases, threads, notebook, git | Author can write and annotate a series end to end |
+| **M1 Editor** | Desktop shell, chapter editor, canon sidebar, aliases, threads, notebook, git | Author can write and annotate a series end to end |
 | **M2 Checker** | Contradiction, early reveal, missed beat, level drift, dropped thread, glossary drift | Seeded-error benchmark passes precision target |
 | **M3 Kit** | Translator(N) export, Housecat import, kit diff | Kit round trip with no manual fixes |
 | **M4 Models** | Provider roles, prompt assembler, extraction, plan/draft/check/revise loop | A chapter drafted on a local model passes the checker |

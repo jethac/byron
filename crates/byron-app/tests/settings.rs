@@ -80,3 +80,63 @@ fn providers_keys_and_roles_are_kept_and_a_key_is_never_written_to_disk() {
             .key_stored
     );
 }
+
+/// ProvidersPanel "shows a settings load error" (ported when the React app
+/// was removed): a corrupt settings file is reported, not silently reset,
+/// and a save replaces it.
+#[test]
+fn a_corrupt_settings_file_is_reported_and_a_save_replaces_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("providers.json");
+    std::fs::write(&file, b"{not json").unwrap();
+    let mut settings = Settings::new(ProviderState::with_key_store(
+        dir.path().to_path_buf(),
+        MemoryKeys::shared(),
+    ));
+    assert!(settings.error.is_some(), "the load error is shown");
+    assert!(settings.providers.is_empty());
+    assert_eq!(std::fs::read(&file).unwrap(), b"{not json", "left alone");
+
+    settings
+        .save_provider("local", "http://127.0.0.1:9/v1", "m1", "")
+        .unwrap();
+    assert!(settings.error.is_none());
+    assert_eq!(settings.providers.len(), 1);
+}
+
+/// A key store that always fails, standing in for a missing or locked OS
+/// keychain.
+struct BrokenKeys;
+
+impl byron_app::provider::KeyStore for BrokenKeys {
+    fn set(&self, _: &str, _: &str) -> anyhow::Result<()> {
+        anyhow::bail!("keychain unavailable")
+    }
+    fn get(&self, _: &str) -> anyhow::Result<Option<String>> {
+        anyhow::bail!("keychain unavailable")
+    }
+    fn delete(&self, _: &str) -> anyhow::Result<()> {
+        anyhow::bail!("keychain unavailable")
+    }
+}
+
+/// ProvidersPanel "shows a keychain failure" (ported when the React app was
+/// removed): the failure is reported and never echoes the key.
+#[test]
+fn a_keychain_failure_is_reported_without_echoing_the_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut settings = Settings::new(ProviderState::with_key_store(
+        dir.path().to_path_buf(),
+        std::sync::Arc::new(BrokenKeys),
+    ));
+    settings
+        .save_provider("local", "http://127.0.0.1:9/v1", "m1", "byron-test-key")
+        .unwrap();
+    let secret = "sk-test-0123456789";
+    let error = settings.set_key("local", secret).unwrap_err();
+    assert!(error.contains("keychain"), "{error}");
+    assert!(!error.contains(secret));
+    let shown = settings.error.clone().expect("the error is shown");
+    assert!(!shown.contains(secret));
+    assert!(!settings.providers[0].key_stored);
+}

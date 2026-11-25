@@ -1,7 +1,7 @@
 //! Where background work runs.
 //!
-//! Provider calls are spawned as abortable tasks. Inside an async shell
-//! (Tauri) there is already a Tokio runtime and tasks go onto it. A shell
+//! Provider calls are spawned as abortable tasks. Inside an async host
+//! there is already a Tokio runtime and tasks go onto it. A shell
 //! with its own event loop has none, so the first call from outside a
 //! runtime starts a small one that lives for the rest of the process.
 
