@@ -62,16 +62,16 @@ const UNICODE_SCENE: &str = "  The harbour — 東京の港 🌊\n\nSecond parag
 
 /// A step that fails with this prefix is tried again on the next tick, up
 /// to [`MAX_WAITS`] times, before it counts as failed.
-const WAIT: &str = "WAIT: ";
-const MAX_WAITS: usize = 10;
+pub(crate) const WAIT: &str = "WAIT: ";
+pub(crate) const MAX_WAITS: usize = 10;
 
-type Step = (&'static str, fn(&App, &Path) -> Result<String, String>);
+pub(crate) type Step = (&'static str, fn(&App, &Path) -> Result<String, String>);
 
-fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
+pub(crate) fn check(condition: bool, what: impl Into<String>) -> Result<(), String> {
     if condition { Ok(()) } else { Err(what.into()) }
 }
 
-fn type_text(app: &App, text: &str) {
+pub(crate) fn type_text(app: &App, text: &str) {
     for ch in text.chars() {
         let text: SharedString = ch.to_string().into();
         app.window
@@ -83,7 +83,7 @@ fn type_text(app: &App, text: &str) {
     }
 }
 
-fn press(app: &App, key: slint::platform::Key, then: Option<char>) {
+pub(crate) fn press(app: &App, key: slint::platform::Key, then: Option<char>) {
     let key: SharedString = key.into();
     app.window
         .window()
@@ -111,7 +111,7 @@ fn marker_marks(app: &App) -> Vec<EditorMark> {
         .collect()
 }
 
-fn scene_id(app: &App, title: &str) -> Result<SharedString, String> {
+pub(crate) fn scene_id(app: &App, title: &str) -> Result<SharedString, String> {
     app.window
         .get_scenes()
         .iter()
@@ -3954,7 +3954,7 @@ const STEPS: &[Step] = &[
     ),
 ];
 
-fn screenshot(app: &App, dir: &Path, name: &str) -> Result<(), String> {
+pub(crate) fn screenshot(app: &App, dir: &Path, name: &str) -> Result<(), String> {
     let snapshot = app
         .window
         .window()

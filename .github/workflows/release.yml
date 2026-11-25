@@ -16,6 +16,7 @@ on:
       - installer/**
       - scripts/build-msi.sh
       - scripts/selftest-artifact.sh
+      - app/src/workflow.rs
 
 permissions:
   contents: write
@@ -129,6 +130,24 @@ jobs:
             tar -xzf "$ARCHIVE" -C "$unpacked"
           fi
           bash scripts/selftest-artifact.sh "$unpacked/$NAME" "$RUNNER_TEMP/byron-selftest-archive"
+          echo "UNPACKED=$unpacked/$NAME" >> "$GITHUB_ENV"
+      # The #92 author workflow, end to end through the window, on the same
+      # archive; its report and evidence are kept with the build.
+      - name: The author workflow on the archive
+        shell: bash
+        run: bash scripts/selftest-artifact.sh "$UNPACKED" "$RUNNER_TEMP/byron-author-workflow" --workflow
+      - name: Keep the author workflow's evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: author-workflow-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/byron-author-workflow/report.txt
+            ${{ runner.temp }}/byron-author-workflow/evidence.txt
+            ${{ runner.temp }}/byron-author-workflow/source-before.txt
+            ${{ runner.temp }}/byron-author-workflow/source-after.txt
+            ${{ runner.temp }}/byron-author-workflow/workflow-*.png
+          retention-days: 90
       - name: Build the Windows installer
         # Not for prerelease tags: Windows Installer versions are numbers,
         # so an rc and its release would share a version.
