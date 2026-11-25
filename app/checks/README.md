@@ -81,7 +81,7 @@ it, and a menu button.
 $env:UI_HARNESS_LANE = 'byron'
 & <jethaforge>\tools\ui-harness\Test-Nvda.ps1 `
     -Exe D:\build-cache\byron-slint-target\debug\byron-studio.exe `
-    -Arguments @('--open', 'D:\build\byron-harness\st\selftest.byron', '--scene', 'Arrival', '--journal', 'D:\build\byron-harness\nvda-journal') `
+    -Arguments @('--open', 'D:\build\byron-harness\st\moved.byron', '--scene', 'Bridge', '--journal', 'D:\build\byron-harness\nvda-journal') `
     -Steps app\checks\byron-nvda.psd1 -WorkDirectory D:\build\byron-harness\nvda -ReportPath D:\build\byron-harness\nvda.txt
 ```
 
