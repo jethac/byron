@@ -198,8 +198,7 @@ The self-test is organised by the critical user journeys (CUJs) of the
 journey list Jetha approved on 2026-11-23. Every Ship-tier journey becomes
 a scenario named by its id, driving the real window against isolated data;
 a journey counts as done when its scenario passes on Linux CI and on the
-Windows desktop. Today there are 52 steps for 36 journeys, all passing on
-Windows (debug build, 2026-11-25). The CI job `app` runs the same
+Windows desktop. Today there are 55 steps for 38 journeys (2026-11-25). The CI job `app` runs the same
 self-test on the Linux runner under `xvfb-run`; each merge's run is the
 Linux evidence (main `232b371`: 30 of 30 journeys, 43 of 43 steps). Step 31 needs `BYRON_CLI` set to the built
 `byron` binary; without it that step fails.
@@ -207,7 +206,7 @@ Linux evidence (main `232b371`: 30 of 30 journeys, 43 of 43 steps). Step 31 need
 | Journey | Steps | |
 |---|---|---|
 | B-01 Start a new project | 1, 2 | |
-| B-02 Reopen my project | 9 | no reopen on launch yet |
+| B-02 Reopen my project | 9, 55 | the project open when the app closes is reopened on the next launch; `--open`, the self-test and the input checks never do |
 | B-03 Close without losing work | 21 to 23 | asks: keep, discard or save |
 | B-04 Bring in my Markdown chapters | 24 | |
 | B-10 Add a scene and write it | 3, 4, 5, 8, 9 | |
@@ -230,7 +229,7 @@ Linux evidence (main `232b371`: 30 of 30 journeys, 43 of 43 steps). Step 31 need
 | B-44 Bring my translator's notes back | 20 | |
 | B-45 Publish the manuscript | 16 | |
 | B-46 Move my project between machines | 25, 26 | |
-| B-47 Settings and theme | 52 | one screen from the palette ("Show settings"): theme; OpenAI-compatible providers with endpoint, model and key name; the key stored in the system keychain and never shown again; which provider each role uses, with a token budget. The self-test keeps settings in its scratch folder with keys in memory. Settings are not registry actions: they belong to the machine, and no key passes through an action |
+| B-47 Settings and theme | 52, 55 | the theme chosen is kept for the next launch (`ui.json` beside `providers.json`); one screen from the palette ("Show settings"): theme; OpenAI-compatible providers with endpoint, model and key name; the key stored in the system keychain and never shown again; which provider each role uses, with a token budget. The self-test keeps settings in its scratch folder with keys in memory. Settings are not registry actions: they belong to the machine, and no key passes through an action |
 | B-48 Keyboard, Japanese input and screen reader | 8 | shortcut only; IME is the harness check, NVDA not written |
 | B-29 Catch ideas and promote them to threads | 32, 33 | Ctrl+6 lands in the idea field; no entity links or load-bearing switch on the panel yet |
 | B-30 Track my promises | 34, 35 | overdue is what the continuity check says; planned-end payoffs need the plan, which has no panel |
@@ -243,8 +242,10 @@ Linux evidence (main `232b371`: 30 of 30 journeys, 43 of 43 steps). Step 31 need
 | A-03 Let an agent work through MCP | 31 | the palette and `byron do` return the same JSON; the MCP server itself is tested in `cargo test` |
 | A-06 Preview before an agent changes anything | 27 | Preview on the action form is the dry run |
 
-Ship journeys with no scenario yet, because the panel is not built: B-33,
-B-49. A-04 and A-05 are tested
+| B-33 See the whole story as lines | 53 | Ctrl+0: the `story_lines` action drawn with jethaForge's `ThreadMap`: each thread from where it is raised, its touches (markers linked to it), kept or dropped, quiet stretches (overdue when the check says so), and scenes two threads share; the same as a table. Arrow keys move along a thread; Enter opens the scene on the Desk. Story words only |
+| B-49 Dock panels across two screens | 54 | "Move Story Lines to the other screen" opens it in its own window on another monitor (beside the main one when there is one screen); a selection is shared both ways; Enter or "Open on the Desk" there opens the scene in the main window; the window's place is kept and reopened on the next launch. No drag-to-dock: a command moves it |
+
+A-04 and A-05 are tested
 outside the window: `crates/byron-app/tests/actions.rs` and
 `crates/byron-cli/tests/cross_app_mcp.rs`.
 

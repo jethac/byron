@@ -24,6 +24,7 @@ use std::path::Path;
 
 use crate::actions_checks as c;
 use crate::actions_here as h;
+use crate::actions_lines as sl;
 use crate::actions_markers as m;
 use crate::actions_notebook as n;
 use crate::actions_phases as vp;
@@ -1272,6 +1273,16 @@ static REGISTRY: &[ActionSpec] = &[
         writes: false,
         aliases: &[],
         run: h::prose_early_names,
+    },
+    ActionSpec {
+        name: "story_lines",
+        title: "Story Lines",
+        journey: "B-33",
+        description: "Every thread drawn across the chapters: where it is raised, where the story touches it (markers linked to it), where it is kept or dropped, the chapters it goes quiet in, and the scenes several threads share. A reader's session sees only what its scope can; the author's also sees what the plan intends and what the check calls overdue.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: sl::story_lines,
     },
     ActionSpec {
         name: "plan_context",

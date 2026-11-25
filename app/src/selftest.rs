@@ -24,7 +24,10 @@ use byron_app::recovery;
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Model, SharedString, Timer, TimerMode};
 
-use crate::{App, DeskState, EditorMark, FindingView, HereRow, MarkStyle, VoiceRow};
+use crate::{
+    App, DeskState, EditorMark, FindingView, HereRow, MapSharedScene, MapSpan, MapSpanStyle,
+    MapThread, MarkStyle, VoiceRow,
+};
 
 /// Prose with the things that have gone wrong before: leading and trailing
 /// whitespace, a blank line, CJK, an emoji outside the BMP.
@@ -181,6 +184,9 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-15"],         // 50 an early name is underlined as it is typed
     &["B-14"],         // 51 the sidebar: who is here, as the reader knows them
     &["B-47"],         // 52 settings: theme, a provider, its key, a role
+    &["B-33"],         // 53 Story Lines: threads across chapters, quiet and shared
+    &["B-49"],         // 54 Story Lines to the other screen, selection shared
+    &["B-02", "B-47"], // 55 the project and the theme are kept for next launch
 ];
 
 /// One line per journey, for the report and the docs.
@@ -208,10 +214,12 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-46", "Move my project between machines"),
     ("B-47", "Settings and theme"),
     ("B-48", "Keyboard, Japanese input and screen reader"),
+    ("B-49", "Dock panels across two screens"),
     ("B-14", "Canon at my cursor"),
     ("B-15", "Warn me when a name comes too early"),
     ("B-17", "Plan context on the Desk"),
     ("B-32", "Plan top-down"),
+    ("B-33", "See the whole story as lines (Story Lines map)"),
     ("B-34", "Define a character's voice phases"),
     ("B-29", "Catch ideas and promote them to threads"),
     ("B-30", "Track my promises"),
@@ -2936,6 +2944,282 @@ const STEPS: &[Step] = &[
                 format!("the roles read {lines:?}"),
             )?;
             Ok(format!("{}; {}", row.detail, lines[0]))
+        },
+    ),
+    (
+        "Story Lines: Ctrl+0 draws every thread across the chapters, with a quiet stretch and a scene two threads share",
+        |app, _| {
+            let w = &app.window;
+            if w.get_view() != "lines" {
+                // A second thread, and a scene that touches both: markers
+                // linked to each thread in the scene at 1.1.1.
+                let first = w
+                    .get_scenes()
+                    .iter()
+                    .find(|row| row.position == "1.1.1")
+                    .ok_or("no scene at 1.1.1")?;
+                let text = app
+                    .workspace
+                    .borrow()
+                    .scenes()
+                    .into_iter()
+                    .find(|s| s.id == first.id.as_str())
+                    .map(|s| s.text.clone())
+                    .unwrap_or_default();
+                let words: Vec<&str> = text.split_whitespace().filter(|w| w.len() > 3).collect();
+                let (one, two) = match words.as_slice() {
+                    [a, .., b] if a != b => (a.to_string(), b.to_string()),
+                    _ => return Err(format!("the scene at 1.1.1 has too few words: {text:?}")),
+                };
+                let mut ws = app.workspace.borrow_mut();
+                let run = |ws: &mut byron_app::workspace::Workspace,
+                           name: &str,
+                           args: serde_json::Value| {
+                    ws.run_action(name, &args)
+                        .map_err(|e| format!("{name}: {e}"))
+                };
+                let idea = run(
+                    &mut ws,
+                    "thread_idea_add",
+                    serde_json::json!({"title": "The lighthouse"}),
+                )?;
+                let second = idea["thread"]["id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                run(
+                    &mut ws,
+                    "thread_promote",
+                    serde_json::json!({"thread": second, "opened_at": "1.1.1"}),
+                )?;
+                let keeper = run(&mut ws, "thread_list", serde_json::json!({}))?["threads"]
+                    .as_array()
+                    .and_then(|ts| {
+                        ts.iter()
+                            .find(|t| t["title"] == "The keeper knows")
+                            .cloned()
+                    })
+                    .ok_or("no thread called The keeper knows")?;
+                for (quote, thread) in [
+                    (&one, keeper["id"].as_str().unwrap_or_default()),
+                    (&two, second.as_str()),
+                ] {
+                    run(
+                        &mut ws,
+                        "marker_add",
+                        serde_json::json!({"scene": first.id.as_str(), "text": quote, "kind": "foreshadow", "thread": thread}),
+                    )?;
+                }
+                drop(ws);
+                app.window.invoke_close_action();
+                press(app, slint::platform::Key::Control, Some('0'));
+                return Err(format!("{WAIT}Ctrl+0 did not show Story Lines yet"));
+            }
+            let threads: Vec<MapThread> = w.get_lines_threads().iter().collect();
+            let titles: Vec<String> = threads.iter().map(|t| t.label.to_string()).collect();
+            check(
+                titles.iter().any(|t| t == "The keeper knows")
+                    && titles.iter().any(|t| t == "The lighthouse"),
+                format!("the threads drawn are {titles:?}"),
+            )?;
+            check(
+                w.get_lines_columns().row_count() >= 3,
+                "fewer than three chapters drawn",
+            )?;
+            let spans: Vec<MapSpan> = w.get_lines_spans().iter().collect();
+            check(
+                spans
+                    .iter()
+                    .any(|s| matches!(s.style, MapSpanStyle::Overdue | MapSpanStyle::Offstage)),
+                "no thread goes quiet on the map",
+            )?;
+            let shared: Vec<MapSharedScene> = w.get_lines_shared().iter().collect();
+            let both = shared
+                .iter()
+                .find(|s| s.threads.row_count() == 2)
+                .ok_or("no scene is shared by two threads")?;
+            check(
+                both.label.contains("The keeper knows") && both.label.contains("The lighthouse"),
+                format!("the shared scene says {:?}", both.label),
+            )?;
+            // Keyboard: the map has the focus; an arrow key selects a beat.
+            press(app, slint::platform::Key::RightArrow, None);
+            check(
+                w.get_lines_selected() != "",
+                format!("{WAIT}an arrow key selected nothing on the map"),
+            )?;
+            // The same picture as a table.
+            w.set_lines_table(true);
+            w.invoke_focus_view();
+            check(w.get_lines_table(), "the table did not show")?;
+            w.set_lines_table(false);
+            Ok(format!("{} · {}", w.get_lines_summary(), both.label))
+        },
+    ),
+    (
+        "Two screens: Story Lines moves to a window of its own, away from the Desk, and the two share a selection",
+        |app, _| {
+            let w = &app.window;
+            if app.lines_window.borrow().is_none() {
+                w.invoke_move_lines_to_window();
+            }
+            let guard = app.lines_window.borrow();
+            let other = guard.as_ref().ok_or("no Story Lines window opened")?;
+            check(
+                other.window().is_visible(),
+                format!("{WAIT}the window is not shown yet"),
+            )?;
+            check(
+                other.get_threads().row_count() == w.get_lines_threads().row_count()
+                    && other.get_threads().row_count() >= 2,
+                "the window does not show the same threads",
+            )?;
+            // Where it went: another screen when there is one, else beside.
+            let main = w.window();
+            let scale = main.scale_factor();
+            let at = main.position().to_logical(scale);
+            let there = other
+                .window()
+                .position()
+                .to_logical(other.window().scale_factor());
+            let monitors = tools_frontend_slint::windows::monitors(main);
+            let place = if monitors.len() > 1 {
+                let screen = |x: f32, y: f32| {
+                    monitors
+                        .iter()
+                        .position(|m| m.contains(f64::from(x) + 1.0, f64::from(y) + 1.0))
+                };
+                check(
+                    screen(there.x, there.y) != screen(at.x + 40.0, at.y + 40.0),
+                    format!(
+                        "{WAIT}the window is on the main window's screen ({}, {})",
+                        there.x, there.y
+                    ),
+                )?;
+                "on the other screen"
+            } else {
+                // One screen (CI): beside the main window. Some window
+                // systems place windows themselves; then it is only shown.
+                "on the one screen there is"
+            };
+            // A selection made in the new window, with its keys, is the
+            // main window's too.
+            other.invoke_focus_map();
+            let key: SharedString = slint::platform::Key::RightArrow.into();
+            other
+                .window()
+                .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+            other
+                .window()
+                .dispatch_event(WindowEvent::KeyReleased { text: key });
+            let picked = other.get_selected();
+            check(
+                !picked.is_empty(),
+                format!("{WAIT}an arrow key selected nothing in the new window"),
+            )?;
+            check(
+                w.get_lines_selected() == picked,
+                "a selection in the new window did not reach the main window",
+            )?;
+            // The layout is kept for the next launch.
+            let saved = byron_app::prefs::Prefs::load(&app.prefs_dir)
+                .layout
+                .story_lines_window
+                .ok_or("the layout was not saved")?;
+            // Open in Desk: the shared scene, chosen in the map's window,
+            // opens on the Desk in the main window.
+            let shared = w
+                .get_lines_shared()
+                .iter()
+                .find(|s| s.threads.row_count() == 2)
+                .ok_or("no shared scene to open")?;
+            let handle = other.clone_strong();
+            drop(guard);
+            handle.invoke_open_item(shared.id.clone());
+            let opened = app
+                .workspace
+                .borrow()
+                .desk()
+                .active_scene
+                .clone()
+                .unwrap_or_default();
+            let wanted = app
+                .workspace
+                .borrow()
+                .scenes()
+                .into_iter()
+                .find(|s| s.position.to_string() == shared.id.as_str())
+                .map(|s| s.id.clone())
+                .ok_or("no scene at the shared position")?;
+            check(
+                w.get_view() == "desk" && opened == wanted,
+                format!("Open in Desk opened {opened:?}, not {wanted:?}"),
+            )?;
+            // Closing it gives Story Lines back to the main window only,
+            // and the layout forgets the window.
+            handle.invoke_return_to_main();
+            check(
+                app.lines_window.borrow().is_none() && !w.get_lines_window_open(),
+                "the window did not close",
+            )?;
+            check(
+                byron_app::prefs::Prefs::load(&app.prefs_dir)
+                    .layout
+                    .story_lines_window
+                    .is_none(),
+                "the closed window is still in the saved layout",
+            )?;
+            // What a launch does with a saved layout: the window comes back.
+            app.remember(|prefs| prefs.layout.story_lines_window = Some(saved));
+            app.restore_layout();
+            check(
+                app.lines_window.borrow().is_some(),
+                "the saved layout did not open the window again",
+            )?;
+            let back = app
+                .lines_window
+                .borrow()
+                .as_ref()
+                .map(|o| o.clone_strong())
+                .ok_or("no window")?;
+            back.invoke_return_to_main();
+            Ok(format!(
+                "opened {place} at ({:.0}, {:.0}), main at ({:.0}, {:.0}); {} screen(s)",
+                there.x,
+                there.y,
+                at.x,
+                at.y,
+                monitors.len()
+            ))
+        },
+    ),
+    (
+        "Next launch: the open project is the one reopened, and the theme chosen is kept",
+        |app, _| {
+            let w = &app.window;
+            let path = app
+                .workspace
+                .borrow()
+                .project_path()
+                .map(str::to_string)
+                .ok_or("no project open")?;
+            let prefs = byron_app::prefs::Prefs::load(&app.prefs_dir);
+            check(
+                prefs.project_to_reopen() == Some(path.as_str()),
+                format!(
+                    "the next launch would reopen {:?}, not {path:?}",
+                    prefs.last_project
+                ),
+            )?;
+            w.invoke_choose_theme("dark".into());
+            let dark = byron_app::prefs::Prefs::load(&app.prefs_dir).theme;
+            w.invoke_choose_theme("light".into());
+            let light = byron_app::prefs::Prefs::load(&app.prefs_dir).theme;
+            check(
+                dark.as_deref() == Some("dark") && light.as_deref() == Some("light"),
+                format!("the theme kept was {dark:?}, then {light:?}"),
+            )?;
+            Ok(format!("reopens {path}; theme kept"))
         },
     ),
 ];

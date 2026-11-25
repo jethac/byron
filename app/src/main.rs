@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use byron_app::prefs::WindowPlace;
 use byron_app::recovery::DraftJournalState;
 use byron_app::workspace::{
     CloseChoice, CloseTarget, FactInput, KitBound, PhaseInput, PlanInput, PlanLink, PlanNodeRow,
@@ -38,6 +39,8 @@ use tools_frontend_slint::{Action, Commands, Menu, MenuItem, ShellWindow, ThemeN
 
 slint::include_modules!();
 tools_frontend_slint::shell_window!(AppWindow);
+tools_frontend_slint::thread_map!(AppWindow);
+tools_frontend_slint::thread_map!(MapWindow);
 
 /// How long typing must pause before the draft is journaled. The same
 /// interval the React editor used.
@@ -50,6 +53,12 @@ pub struct App {
     journal_timer: Timer,
     /// Machine settings (B-47): providers, their keys and role bindings.
     pub settings: RefCell<byron_app::settings::Settings>,
+    /// Story Lines in its own window (B-49), when it is open.
+    pub lines_window: RefCell<Option<MapWindow>>,
+    /// What the app remembers between launches (theme, project, layout),
+    /// and the folder it is kept in.
+    pub prefs: RefCell<byron_app::prefs::Prefs>,
+    pub prefs_dir: std::path::PathBuf,
     commands: Rc<Commands>,
     /// Whether the published commands were computed with a project open.
     commands_for_open: std::cell::Cell<bool>,
@@ -201,6 +210,7 @@ impl App {
         self.sync_checks(&ws);
         self.sync_voices(&ws);
         self.sync_settings();
+        self.sync_lines(&ws);
         let notes: Vec<SharedString> = ws
             .notebook()
             .notes
@@ -686,6 +696,265 @@ impl App {
         Timer::single_shot(Duration::ZERO, || {
             with_app(|app| app.window.invoke_focus_view());
         });
+    }
+
+    /// Story Lines, from what `story_lines` returned.
+    fn sync_lines(&self, ws: &Workspace) {
+        let w = &self.window;
+        let lines = ws.story_lines();
+        // Distinct colours for threads, in order; story words only.
+        const COLOURS: [u32; 8] = [
+            0x4e79a7, 0xf28e2b, 0x59a14f, 0xe15759, 0x76b7b2, 0xedc948, 0xb07aa1, 0x9c755f,
+        ];
+        let columns: Vec<SharedString> = lines
+            .columns
+            .iter()
+            .map(|c| c.label.as_str().into())
+            .collect();
+        let threads: Vec<MapThread> = lines
+            .threads
+            .iter()
+            .enumerate()
+            .map(|(i, t)| MapThread {
+                id: t.id.as_str().into(),
+                label: t.title.as_str().into(),
+                color: slint::Color::from_argb_encoded(0xff00_0000 | COLOURS[i % COLOURS.len()]),
+                summary: format!("{}, {}", t.title, t.status).into(),
+            })
+            .collect();
+        let spans: Vec<MapSpan> = lines
+            .spans
+            .iter()
+            .map(|s| MapSpan {
+                thread: s.thread as i32,
+                from: s.from,
+                to: s.to,
+                style: match s.style.as_str() {
+                    "overdue" => MapSpanStyle::Overdue,
+                    "offstage" => MapSpanStyle::Offstage,
+                    "continues" => MapSpanStyle::Continues,
+                    "planned" => MapSpanStyle::Planned,
+                    _ => MapSpanStyle::Written,
+                },
+                fixed: false,
+                lane: 0.0,
+            })
+            .collect();
+        let beats: Vec<MapBeat> = lines
+            .beats
+            .iter()
+            .map(|b| MapBeat {
+                id: b.id.as_str().into(),
+                thread: b.thread as i32,
+                at: b.at,
+                kind: match b.kind.as_str() {
+                    "raised" => MapBeatKind::Raised,
+                    "paid" => MapBeatKind::Paid,
+                    "dropped" => MapBeatKind::Dropped,
+                    _ => MapBeatKind::Beat,
+                },
+                planned: b.planned,
+                label: b.label.as_str().into(),
+                text: SharedString::default(),
+            })
+            .collect();
+        let shared: Vec<MapSharedScene> = lines
+            .shared
+            .iter()
+            .map(|s| MapSharedScene {
+                id: s.id.as_str().into(),
+                at: s.at,
+                threads: ModelRc::new(VecModel::from(
+                    s.threads.iter().map(|t| *t as i32).collect::<Vec<_>>(),
+                )),
+                label: s.label.as_str().into(),
+                text: s.text.as_str().into(),
+            })
+            .collect();
+        let count = |status: &str| lines.threads.iter().filter(|t| t.status == status).count();
+        w.set_lines_summary(
+            match &lines.error {
+                Some(e) => format!("{} {}", e.message, e.next),
+                None => format!(
+                    "{} threads across {} chapters · {} open · {} overdue · {} shared scenes",
+                    lines.threads.len(),
+                    lines.columns.len(),
+                    count("open"),
+                    count("overdue"),
+                    lines.shared.len()
+                ),
+            }
+            .into(),
+        );
+        let columns = ModelRc::new(VecModel::from(columns));
+        let threads = ModelRc::new(VecModel::from(threads));
+        let spans = ModelRc::new(VecModel::from(spans));
+        let beats = ModelRc::new(VecModel::from(beats));
+        let shared = ModelRc::new(VecModel::from(shared));
+        if let Some(other) = self.lines_window.borrow().as_ref() {
+            other.set_columns(columns.clone());
+            other.set_threads(threads.clone());
+            other.set_spans(spans.clone());
+            other.set_beats(beats.clone());
+            other.set_shared(shared.clone());
+            other.set_summary(w.get_lines_summary());
+            other
+                .global::<Theme>()
+                .set_dark(w.global::<Theme>().get_dark());
+            if other.get_selected() != w.get_lines_selected() {
+                other.set_selected(w.get_lines_selected());
+            }
+        }
+        w.set_lines_window_open(self.lines_window.borrow().is_some());
+        w.set_lines_columns(columns);
+        w.set_lines_threads(threads);
+        w.set_lines_spans(spans);
+        w.set_lines_beats(beats);
+        w.set_lines_shared(shared);
+    }
+
+    /// B-49: open Story Lines in its own window on another screen (or
+    /// beside the main window when there is one screen). The Desk stays
+    /// where it is.
+    fn move_lines_to_window(&self) -> Result<(), String> {
+        self.open_lines_window(None)
+    }
+
+    /// Open Story Lines' own window, at `place` when the layout saved one.
+    fn open_lines_window(&self, place: Option<WindowPlace>) -> Result<(), String> {
+        if self.lines_window.borrow().is_none() {
+            let other = MapWindow::new().map_err(|e| e.to_string())?;
+            other.install_thread_map();
+            other.on_selection_changed(|id| {
+                with_app(|app| {
+                    if app.window.get_lines_selected() != id {
+                        app.window.set_lines_selected(id);
+                    }
+                })
+            });
+            other.on_return_to_main(|| with_app(|app| app.close_lines_window()));
+            other.on_open_item(|id| with_app(|app| app.open_line_item(&id)));
+            other.window().on_close_requested(|| {
+                with_app(|app| app.close_lines_window());
+                slint::CloseRequestResponse::HideWindow
+            });
+            *self.lines_window.borrow_mut() = Some(other);
+        }
+        self.workspace.borrow_mut().refresh_story_lines();
+        self.sync();
+        let guard = self.lines_window.borrow();
+        let other = guard.as_ref().expect("just made");
+        other.show().map_err(|e| e.to_string())?;
+        let main = self.window.window();
+        let scale = main.scale_factor();
+        let at = main.position().to_logical(scale);
+        let size = main.size().to_logical(scale);
+        let monitors = tools_frontend_slint::windows::monitors(main);
+        match place {
+            Some(place) => {
+                other
+                    .window()
+                    .set_size(slint::LogicalSize::new(place.width, place.height));
+                other
+                    .window()
+                    .set_position(slint::LogicalPosition::new(place.x, place.y));
+            }
+            None => {
+                let (x, y) = tools_frontend_slint::windows::point_on_other_monitor(
+                    &monitors,
+                    (f64::from(at.x) + 40.0, f64::from(at.y) + 40.0),
+                    40.0,
+                )
+                .unwrap_or((f64::from(at.x + size.width) + 16.0, f64::from(at.y)));
+                other
+                    .window()
+                    .set_position(slint::LogicalPosition::new(x as f32, y as f32));
+            }
+        }
+        other.invoke_focus_map();
+        drop(guard);
+        // The layout is kept: the next launch opens the window here again.
+        let saved = self.lines_place();
+        self.remember(|prefs| prefs.layout.story_lines_window = saved);
+        let place = if monitors.len() > 1 {
+            "on the other screen"
+        } else {
+            "beside this one"
+        };
+        self.window
+            .set_announce(format!("Story Lines is in its own window, {place}").into());
+        Ok(())
+    }
+
+    /// Where Story Lines' own window is now, if it is open.
+    pub fn lines_place(&self) -> Option<WindowPlace> {
+        let guard = self.lines_window.borrow();
+        let window = guard.as_ref()?.window();
+        let scale = window.scale_factor();
+        let at = window.position().to_logical(scale);
+        let size = window.size().to_logical(scale);
+        Some(WindowPlace {
+            x: at.x,
+            y: at.y,
+            width: size.width,
+            height: size.height,
+        })
+    }
+
+    /// Change what the app remembers and write it. A failed write is said
+    /// once and changes nothing else.
+    pub fn remember(&self, change: impl FnOnce(&mut byron_app::prefs::Prefs)) {
+        let mut prefs = self.prefs.borrow_mut();
+        let before = prefs.clone();
+        change(&mut prefs);
+        if *prefs != before
+            && let Err(error) = prefs.save(&self.prefs_dir)
+        {
+            self.toasts
+                .error(format!("Could not remember the layout and theme: {error}"));
+        }
+    }
+
+    /// Put the saved layout back: Story Lines' own window where it was.
+    pub fn restore_layout(&self) {
+        let place = self.prefs.borrow().layout.story_lines_window;
+        if let Some(place) = place
+            && self.workspace.borrow().snapshot().is_some()
+            && self.lines_window.borrow().is_none()
+            && let Err(error) = self.open_lines_window(Some(place))
+        {
+            self.toasts
+                .error(format!("Could not open the Story Lines window: {error}"));
+        }
+    }
+
+    /// B-49: open the scene a Story Lines beat or shared scene is in, on
+    /// the Desk in the main window.
+    pub fn open_line_item(&self, item: &str) {
+        let scene = self.workspace.borrow().story_lines_scene(item);
+        match scene {
+            Some(id) => {
+                self.select_scene(&id);
+                let title = self.workspace.borrow().desk().active_title.clone();
+                self.window
+                    .set_announce(format!("Opened {title} on the Desk").into());
+            }
+            None => {
+                self.toasts
+                    .error("Nothing is written there yet. Add a scene in that chapter first.");
+            }
+        }
+    }
+
+    /// Close Story Lines' own window; the main window still has it.
+    fn close_lines_window(&self) {
+        if let Some(other) = self.lines_window.borrow_mut().take() {
+            let _ = other.hide();
+        }
+        self.remember(|prefs| prefs.layout.story_lines_window = None);
+        self.window.set_lines_window_open(false);
+        self.window
+            .set_announce("Story Lines is back in the main window only".into());
     }
 
     /// The settings screen, from the settings model.
@@ -1378,6 +1647,9 @@ impl App {
             Ok(()) => {
                 self.window.set_launcher_error(SharedString::default());
                 self.window.set_scene_error(SharedString::default());
+                // B-02: the project open now is the one to reopen next time.
+                let open = self.workspace.borrow().project_path().map(str::to_string);
+                self.remember(|prefs| prefs.last_project = open);
                 self.sync();
                 // The control that was focused (a launcher field or button)
                 // is gone now. Without a focused item the window receives no
@@ -1442,6 +1714,9 @@ fn commands() -> Rc<Commands> {
                 } else {
                     ThemeName::Light
                 });
+                let theme = if dark { "dark" } else { "light" };
+                app.window.set_theme_choice(theme.into());
+                app.remember(|prefs| prefs.theme = Some(theme.to_string()));
             },
         ),
         action(
@@ -1505,6 +1780,38 @@ fn commands() -> Rc<Commands> {
             |app| {
                 app.act(|ws| ws.refresh_notebook());
                 app.show_view("notebook");
+            },
+        ),
+        action(
+            "go.lines",
+            "Show Story Lines: every thread across the chapters",
+            Some("Ctrl 0"),
+            "Go",
+            |app| {
+                app.act(|ws| ws.refresh_story_lines());
+                app.show_view("lines");
+            },
+        ),
+        action(
+            "lines.open",
+            "Open the scene selected in Story Lines on the Desk",
+            None,
+            "Go",
+            |app| {
+                let item = app.window.get_lines_selected();
+                app.open_line_item(&item);
+            },
+        ),
+        action(
+            "window.lines",
+            "Move Story Lines to the other screen",
+            None,
+            "Go",
+            |app| {
+                if let Err(error) = app.move_lines_to_window() {
+                    app.toasts
+                        .error(format!("Could not open the window: {error}"));
+                }
             },
         ),
         action(
@@ -1602,6 +1909,9 @@ fn commands() -> Rc<Commands> {
                     MenuItem::of("go.check"),
                     MenuItem::of("go.voices"),
                     MenuItem::of("go.settings"),
+                    MenuItem::of("go.lines"),
+                    MenuItem::of("window.lines"),
+                    MenuItem::of("lines.open"),
                     MenuItem::of("go.editor"),
                 ],
             ),
@@ -1793,8 +2103,26 @@ fn wire(app: &Rc<App>) {
         })
     });
 
+    w.on_lines_selection_changed(|id| {
+        with_app(|app| {
+            if let Some(other) = app.lines_window.borrow().as_ref() {
+                other.set_selected(id);
+            }
+        })
+    });
+    w.on_open_line_item(|id| with_app(|app| app.open_line_item(&id)));
+    w.on_move_lines_to_window(|| {
+        with_app(|app| {
+            if let Err(error) = app.move_lines_to_window() {
+                app.toasts
+                    .error(format!("Could not open the window: {error}"));
+            }
+        })
+    });
     w.on_choose_theme(|name| {
         with_app(|app| {
+            let theme = if name == "dark" { "dark" } else { "light" };
+            app.remember(|prefs| prefs.theme = Some(theme.to_string()));
             app.window.set_theme(if name == "dark" {
                 ThemeName::Dark
             } else {
@@ -2439,6 +2767,16 @@ fn wire(app: &Rc<App>) {
                 app.window.set_view("desk".into());
                 app.sync();
                 response = slint::CloseRequestResponse::KeepWindowShown;
+            } else {
+                // The layout is kept as it is, and the other window goes too.
+                let place = app.lines_place();
+                if place.is_some() {
+                    app.remember(|prefs| prefs.layout.story_lines_window = place);
+                }
+                if let Some(other) = app.lines_window.borrow_mut().take() {
+                    let _ = other.hide();
+                }
+                let _ = slint::quit_event_loop();
             }
         });
         response
@@ -2486,6 +2824,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .as_ref()
                 .map(|dir| std::path::Path::new(dir).join("settings"))
         });
+    // Preferences sit with the settings, in the scratch folder for checks.
+    let prefs_dir = scratch_settings.clone().unwrap_or_else(settings_dir);
+    let prefs = byron_app::prefs::Prefs::load(&prefs_dir);
+    if !dark {
+        dark = prefs.theme.as_deref() == Some("dark");
+    }
+    // B-02: with nothing named on the command line, reopen the project
+    // that was open last time. Never for the self-test or the checks.
+    if open_path.is_none() && selftest_dir.is_none() && journal_dir.is_none() {
+        open_path = prefs.project_to_reopen().map(str::to_string);
+    }
     let provider = match scratch_settings {
         Some(dir) => byron_app::provider::ProviderState::with_key_store(
             dir,
@@ -2497,6 +2846,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let window = AppWindow::new()?;
     window.install_runtime();
+    window.install_thread_map();
     let toasts = tools_frontend_slint::install_toasts(&window);
     window.set_theme(if dark {
         ThemeName::Dark
@@ -2510,6 +2860,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         toasts,
         journal_timer: Timer::default(),
         settings: RefCell::new(settings),
+        lines_window: RefCell::new(None),
+        prefs: RefCell::new(prefs),
+        prefs_dir,
         commands: commands(),
         commands_for_open: std::cell::Cell::new(false),
     });
@@ -2538,6 +2891,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if app.workspace.borrow().desk().active_scene.is_some() {
         app.window.invoke_focus_editor();
     }
+    // The saved layout: Story Lines on the other screen, if it was there.
+    app.restore_layout();
     if let Some(panel) = open_panel
         && !app.commands.invoke(&format!("go.{panel}"))
     {
