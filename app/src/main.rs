@@ -750,6 +750,7 @@ impl App {
                 })
             });
         });
+    }
 
     /// Fill the Ledger's edit form from the selected idea or thread, with a
     /// box for every entity, ticked for those it concerns.
