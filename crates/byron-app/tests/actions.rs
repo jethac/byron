@@ -166,6 +166,7 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
             ("note_list", json!({})),
             ("plan_list", json!({})),
             ("voice_phase_list", json!({})),
+            ("story_lines", json!({})),
             ("plan_context", json!({"at": "1.1.1"})),
             ("plan_context", json!({"at": format!("1.{n}.1")})),
         ] {
@@ -2440,4 +2441,169 @@ fn the_desk_knows_who_is_here_and_which_names_come_too_early() {
             "{name}: {refused}"
         );
     }
+}
+
+// ---- B-33: Story Lines --------------------------------------------------------
+
+#[test]
+fn story_lines_draw_each_thread_across_the_chapters_with_shared_scenes() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    let mut ids = Vec::new();
+    for (title, opened) in [("The keeper's debt", "1.2.1"), ("The lighthouse", "1.3.1")] {
+        let idea = author_tool(&session, "thread_idea_add", json!({ "title": title }));
+        let id = idea["thread"]["id"].as_str().unwrap().to_string();
+        author_tool(
+            &session,
+            "thread_promote",
+            json!({"thread": id, "opened_at": opened}),
+        );
+        ids.push(id);
+    }
+    // Both threads are touched in chapter 4's scene; the first is kept in 6.
+    let scene = "1.4.1";
+    for (quote, id) in [("Prose", &ids[0]), ("paragraph", &ids[1])] {
+        author_tool(
+            &session,
+            "marker_add",
+            json!({"scene": scene, "text": quote, "kind": "foreshadow", "thread": id}),
+        );
+    }
+    author_tool(
+        &session,
+        "thread_pay",
+        json!({"thread": ids[0], "paid_at": "1.6.1"}),
+    );
+
+    let lines = author_tool(&session, "story_lines", json!({}));
+    assert_eq!(
+        lines["columns"].as_array().unwrap().len(),
+        CHAPTERS as usize
+    );
+    assert_eq!(lines["columns"][3]["label"], "ch 4");
+    let titles: Vec<&str> = lines["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["title"].as_str().unwrap())
+        .collect();
+    let keeper = titles
+        .iter()
+        .position(|t| *t == "The keeper's debt")
+        .unwrap();
+    let light = titles.iter().position(|t| *t == "The lighthouse").unwrap();
+    assert_eq!(lines["threads"][keeper]["status"], "paid");
+    let beats = lines["beats"].as_array().unwrap();
+    let kinds = |thread: usize| -> Vec<(String, f64)> {
+        beats
+            .iter()
+            .filter(|b| b["thread"] == json!(thread))
+            .map(|b| {
+                (
+                    b["kind"].as_str().unwrap().to_string(),
+                    b["at"].as_f64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        kinds(keeper),
+        [
+            ("raised".to_string(), 1.0),
+            ("beat".to_string(), 3.0),
+            ("paid".to_string(), 5.0)
+        ]
+    );
+    // The open thread runs on past the last chapter.
+    let spans = lines["spans"].as_array().unwrap();
+    assert!(spans
+        .iter()
+        .any(|s| s["thread"] == json!(light) && s["style"] == "continues"));
+    // Chapter 4's scene carries both.
+    let shared = lines["shared"].as_array().unwrap();
+    assert_eq!(shared.len(), 1, "{lines}");
+    assert_eq!(shared[0]["at"], 3.0);
+    assert_eq!(shared[0]["threads"].as_array().unwrap().len(), 2);
+    // Story words only.
+    let text = lines.to_string().to_lowercase();
+    for word in [
+        "station", "track", "railway", "stop ", "junction", "terminus",
+    ] {
+        assert!(!text.contains(word), "railway word {word:?} in {text}");
+    }
+
+    // A reader at chapter 3 sees the map up to chapter 3, with nothing
+    // the author planned or the check says.
+    let reader = reader(&path, 3);
+    let (seen, is_error) = tool(&reader, "story_lines", json!({}));
+    assert!(!is_error, "{seen}");
+    assert_eq!(seen["columns"].as_array().unwrap().len(), 3, "{seen}");
+    assert!(seen["shared"].as_array().unwrap().is_empty());
+}
+
+// ---- X-04, Byron's side: a character's voice at every point --------------
+
+/// The author defines a character's voice phases; a translator kit carries
+/// each phase the bound reaches as a decided boundary with its card, never
+/// the author's direction, never a phase past the bound, and nothing for
+/// the translator's tool to infer from the text.
+#[test]
+fn a_translator_kit_carries_each_voice_phase_as_a_decided_boundary() {
+    let (dir, path) = series();
+    let session = author(&path);
+    author_tool(
+        &session,
+        "voice_phase_save",
+        json!({
+            "entity": "ent_heroine", "label": "as the stranger", "from": "1.1.1", "until": "1.5.1",
+            "personality": "wary", "mes_example": "<START>\n{{char}}: Who asks?",
+            "system_prompt": "AUTHOR-ONLY voice direction",
+        }),
+    );
+    author_tool(
+        &session,
+        "voice_phase_save",
+        json!({
+            "entity": "ent_heroine", "label": "as herself", "from": "1.5.1",
+            "personality": "warm", "mes_example": "<START>\n{{char}}: I am home.",
+        }),
+    );
+    let export = |chapter: u32| {
+        let out = dir.path().join(format!("kit-through-{chapter}"));
+        let done = author_tool(
+            &session,
+            "kit_export",
+            json!({"scope": "translator", "through_chapter": chapter, "out": out.to_string_lossy()}),
+        );
+        assert_eq!(done["changed"], json!(true), "{done}");
+        byron_formats::read_kit(&out).unwrap()
+    };
+
+    // Through chapter 3: only the first voice, cut at nothing it cannot see.
+    let early = export(3);
+    assert_eq!(early.phases.len(), 1, "{:?}", early.phases);
+    let first = &early.phases[0];
+    assert_eq!(first.phase.entity, "ent_heroine");
+    assert_eq!(first.phase.from, "1.1.1");
+    assert!(first.raw.contains("Who asks?"), "{}", first.raw);
+    for leak in ["AUTHOR-ONLY", "I am home", "as herself", "Truename"] {
+        assert!(!first.raw.contains(leak), "{leak:?} in {}", first.raw);
+    }
+
+    // Through chapter 6: both voices, the boundary between them decided by
+    // the author at 1.5.1, each line of example dialogue in its own phase.
+    let later = export(6);
+    let phases: Vec<_> = later
+        .phases
+        .iter()
+        .filter(|p| p.phase.entity == "ent_heroine")
+        .collect();
+    assert_eq!(phases.len(), 2, "{:?}", later.phases);
+    let (a, b) = (&phases[0], &phases[1]);
+    assert_eq!(a.phase.until.as_deref(), Some(b.phase.from.as_str()));
+    assert_eq!(b.phase.from, "1.5.1");
+    assert!(b.phase.until.is_none());
+    assert!(a.raw.contains("Who asks?") && !a.raw.contains("I am home"));
+    assert!(b.raw.contains("I am home") && !b.raw.contains("Who asks?"));
+    assert!(phases.iter().all(|p| !p.raw.contains("AUTHOR-ONLY")));
 }

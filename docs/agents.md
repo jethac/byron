@@ -75,6 +75,7 @@ action's argument schema.
 | `voice_phase_save` | B-34 | yes | Add or change a voice phase: label, span, card fields; other card keys are kept |
 | `canon_here` | B-14 | no | For a position and its prose: each entity mentioned, as the reader knows it there, with later facts apart; Author only |
 | `prose_early_names` | B-15 | no | Names in prose (saved or not) used before the reader learns them, with the reason; UTF-8 byte offsets; Author only |
+| `story_lines` | B-33 | no | Every thread across the chapters: where it is raised, touched, kept or dropped, where it goes quiet, the scenes threads share, each with the scene to open; a reader's map stops at its bound and shows no plan and no check |
 
 The older commands `byron init`, `byron import md`, `byron publish`,
 `byron kit export` and `byron kit diff` now run these actions. They kept their names and arguments; two behaviours

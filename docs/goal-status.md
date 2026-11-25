@@ -3,7 +3,7 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-25 (B-20 merged; plan and plan context in review).
+Last updated: 2026-11-25 (Story Lines and two screens; launch memory).
 
 ## Resume here
 
@@ -153,6 +153,20 @@ Microsoft's; NVDA steps 27 passed, 0 failed.
   in `B:\dev\web\writing\data\journeys.mjs`; update them when a
   journey passes on Linux CI (push to that repo's main redeploys the site).
 
+- **2026-11-25, a fourth agent took the lane over** (Jetha's priority now:
+  every journey's function in, no visual polish; plain stock controls).
+  Branch `lines/story-lines-and-screens`: Story Lines (B-33: the
+  `story_lines` action, jethaForge `ThreadMap` and `ThreadGrid` on Ctrl+0,
+  re-pinned to jethaForge `d002950`); two screens (B-49: "Move Story Lines
+  to the other screen" opens it in its own window on another monitor, a
+  selection is shared, Enter or "Open on the Desk" opens the scene in the
+  main window, and the window's place is kept for the next launch); the
+  app remembers the open project and the theme (B-02 reopen on launch,
+  B-47) in `ui.json` beside `providers.json` (`byron_app::prefs`, not an
+  action: it is the machine's, not the project's). X-04's Byron side has a
+  test: a translator kit carries each voice phase as a decided boundary
+  with its card, and nothing past the bound or the author's direction.
+  Not built: drag-to-dock (a command moves the window instead).
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
   action registry, the MCP server), #112 (the cross-app scenario and the

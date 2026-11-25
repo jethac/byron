@@ -106,6 +106,7 @@ pub struct Workspace {
     checks: Checks,
     voices: Voices,
     here: Here,
+    lines: StoryLines,
 }
 
 /// Names the reader learns (B-21) and what a reader knows at a position
@@ -149,6 +150,79 @@ pub struct FindingRow {
     pub message: String,
     pub evidence: Vec<String>,
     pub fix: Option<String>,
+}
+
+/// Story Lines (B-33) as the `story_lines` action returns it: chapters as
+/// columns, each thread's stretches, its beats, and the scenes threads
+/// share. Indices in spans and beats are into `threads`.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct StoryLines {
+    #[serde(default)]
+    pub columns: Vec<LineColumn>,
+    #[serde(default)]
+    pub threads: Vec<LineThread>,
+    #[serde(default)]
+    pub spans: Vec<LineSpan>,
+    #[serde(default)]
+    pub beats: Vec<LineBeat>,
+    #[serde(default)]
+    pub shared: Vec<LineShared>,
+    #[serde(skip)]
+    pub error: Option<crate::actions::ActionError>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct LineColumn {
+    /// `book.chapter`
+    pub chapter: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct LineThread {
+    pub id: String,
+    pub title: String,
+    /// open, overdue, paid or dropped.
+    pub status: String,
+    #[serde(default)]
+    pub load_bearing: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct LineSpan {
+    pub thread: usize,
+    pub from: f32,
+    pub to: f32,
+    /// written, offstage, overdue or continues.
+    pub style: String,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct LineBeat {
+    pub id: String,
+    pub thread: usize,
+    pub at: f32,
+    /// raised, beat, paid or dropped.
+    pub kind: String,
+    #[serde(default)]
+    pub planned: bool,
+    pub label: String,
+    /// The scene it happens in (`book.chapter.scene`), to open on the Desk.
+    #[serde(default)]
+    pub scene: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct LineShared {
+    pub id: String,
+    /// The shared scene (`book.chapter.scene`).
+    #[serde(default)]
+    pub scene: String,
+    pub at: f32,
+    pub threads: Vec<usize>,
+    pub label: String,
+    #[serde(default)]
+    pub text: String,
 }
 
 /// What the Desk's sidebar shows for the open scene: the canon true and
@@ -627,6 +701,7 @@ impl Workspace {
             checks: Checks::default(),
             voices: Voices::default(),
             here: Here::default(),
+            lines: StoryLines::default(),
         }
     }
 
@@ -871,6 +946,58 @@ impl Workspace {
             evidence,
             fix: finding.fix.clone(),
         }
+    }
+
+    // -------------------------------------------------------- story lines
+
+    pub fn story_lines(&self) -> &StoryLines {
+        &self.lines
+    }
+
+    /// B-33: read Story Lines again (the `story_lines` action).
+    pub fn refresh_story_lines(&mut self) {
+        self.lines = match self.panel_action("story_lines", &serde_json::json!({})) {
+            Ok(found) => serde_json::from_value(found).unwrap_or_default(),
+            Err(refused) => StoryLines {
+                error: Some(refused),
+                ..StoryLines::default()
+            },
+        };
+    }
+
+    /// B-49: the scene a Story Lines beat or shared scene happens in, as
+    /// the id of a scene to open on the Desk. `None` when the item is not on
+    /// the map, or its chapter has no scene written yet.
+    pub fn story_lines_scene(&self, item: &str) -> Option<String> {
+        let at = self
+            .lines
+            .shared
+            .iter()
+            .find(|s| s.id == item)
+            .map(|s| s.scene.clone())
+            .or_else(|| {
+                self.lines
+                    .beats
+                    .iter()
+                    .find(|b| b.id == item)
+                    .and_then(|b| b.scene.clone())
+            })?;
+        let scenes = &self.snapshot.as_ref()?.scenes;
+        // The scene itself, or the first scene of its chapter when a beat
+        // falls where nothing is written yet.
+        scenes
+            .iter()
+            .find(|s| s.position.to_string() == at)
+            .or_else(|| {
+                let chapter = at.rsplit_once('.').map(|(c, _)| c)?;
+                scenes
+                    .iter()
+                    .filter(|s| {
+                        s.position.to_string().rsplit_once('.').map(|(c, _)| c) == Some(chapter)
+                    })
+                    .min_by_key(|s| s.position)
+            })
+            .map(|s| s.id.clone())
     }
 
     // --------------------------------------------------------------- here
@@ -1536,6 +1663,7 @@ impl Workspace {
         self.checks = Checks::default();
         self.voices = Voices::default();
         self.here = Here::default();
+        self.lines = StoryLines::default();
         self.refresh_checkpoints();
         self.refresh_translator_notes();
     }

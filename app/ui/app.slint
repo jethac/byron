@@ -5,8 +5,10 @@
 // properties below after each callback; nothing is decided in Slint.
 import { ListView } from "std-widgets.slint";
 import { EditorMark, MarkStyle } from "@jethaforge";
+import { ThreadMap, ThreadGrid, MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene, MapStroke, MapPlace, MapLayout, MapMove, MapSpanStyle, MapBeatKind, MapGridCell, MapNote, MapBand, MapTone } from "@jethaforge";
 import { Theme, WorkspaceShell, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption, Checkbox, ProseEditor, Announcement } from "@jethaforge";
 // The globals and structs the Rust side drives.
+export { MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene, MapStroke, MapPlace, MapLayout, MapMove, MapSpanStyle, MapBeatKind, MapGridCell, MapNote, MapBand, MapTone }
 export { Theme, EditorMark, MarkStyle, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame } from "@jethaforge";
 
 export struct SceneRow {
@@ -358,6 +360,23 @@ export component AppWindow inherits WorkspaceShell {
     in property <[string]> early-names;
     in-out property <bool> here-show-later;
 
+    // ---- Story Lines (B-33)
+    in property <[string]> lines-columns;
+    in property <[MapThread]> lines-threads;
+    in property <[MapSpan]> lines-spans;
+    in property <[MapBeat]> lines-beats;
+    in property <[MapSharedScene]> lines-shared;
+    in-out property <string> lines-selected;
+    in-out property <string> lines-selected-thread;
+    in property <string> lines-summary;
+    in-out property <bool> lines-table;
+    /// Story Lines is also open in its own window (B-49).
+    in property <bool> lines-window-open;
+    callback move-lines-to-window();
+    callback lines-selection-changed(id: string);
+    /// Open the scene a beat or shared scene is in, on the Desk.
+    callback open-line-item(id: string);
+
     // ---- settings (B-47)
     in-out property <string> theme-choice: "light";
     callback choose-theme(name: string);
@@ -466,6 +485,8 @@ export component AppWindow inherits WorkspaceShell {
             idea-field.focus-input();
         } else if (root.view == "check") {
             run-check-button.focus();
+        } else if (root.view == "lines") {
+            if (root.lines-table) { story-grid.focus-grid(); } else { story-map.focus-map(); }
         } else if (root.view == "voices") {
             voice-label-field.focus-input();
         } else if (root.view == "map") {
@@ -660,7 +681,7 @@ export component AppWindow inherits WorkspaceShell {
     // a button, the panel a shortcut brought up, and a save.
     Announcement { text: root.announce; }
     Announcement {
-        text: !root.project-open ? "" : root.view == "desk" ? "Desk" : root.view == "checkpoints" ? "Checkpoints" : root.view == "kits" ? "Kits and publishing" : root.view == "canon" ? "Canon" : root.view == "returns" ? "Translator returns" : root.view == "ledger" ? "Ledger, " + root.ledger-summary : root.view == "check" ? "Continuity check, " + root.check-summary : root.view == "settings" ? "Settings" : root.view == "voices" ? "Voice phases, " + root.voice-rows.length : root.view == "map" ? "Map, " + root.plan-rows.length + (root.plan-rows.length == 1 ? " plan node" : " plan nodes") : root.view == "notebook" ? "Notebook, " + root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes") : root.view == "action" ? root.action-title : "";
+        text: !root.project-open ? "" : root.view == "desk" ? "Desk" : root.view == "checkpoints" ? "Checkpoints" : root.view == "kits" ? "Kits and publishing" : root.view == "canon" ? "Canon" : root.view == "returns" ? "Translator returns" : root.view == "ledger" ? "Ledger, " + root.ledger-summary : root.view == "check" ? "Continuity check, " + root.check-summary : root.view == "lines" ? "Story Lines, " + root.lines-summary : root.view == "settings" ? "Settings" : root.view == "voices" ? "Voice phases, " + root.voice-rows.length : root.view == "map" ? "Map, " + root.plan-rows.length + (root.plan-rows.length == 1 ? " plan node" : " plan nodes") : root.view == "notebook" ? "Notebook, " + root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes") : root.view == "action" ? root.action-title : "";
     }
     Announcement {
         // A successful save is said by its toast; a failed one has no toast.
@@ -1332,6 +1353,59 @@ export component AppWindow inherits WorkspaceShell {
                 }
             }
         }
+        // Story Lines: every thread across the chapters.
+        VerticalLayout {
+            visible: root.view == "lines";
+            PaneTitle { text: "Story Lines"; hint: root.lines-summary + " · arrows move along a thread, Tab leaves the map · Ctrl+1 back to the Desk"; }
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 12px;
+                spacing: 8px;
+                alignment: start;
+                Button {
+                    text: root.lines-table ? "Show as lines" : "Show as a table";
+                    variant: ButtonVariant.outline;
+                    size: ControlSize.sm;
+                    clicked => { root.lines-table = !root.lines-table; root.focus-view(); }
+                }
+                Button { text: root.lines-window-open ? "In its own window" : "Move to the other screen"; variant: ButtonVariant.outline; size: ControlSize.sm; enabled: !root.lines-window-open; clicked => { root.move-lines-to-window(); } }
+                Button { text: "Open on the Desk"; variant: ButtonVariant.outline; size: ControlSize.sm; enabled: root.lines-selected != ""; clicked => { root.open-line-item(root.lines-selected); } }
+                Button { text: "Zoom in"; variant: ButtonVariant.ghost; size: ControlSize.sm; visible: !root.lines-table; clicked => { story-map.zoom-in(); } }
+                Button { text: "Zoom out"; variant: ButtonVariant.ghost; size: ControlSize.sm; visible: !root.lines-table; clicked => { story-map.zoom-out(); } }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+            Flickable {
+                vertical-stretch: 1;
+                visible: !root.lines-table;
+                content-width: max(self.width, story-map.content-width);
+                content-height: max(self.height, story-map.content-height);
+                story-map := ThreadMap {
+                    width: max(parent.width, self.content-width);
+                    height: max(parent.height, self.content-height);
+                    label: "Story Lines";
+                    columns: root.lines-columns;
+                    threads: root.lines-threads;
+                    spans: root.lines-spans;
+                    beats: root.lines-beats;
+                    shared-scenes: root.lines-shared;
+                    selected <=> root.lines-selected;
+                    selected-thread <=> root.lines-selected-thread;
+                    selected-changed(id) => { root.lines-selection-changed(id); }
+                    activated(id) => { root.open-line-item(id); }
+                }
+            }
+            story-grid := ThreadGrid {
+                vertical-stretch: 1;
+                visible: root.lines-table;
+                label: "Story Lines as a table";
+                columns: root.lines-columns;
+                threads: root.lines-threads;
+                beats: root.lines-beats;
+                shared-scenes: root.lines-shared;
+                selected <=> root.lines-selected;
+                activated(id) => { root.open-line-item(id); }
+            }
+        }
         // Settings: theme, model providers, their keys and roles.
         VerticalLayout {
             visible: root.view == "settings";
@@ -1950,5 +2024,62 @@ export component AppWindow inherits WorkspaceShell {
         }
         }
     }
+    }
+}
+
+
+/// Story Lines in a window of its own (B-49), to put on a second screen
+/// while the Desk stays on the first. It shows what the main window's
+/// Story Lines shows; a selection made in either is the other's too.
+export component MapWindow inherits Window {
+    title: "Byron — Story Lines";
+    preferred-width: 1000px;
+    preferred-height: 620px;
+    background: Theme.color.surface;
+    in property <[string]> columns;
+    in property <[MapThread]> threads;
+    in property <[MapSpan]> spans;
+    in property <[MapBeat]> beats;
+    in property <[MapSharedScene]> shared;
+    in property <string> summary;
+    in-out property <string> selected;
+    in-out property <string> selected-thread;
+    callback selection-changed(id: string);
+    callback return-to-main();
+    /// Open the scene an item is in, on the Desk in the main window.
+    callback open-item(id: string);
+    public function focus-map() { lines-map.focus-map(); }
+    VerticalLayout {
+        Rectangle {
+            height: 40px;
+            background: Theme.color.surface-raised;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 10px;
+                Label { horizontal-stretch: 1; text: "Story Lines · " + root.summary; vertical-alignment: center; overflow: elide; }
+                VerticalLayout { alignment: center; Button { text: "Open on the Desk"; variant: ButtonVariant.outline; size: ControlSize.sm; enabled: root.selected != ""; clicked => { root.open-item(root.selected); } } }
+                VerticalLayout { alignment: center; Button { text: "Back to the main window"; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.return-to-main(); } } }
+            }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            content-width: max(self.width, lines-map.content-width);
+            content-height: max(self.height, lines-map.content-height);
+            lines-map := ThreadMap {
+                width: max(parent.width, self.content-width);
+                height: max(parent.height, self.content-height);
+                label: "Story Lines";
+                columns: root.columns;
+                threads: root.threads;
+                spans: root.spans;
+                beats: root.beats;
+                shared-scenes: root.shared;
+                selected <=> root.selected;
+                selected-thread <=> root.selected-thread;
+                selected-changed(id) => { root.selection-changed(id); }
+                activated(id) => { root.open-item(id); }
+            }
+        }
     }
 }
