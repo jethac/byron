@@ -122,6 +122,9 @@ The real-input checks (Japanese IME, NVDA) are in
 `canon.db`. Development model credentials belong in worker environments, never
 project files. Writing and manual canon maintenance do not require model calls.
 
+Releases (a Linux tarball, a Windows zip and a per-user Windows installer, each
+self-tested as built) are made from tags; see [docs/releasing.md](docs/releasing.md).
+
 ## Layout
 
 ```
