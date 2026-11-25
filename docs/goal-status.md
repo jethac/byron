@@ -70,8 +70,7 @@ branch holds unmerged work and no build or check is running.
   job's self-test under `xvfb-run` passed 30 of 30 journeys, 43 of 43
   steps. The packages are installed and the runner's full disk was
   cleaned. Check each merge's run with `gh run list -R jethac/byron`.
-- **Known gaps to pick up when in the area:** Desk, Checkpoints, Kits and
-  Returns still call workspace methods, not actions; markers, notes and
+- **Known gaps to pick up when in the area:** markers, notes and
   names cannot be edited or deleted; the marker bar has no thread or fact
   picker; a name has no known-until field on the panel; the action form
   is plain text fields with a JSON result; issues were not triaged
@@ -167,6 +166,22 @@ Microsoft's; NVDA steps 27 passed, 0 failed.
   test: a translator kit carries each voice phase as a decided boundary
   with its card, and nothing past the bound or the author's direction.
   Not built: drag-to-dock (a command moves the window instead).
+  Merged as #126 (Linux CI run 45555383660: 38 of 38 journeys, 55 of
+  55 steps).
+- Branch `panels/onto-actions`: every older panel now runs registry
+  actions: the Desk's scene add and save (`scene_add`, `scene_save`),
+  Checkpoints (`checkpoint_list`, `checkpoint_pending`,
+  `checkpoint_record`, `checkpoint_restore`), Kits (`kit_export`,
+  `archive_export`, `publish`, `manuscript_import`, `archive_import`,
+  `kit_diff`), Returns (`returns_list`, `returns_import`,
+  `returns_decide`) and the fix-it (`project_fork`, `divergence_compare`,
+  `divergence_decide`). `checkpoint_record` now returns its archive and
+  manuscript paths, `divergence_compare` each side in words, and
+  `returns_list` the translator's own note id. Only creating, opening and
+  closing a project (which make the session) and the local draft journal
+  stay outside the registry. Errors are the action's, with its next step.
+  Also B-13: opening a project names the other scenes with a draft
+  waiting from an earlier run.
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
   action registry, the MCP server), #112 (the cross-app scenario and the

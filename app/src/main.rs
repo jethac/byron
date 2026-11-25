@@ -32,7 +32,7 @@ use byron_app::workspace::{
     CloseChoice, CloseTarget, FactInput, KitBound, PhaseInput, PlanInput, PlanLink, PlanNodeRow,
     SaveState, Workspace,
 };
-use byron_studio::{DivergenceKind, EntityKind, Fact, FactObject, Provenance};
+use byron_studio::{EntityKind, Fact, FactObject, Provenance};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tools_frontend_slint::toasts::ToastManager;
 use tools_frontend_slint::{Action, Commands, Menu, MenuItem, ShellWindow, ThemeName};
@@ -158,6 +158,16 @@ impl App {
         );
         w.set_pending_title(pending_title.into());
         w.set_recovery_offered(desk.recovery.is_some());
+        let waiting: Vec<SceneRow> = ws
+            .drafts_waiting()
+            .into_iter()
+            .map(|(id, title)| SceneRow {
+                id: id.into(),
+                title: title.into(),
+                ..SceneRow::default()
+            })
+            .collect();
+        w.set_drafts_waiting(ModelRc::new(VecModel::from(waiting)));
         w.set_recovery_detail(
             desk.recovery
                 .as_ref()
@@ -1388,53 +1398,32 @@ impl App {
             review
                 .report
                 .as_ref()
-                .map(|r| r.source_title.clone())
+                .map(|r| r.reference.clone())
                 .or_else(|| snapshot.project.source_path.clone())
                 .unwrap_or_default()
                 .into(),
         );
-        let side = |fact: &Option<Fact>, labels: &Option<byron_studio::DivergenceFactLabels>| match (
-            fact, labels,
-        ) {
-            (Some(fact), Some(labels)) => {
-                let object = match &fact.object {
-                    FactObject::Literal(text) => text.clone(),
-                    FactObject::Entity(id) => labels
-                        .object_entity
-                        .clone()
-                        .unwrap_or_else(|| id.as_str().to_string()),
-                };
-                format!("{} · {} · {object}", labels.subject, fact.predicate)
-            }
-            (Some(fact), None) => statement(fact),
-            (None, _) => "(absent)".to_string(),
-        };
         let rows: Vec<DivergenceRowView> = review
             .report
             .iter()
             .flat_map(|report| report.rows.iter())
             .map(|row| DivergenceRowView {
-                fact_id: row.fact_id.as_str().into(),
-                kind: match row.kind {
-                    DivergenceKind::Unchanged => "Unchanged",
-                    DivergenceKind::Added => "Added",
-                    DivergenceKind::Removed => "Removed",
-                    DivergenceKind::Changed => "Changed",
+                fact_id: row.fact.as_str().into(),
+                kind: match row.kind.as_str() {
+                    "added" => "Added",
+                    "removed" => "Removed",
+                    "changed" => "Changed",
+                    _ => "Unchanged",
                 }
                 .into(),
-                source: side(&row.source, &row.source_labels).into(),
-                working: side(&row.working, &row.working_labels).into(),
-                source_note: row
-                    .source
-                    .as_ref()
-                    .map(|f| f.note.clone())
-                    .unwrap_or_default()
-                    .into(),
+                source: row.reference_text.as_str().into(),
+                working: row.fix_it_text.as_str().into(),
+                source_note: row.reference_note.as_str().into(),
                 decision: row
                     .decision
                     .as_ref()
                     .map(|d| {
-                        let verdict = if d.status == "accepted" {
+                        let verdict = if d.intentional {
                             "Intentional"
                         } else {
                             "Not intentional"
@@ -1467,10 +1456,9 @@ impl App {
             .notes
             .iter()
             .map(|note| {
-                let record = &note.record;
-                let target = if record.target_kind == "fact" {
+                let target = if note.target.kind == "fact" {
                     let fact = snapshot
-                        .and_then(|s| s.facts.iter().find(|f| f.id.as_str() == record.target_id));
+                        .and_then(|s| s.facts.iter().find(|f| f.id.as_str() == note.target.id));
                     match (fact, snapshot) {
                         (Some(fact), Some(s)) => {
                             let subject = s
@@ -1481,17 +1469,17 @@ impl App {
                                 .unwrap_or("?");
                             format!("Fact: {subject} · {}", fact.predicate)
                         }
-                        _ => format!("Fact {}", record.target_id),
+                        _ => format!("Fact {}", note.target.id),
                     }
                 } else {
-                    let position = record
+                    let position = note
                         .source
                         .as_ref()
                         .and_then(|s| s.get("position"))
                         .and_then(|p| p.as_str());
                     match position {
                         Some(position) => format!("Passage at {position}"),
-                        None => format!("Passage {}", record.target_id),
+                        None => format!("Passage {}", note.target.id),
                     }
                 };
                 let (status, problem) = match note.target_status {
@@ -1504,13 +1492,13 @@ impl App {
                     Status::Missing => ("No longer exists in this project", true),
                 };
                 ReturnNoteRow {
-                    id: note.proposal_id.as_str().into(),
+                    id: note.id.as_str().into(),
                     target: target.into(),
                     status: status.into(),
-                    note: record.note.as_str().into(),
-                    decision: match note.decision {
+                    note: note.note.as_str().into(),
+                    decision: match note.decision.as_deref() {
                         None => "",
-                        Some("accepted") => "Resolved",
+                        Some("resolved") => "Resolved",
                         Some(_) => "Rejected",
                     }
                     .into(),
@@ -1790,6 +1778,21 @@ fn commands() -> Rc<Commands> {
             |app| {
                 app.act(|ws| ws.refresh_story_lines());
                 app.show_view("lines");
+            },
+        ),
+        action(
+            "desk.recovered",
+            "Open the next scene with a recovered draft",
+            None,
+            "Go",
+            |app| {
+                let next = app.workspace.borrow().drafts_waiting().into_iter().next();
+                match next {
+                    Some((id, _)) => app.select_scene(&id),
+                    None => {
+                        app.toasts.info("No other scene has a recovered draft.");
+                    }
+                }
             },
         ),
         action(

@@ -187,6 +187,7 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-33"],         // 53 Story Lines: threads across chapters, quiet and shared
     &["B-49"],         // 54 Story Lines to the other screen, selection shared
     &["B-02", "B-47"], // 55 the project and the theme are kept for next launch
+    &["B-13"],         // 56 after a crash the project says which scene has a draft
 ];
 
 /// One line per journey, for the report and the docs.
@@ -1286,7 +1287,7 @@ const STEPS: &[Step] = &[
                 .invoke_import_kit(dir.join("kit-1").to_string_lossy().as_ref().into(), false);
             let error = app.window.get_kit_error();
             check(
-                error.starts_with("Cannot merge a scoped kit into an existing author project"),
+                error.contains("Cannot merge a scoped kit into an existing author project"),
                 format!("the kit was not refused: {error:?}"),
             )?;
             let after: Vec<String> = app
@@ -3220,6 +3221,71 @@ const STEPS: &[Step] = &[
                 format!("the theme kept was {dark:?}, then {light:?}"),
             )?;
             Ok(format!("reopens {path}; theme kept"))
+        },
+    ),
+    (
+        "After a crash: the project opens saying which scene has a draft waiting, and opening it offers the draft back",
+        |app, _| {
+            let w = &app.window;
+            let (path, id, title, text) = {
+                let ws = app.workspace.borrow();
+                let path = ws.project_path().ok_or("no project open")?.to_string();
+                let active = ws.desk().active_scene.clone();
+                let other = ws
+                    .scenes()
+                    .into_iter()
+                    .find(|s| Some(&s.id) != active.as_ref())
+                    .ok_or("the project has one scene")?;
+                (
+                    path,
+                    other.id.clone(),
+                    other.title.clone(),
+                    other.text.clone(),
+                )
+            };
+            // What a crash leaves behind: a draft of a scene that is not
+            // the one on the Desk.
+            recovery::journal_record(
+                path.clone(),
+                id.clone(),
+                format!("{text} Typed before the crash."),
+                text.clone(),
+                0,
+                app.workspace.borrow().journal(),
+            )?;
+            w.invoke_close_project();
+            if w.get_pending_close() == "project" {
+                w.invoke_resolve_close("save".into());
+            }
+            check(!w.get_project_open(), "the project did not close")?;
+            w.invoke_open_project(path.as_str().into());
+            let waiting: Vec<String> = w
+                .get_drafts_waiting()
+                .iter()
+                .map(|row| row.id.to_string())
+                .collect();
+            check(
+                waiting.contains(&id),
+                format!("the Desk says no draft is waiting for {title}: {waiting:?}"),
+            )?;
+            w.invoke_select_scene(id.as_str().into());
+            check(
+                w.get_recovery_offered(),
+                format!("opening {title} did not offer the draft back"),
+            )?;
+            // Discarding it leaves the saved scene, and nothing waits.
+            w.invoke_discard_recovery();
+            check(
+                !w.get_recovery_offered() && w.get_drafts_waiting().row_count() == 0,
+                "the draft is still offered after it was discarded",
+            )?;
+            check(
+                w.get_draft_text() == text.as_str(),
+                "discarding changed the saved scene",
+            )?;
+            Ok(format!(
+                "{title}: the draft was named on opening and offered back"
+            ))
         },
     ),
 ];
