@@ -198,7 +198,7 @@ The self-test is organised by the critical user journeys (CUJs) of the
 journey list Jetha approved on 2026-11-23. Every Ship-tier journey becomes
 a scenario named by its id, driving the real window against isolated data;
 a journey counts as done when its scenario passes on Linux CI and on the
-Windows desktop. Today there are 55 steps for 38 journeys (2026-11-25). The CI job `app` runs the same
+Windows desktop. Today there are 56 steps for 38 journeys (2026-11-25). The CI job `app` runs the same
 self-test on the Linux runner under `xvfb-run`; each merge's run is the
 Linux evidence (main `232b371`: 30 of 30 journeys, 43 of 43 steps). Step 31 needs `BYRON_CLI` set to the built
 `byron` binary; without it that step fails.
@@ -211,7 +211,7 @@ Linux evidence (main `232b371`: 30 of 30 journeys, 43 of 43 steps). Step 31 need
 | B-04 Bring in my Markdown chapters | 24 | |
 | B-10 Add a scene and write it | 3, 4, 5, 8, 9 | |
 | B-12 Switch scenes without losing a draft | 7, 10 | |
-| B-13 Recover what I was typing after a crash | 6 | the journal write only; the offer after a restart is tested in `cargo test`, not on the window |
+| B-13 Recover what I was typing after a crash | 6, 56 | the journal write; on opening a project the Desk names every other scene with a draft waiting and opens it on a button (or "Open the next scene with a recovered draft" in Ctrl+K), where the draft is offered back |
 | B-16 Mark a selection | 36 | kind and note; the selection is made with Shift+arrows and the button reads it from the editor; no thread or fact picker on the bar, no way to remove a marker |
 | B-14 Canon at my cursor | 51 | a sidebar beside the editor: each entity the scene mentions, by the names the reader knows at the scene, facts true and told there, the voice phase; later facts apart behind a button. Granularity is the scene, not the caret; no alias-match "Link" offer |
 | B-15 Warn me when a name comes too early | 50 | an underline on every early name as it is typed, its label and the sidebar give the reveal position; no fix menu |

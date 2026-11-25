@@ -260,6 +260,8 @@ export component AppWindow inherits WorkspaceShell {
     callback confirm-navigation();
     callback cancel-navigation();
     callback restore-recovery();
+    /// B-13: other scenes with a draft recovered from an earlier run.
+    in property <[SceneRow]> drafts-waiting;
     callback discard-recovery();
     callback dismiss-save-error();
 
@@ -1878,6 +1880,12 @@ export component AppWindow inherits WorkspaceShell {
                 secondary: "Discard draft";
                 primary-clicked => { root.restore-recovery(); }
                 secondary-clicked => { root.discard-recovery(); }
+            }
+            for waiting in root.drafts-waiting: Notice {
+                message: "An unsaved draft of " + waiting.title + " was recovered.";
+                detail: "Open the scene to restore or discard it.";
+                primary: "Open " + waiting.title;
+                primary-clicked => { root.select-scene(waiting.id); }
             }
             if root.journal-error != "": Notice {
                 message: "Draft recovery is unavailable. You can keep writing and saving.";

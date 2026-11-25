@@ -435,9 +435,10 @@ pub(crate) fn checkpoint_record(
     let report = crate::session::checkpoint_of(&session.project, message)
         .map_err(|e| failed("The checkpoint was not recorded", e))?;
     // With nothing new to record the head is returned unchanged.
-    Ok(
-        json!({ "dry_run": false, "changed": before.as_deref() != Some(report.id.as_str()), "id": report.id, "message": message }),
-    )
+    Ok(json!({
+        "dry_run": false, "changed": before.as_deref() != Some(report.id.as_str()), "id": report.id, "message": message,
+        "archive_path": report.archive_path, "manuscript_path": report.manuscript_path,
+    }))
 }
 
 // ----------------------------------------------------------- B-45 publish
@@ -517,6 +518,7 @@ fn note_views(session: &AgentSession) -> Result<Vec<Value>, ActionError> {
         .map(|n| {
             json!({
                 "id": n.proposal_id,
+                "note_id": n.record.note_id,
                 "note": n.record.note,
                 "target": { "kind": n.record.target_kind, "id": n.record.target_id },
                 "target_status": n.target_status,
@@ -759,6 +761,29 @@ pub(crate) fn project_fork(
     )
 }
 
+/// One side of a compared fact in words: "subject · predicate · value",
+/// with names for entities, never ids where a name is known.
+fn divergence_side(
+    fact: &Option<byron_studio::Fact>,
+    labels: &Option<byron_studio::DivergenceFactLabels>,
+) -> String {
+    let Some(fact) = fact else {
+        return "(absent)".to_string();
+    };
+    let object = match &fact.object {
+        byron_studio::FactObject::Literal(text) => text.clone(),
+        byron_studio::FactObject::Entity(id) => labels
+            .as_ref()
+            .and_then(|l| l.object_entity.clone())
+            .unwrap_or_else(|| id.as_str().to_string()),
+    };
+    let subject = labels
+        .as_ref()
+        .map(|l| l.subject.clone())
+        .unwrap_or_else(|| fact.subject.as_str().to_string());
+    format!("{subject} · {} · {object}", fact.predicate)
+}
+
 fn divergence_rows(report: &byron_studio::DivergenceReport) -> Vec<Value> {
     report
         .rows
@@ -771,6 +796,9 @@ fn divergence_rows(report: &byron_studio::DivergenceReport) -> Vec<Value> {
                 "subject": row.source_labels.as_ref().or(row.working_labels.as_ref()).map(|l| l.subject.clone()),
                 "reference": side(&row.source),
                 "fix_it": side(&row.working),
+                "reference_text": divergence_side(&row.source, &row.source_labels),
+                "fix_it_text": divergence_side(&row.working, &row.working_labels),
+                "reference_note": row.source.as_ref().map(|f| f.note.clone()).unwrap_or_default(),
                 "decision": row.decision.as_ref().map(|d| json!({
                     "intentional": d.status == "accepted", "reason": d.reason, "stale": d.stale,
                 })),

@@ -30,7 +30,7 @@ use byron_studio::journal::DraftRecord;
 use byron_studio::{ProjectSnapshot, SceneView};
 
 use crate::recovery::{self, DraftJournalState};
-use crate::session::{self, PositionWire, StudioState};
+use crate::session::{self, StudioState};
 
 /// Whether the editor holds prose the backend has not confirmed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -107,6 +107,8 @@ pub struct Workspace {
     voices: Voices,
     here: Here,
     lines: StoryLines,
+    /// Scenes with a draft in the journal from an earlier run (B-13).
+    drafts_waiting: Vec<String>,
 }
 
 /// Names the reader learns (B-21) and what a reader knows at a position
@@ -564,7 +566,7 @@ pub struct ActionOutcome {
 /// open project.
 #[derive(Debug, Clone, Default)]
 pub struct TranslatorReturns {
-    pub notes: Vec<byron_studio::translator_returns::TranslatorNoteView>,
+    pub notes: Vec<ReturnNote>,
     /// What the last import did.
     pub imported: Option<byron_studio::translator_returns::TranslatorImportReport>,
     /// The last failed import or decision. A later successful import or
@@ -609,8 +611,70 @@ pub struct FactInput {
 /// reference it was forked from. Belongs to the open project.
 #[derive(Debug, Clone, Default)]
 pub struct Divergences {
-    pub report: Option<byron_studio::DivergenceReport>,
+    pub report: Option<DivergenceReview>,
     pub error: Option<String>,
+}
+
+/// A translator note as the `returns_list` action gives it.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ReturnNote {
+    /// The note's id in Byron's queue.
+    pub id: String,
+    /// The translator's own id for it.
+    #[serde(default)]
+    pub note_id: String,
+    pub note: String,
+    pub target: ReturnTarget,
+    pub target_status: byron_studio::translator_returns::TranslatorTargetStatus,
+    /// `resolved`, `rejected`, or `None` while it waits.
+    #[serde(default)]
+    pub decision: Option<String>,
+    #[serde(default)]
+    pub source: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct ReturnTarget {
+    /// `fact` or `chunk`.
+    pub kind: String,
+    pub id: String,
+}
+
+/// A comparison with the reference, as `divergence_compare` gives it.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct DivergenceReview {
+    /// The reference's title.
+    pub reference: String,
+    pub reference_path: String,
+    pub rows: Vec<DivergenceItem>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct DivergenceItem {
+    pub fact: String,
+    /// unchanged, added, removed or changed.
+    pub kind: String,
+    /// Each side in words; "(absent)" when the fact is not there.
+    pub reference_text: String,
+    pub fix_it_text: String,
+    #[serde(default)]
+    pub reference_note: String,
+    #[serde(default)]
+    pub decision: Option<DivergenceVerdict>,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct DivergenceVerdict {
+    pub intentional: bool,
+    pub reason: String,
+    #[serde(default)]
+    pub stale: bool,
+}
+
+/// An action's refusal as one line for a panel: what went wrong and what
+/// to do.
+fn refused_text(refused: crate::actions::ActionError) -> String {
+    refused.to_string()
 }
 
 /// How far a Reader or Translator kit goes, as the author says it.
@@ -702,6 +766,7 @@ impl Workspace {
             voices: Voices::default(),
             here: Here::default(),
             lines: StoryLines::default(),
+            drafts_waiting: Vec::new(),
         }
     }
 
@@ -1666,6 +1731,27 @@ impl Workspace {
         self.lines = StoryLines::default();
         self.refresh_checkpoints();
         self.refresh_translator_notes();
+        self.refresh_drafts_waiting();
+    }
+
+    /// B-13: the scenes, other than the one on the Desk, that have an
+    /// unsaved draft in the journal from an earlier run, as (id, title).
+    /// Opening one offers its draft back.
+    pub fn drafts_waiting(&self) -> Vec<(String, String)> {
+        self.drafts_waiting
+            .iter()
+            .filter(|id| self.desk.active_scene.as_deref() != Some(id.as_str()))
+            .filter_map(|id| self.scene(id).map(|s| (id.clone(), s.title.clone())))
+            .collect()
+    }
+
+    fn refresh_drafts_waiting(&mut self) {
+        self.drafts_waiting = match self.project_path() {
+            Some(path) => recovery::journal_list(path.to_string(), &self.journal)
+                .map(|list| list.into_iter().map(|d| d.scene_id).collect())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
     }
 
     /// Create a project and open it. Refused while the Desk is dirty.
@@ -1690,7 +1776,16 @@ impl Workspace {
     /// prose would be left behind without the author deciding that.
     pub fn fork_project(&mut self, path: &str, title: &str) -> Result<(), String> {
         self.refuse_if_dirty("fork the project")?;
-        let snapshot = session::fork_series(path.into(), title.into(), &self.studio)?;
+        // The `project_fork` action writes the fork; the fork is then the
+        // open project.
+        let done = self
+            .panel_action(
+                "project_fork",
+                &serde_json::json!({ "title": title, "out": path }),
+            )
+            .map_err(refused_text)?;
+        let fork = done["path"].as_str().unwrap_or(path).to_string();
+        let snapshot = session::open_series(fork, &self.studio)?;
         self.adopt_project(snapshot);
         Ok(())
     }
@@ -1706,6 +1801,7 @@ impl Workspace {
         self.kits = Kits::default();
         self.divergences = Divergences::default();
         self.returns = TranslatorReturns::default();
+        self.drafts_waiting.clear();
         Ok(())
     }
 
@@ -1721,15 +1817,13 @@ impl Workspace {
         if chapter == 0 || scene == 0 {
             return Err("Chapter and scene numbers start at 1".to_string());
         }
-        let position = PositionWire {
-            book: 1,
-            chapter,
-            scene,
-            para: None,
-        };
-        let snapshot = session::create_scene(title.into(), position, &self.studio)?;
-        self.hydrate(snapshot);
-        Ok(())
+        // The `scene_add` action.
+        self.panel_action(
+            "scene_add",
+            &serde_json::json!({ "title": title, "chapter": chapter, "scene": scene }),
+        )
+        .map(|_| ())
+        .map_err(|refused| refused.to_string())
     }
 
     // --------------------------------------------------------------- desk
@@ -1750,6 +1844,7 @@ impl Workspace {
         self.refresh_markers();
         self.refresh_plan_context();
         self.refresh_here();
+        self.refresh_drafts_waiting();
     }
 
     /// Read the journal entry for the active scene and offer it when it
@@ -1810,7 +1905,15 @@ impl Workspace {
         if self.snapshot.is_none() {
             return false;
         }
-        match session::save_scene(scene_id.clone(), self.desk.draft.clone(), &self.studio) {
+        let saved = self
+            .studio
+            .author_action(
+                "scene_save",
+                &serde_json::json!({ "scene": scene_id, "text": self.desk.draft }),
+            )
+            .map_err(|refused| refused.message)
+            .and_then(|_| session::get_snapshot(&self.studio));
+        match saved {
             Ok(snapshot) => {
                 let saved = snapshot
                     .scenes
@@ -1962,6 +2065,11 @@ impl Workspace {
     /// After a clean save: drop the entry only when it holds exactly the
     /// saved text, through its own generation.
     fn journal_cleanup(&mut self) {
+        self.remove_confirmed_draft();
+        self.refresh_drafts_waiting();
+    }
+
+    fn remove_confirmed_draft(&mut self) {
         let Some((path, scene)) = self.journal_scope() else {
             return;
         };
@@ -2026,6 +2134,11 @@ impl Workspace {
     /// Explicitly discard the offered recovered draft: removes exactly that
     /// entry. If the entry was replaced meanwhile, the newer one is offered.
     pub fn discard_recovery(&mut self) {
+        self.discard_offered_draft();
+        self.refresh_drafts_waiting();
+    }
+
+    fn discard_offered_draft(&mut self) {
         let (Some(record), Some((path, scene))) =
             (self.desk.recovery.clone(), self.journal_scope())
         else {
@@ -2052,11 +2165,6 @@ impl Workspace {
         &self.checkpoints
     }
 
-    fn has_repository(&self) -> bool {
-        self.project_path()
-            .is_some_and(|path| std::path::Path::new(path).join(".git").exists())
-    }
-
     /// Reload the history. A project with no checkpoint yet has no
     /// repository; that shows as an empty history, not as an error.
     pub fn refresh_checkpoints(&mut self) {
@@ -2064,19 +2172,17 @@ impl Workspace {
             self.checkpoints = Checkpoints::default();
             return;
         }
-        if !self.has_repository() {
-            self.checkpoints.history.clear();
-            self.checkpoints.has_history = false;
-            self.checkpoints.error = None;
-            return;
-        }
-        match session::checkpoint_log(None, &self.studio) {
-            Ok(history) => {
+        // The `checkpoint_list` action. A project with no checkpoint yet
+        // lists none.
+        match self.panel_action("checkpoint_list", &serde_json::json!({})) {
+            Ok(found) => {
+                let history: Vec<byron_git::Checkpoint> =
+                    serde_json::from_value(found["checkpoints"].clone()).unwrap_or_default();
                 self.checkpoints.has_history = !history.is_empty();
                 self.checkpoints.history = history;
                 self.checkpoints.error = None;
             }
-            Err(error) => self.checkpoints.error = Some(error),
+            Err(refused) => self.checkpoints.error = Some(refused.message),
         }
     }
 
@@ -2101,15 +2207,24 @@ impl Workspace {
         if message.trim().is_empty() {
             return Err("Write a message for the checkpoint".to_string());
         }
-        self.ensure_saved()?;
-        match session::checkpoint_project(message.to_string(), &self.studio) {
-            Ok(report) => {
-                self.checkpoints.last = Some(report);
+        // The `checkpoint_record` action; it saves the Desk first.
+        match self.panel_action(
+            "checkpoint_record",
+            &serde_json::json!({ "message": message }),
+        ) {
+            Ok(done) => {
+                let text = |key: &str| done[key].as_str().unwrap_or_default().to_string();
+                self.checkpoints.last = Some(session::CheckpointReport {
+                    id: text("id"),
+                    archive_path: text("archive_path"),
+                    manuscript_path: text("manuscript_path"),
+                });
                 self.checkpoints.pending = None;
                 self.refresh_checkpoints();
                 Ok(())
             }
-            Err(error) => {
+            Err(refused) => {
+                let error = refused_text(refused);
                 self.checkpoints.error = Some(error.clone());
                 Err(error)
             }
@@ -2127,17 +2242,14 @@ impl Workspace {
             self.checkpoints.error = Some(error);
             return;
         }
-        if !self.has_repository() {
-            self.checkpoints.pending = Some(String::new());
-            self.checkpoints.error = None;
-            return;
-        }
-        match session::checkpoint_diff(&self.studio) {
-            Ok(patch) => {
-                self.checkpoints.pending = Some(patch);
+        // The `checkpoint_pending` action.
+        match self.panel_action("checkpoint_pending", &serde_json::json!({})) {
+            Ok(found) => {
+                self.checkpoints.pending =
+                    Some(found["patch"].as_str().unwrap_or_default().to_string());
                 self.checkpoints.error = None;
             }
-            Err(error) => self.checkpoints.error = Some(error),
+            Err(refused) => self.checkpoints.error = Some(refused.message),
         }
     }
 
@@ -2151,18 +2263,26 @@ impl Workspace {
             return Err("Choose an empty folder to restore the checkpoint into".to_string());
         }
         self.ensure_saved()?;
-        let Some(path) = self.project_path().map(str::to_string) else {
+        if self.project_path().is_none() {
             return Err("No project open".to_string());
-        };
-        match recovery::restore_checkpoint(
-            path,
-            commit_id.to_string(),
-            destination.trim().to_string(),
-            &self.studio,
-        ) {
+        }
+        // The `checkpoint_restore` action writes the copy; the copy is then
+        // the open project, with its own history.
+        let result = self
+            .panel_action(
+                "checkpoint_restore",
+                &serde_json::json!({ "id": commit_id, "out": destination.trim() }),
+            )
+            .map_err(refused_text)
+            .and_then(|done| {
+                let path = done["path"]
+                    .as_str()
+                    .unwrap_or(destination.trim())
+                    .to_string();
+                session::open_series(path, &self.studio)
+            });
+        match result {
             Ok(snapshot) => {
-                // The restored copy is the open project now, with its own
-                // history.
                 self.adopt_project(snapshot);
                 Ok(())
             }
@@ -2193,11 +2313,27 @@ impl Workspace {
     /// includes none of that scene's prose; "through scene 1.1.1" is a bound
     /// in the next scene, or a high paragraph such as `1.1.1.9999`.
     pub fn export_kit(&mut self, scope: &str, upto: &str, out: &str) -> Result<(), String> {
-        let saved = self.ensure_saved();
-        self.kit_result(saved)?;
-        let upto = (scope != "author" && !upto.trim().is_empty()).then(|| upto.trim().to_string());
-        let result = session::export_kit(scope.to_string(), upto, out.to_string(), &self.studio);
-        self.kits.exported = Some(self.kit_result(result)?);
+        // `archive_export` for the author, `kit_export` for the others;
+        // both save the Desk first.
+        let result = if scope == "author" {
+            self.panel_action("archive_export", &serde_json::json!({ "out": out }))
+        } else if upto.trim().is_empty() {
+            Err(crate::actions::ActionError::new(
+                format!("A {scope} kit needs a bound."),
+                "Say how far it goes: through a scene, through a chapter, or an exact position.",
+            ))
+        } else {
+            self.panel_action(
+                "kit_export",
+                &serde_json::json!({ "scope": scope, "upto": upto.trim(), "out": out }),
+            )
+        };
+        let result = result.map_err(refused_text);
+        let done = self.kit_result(result)?;
+        self.kits.exported = Some(session::ExportReport {
+            path: done["path"].as_str().unwrap_or(out).to_string(),
+            scope: scope.to_string(),
+        });
         Ok(())
     }
 
@@ -2205,17 +2341,15 @@ impl Workspace {
     /// `markdown` (one file per scene), `html` (`manuscript.html`) or `docx`
     /// (`manuscript.docx`). Unsaved prose is saved first.
     pub fn publish(&mut self, format: &str, out: &str) -> Result<(), String> {
-        let saved = self.ensure_saved();
-        self.kit_result(saved)?;
-        let result = match format {
-            "markdown" => session::publish_markdown(out.to_string(), &self.studio),
-            "html" => session::publish_html(out.to_string(), &self.studio),
-            "docx" => session::publish_docx(out.to_string(), &self.studio),
-            other => Err(format!(
-                "unknown publish format {other:?} (markdown|html|docx)"
-            )),
-        };
-        self.kits.published = Some(self.kit_result(result)?.path);
+        // The `publish` action; it saves the Desk first.
+        let result = self
+            .panel_action(
+                "publish",
+                &serde_json::json!({ "format": format, "out": out }),
+            )
+            .map_err(refused_text);
+        let done = self.kit_result(result)?;
+        self.kits.published = Some(done["path"].as_str().unwrap_or(out).to_string());
         Ok(())
     }
 
@@ -2225,16 +2359,30 @@ impl Workspace {
     /// editor reloads the active scene, so a later save cannot write
     /// pre-import text back over imported text.
     pub fn import(&mut self, path: &str, manuscript: bool) -> Result<(), String> {
-        let saved = self.ensure_saved();
-        self.kit_result(saved)?;
-        let result = if manuscript {
-            session::import_manuscript(path.to_string(), &self.studio)
+        // `manuscript_import` or `archive_import`; both save the Desk first,
+        // and a clean editor takes up the imported text.
+        let name = if manuscript {
+            "manuscript_import"
         } else {
-            session::import_kit(path.to_string(), &self.studio)
+            "archive_import"
         };
-        let imported = self.kit_result(result)?;
-        self.kits.imported = Some(imported.report);
-        self.snapshot = Some(imported.snapshot);
+        let result = self
+            .panel_action(name, &serde_json::json!({ "path": path }))
+            .map_err(refused_text);
+        let done = self.kit_result(result)?;
+        let count = |key: &str| done["imported"][key].as_u64().unwrap_or(0) as usize;
+        self.kits.imported = Some(session::ImportReportWire {
+            entities: count("entities"),
+            aliases: count("aliases"),
+            facts: count("facts"),
+            threads: count("threads"),
+            markers: count("markers"),
+            scenes: count("scenes"),
+            nodes: count("plan_nodes"),
+            phases: count("phases"),
+            notebook: count("notebook"),
+            proposals: count("proposals"),
+        });
         self.resync_clean_editor();
         Ok(())
     }
@@ -2260,8 +2408,28 @@ impl Workspace {
 
     /// Compare two kit folders by id.
     pub fn diff_kits(&mut self, a: &str, b: &str) -> Result<(), String> {
-        let result = session::diff_kits(a.to_string(), b.to_string());
-        self.kits.diff = Some(self.kit_result(result)?);
+        // The `kit_diff` action.
+        let result = self
+            .panel_action("kit_diff", &serde_json::json!({ "old": a, "new": b }))
+            .map_err(refused_text);
+        let done = self.kit_result(result)?;
+        let text =
+            |v: &serde_json::Value, key: &str| v[key].as_str().unwrap_or_default().to_string();
+        self.kits.diff = Some(
+            done["changes"]
+                .as_array()
+                .map(|changes| {
+                    changes
+                        .iter()
+                        .map(|c| session::KitDiffWire {
+                            table: text(c, "table"),
+                            id: text(c, "id"),
+                            change: text(c, "change"),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        );
         Ok(())
     }
 
@@ -2491,13 +2659,16 @@ impl Workspace {
     /// both sides. A failed comparison keeps any earlier report and records
     /// the error.
     pub fn compare_divergences(&mut self) -> Result<(), String> {
-        match crate::divergences::compare_divergences(&self.studio) {
-            Ok(report) => {
-                self.divergences.report = Some(report);
+        // The `divergence_compare` action.
+        match self.panel_action("divergence_compare", &serde_json::json!({})) {
+            Ok(found) => {
+                self.divergences.report =
+                    Some(serde_json::from_value(found).map_err(|e| e.to_string())?);
                 self.divergences.error = None;
                 Ok(())
             }
-            Err(error) => {
+            Err(refused) => {
+                let error = refused_text(refused);
                 self.divergences.error = Some(error.clone());
                 Err(error)
             }
@@ -2523,30 +2694,18 @@ impl Workspace {
             .report
             .as_ref()
             .ok_or_else(|| "Compare with the reference first".to_string())?;
-        if Some(report.working_path.as_str()) != self.project_path() {
-            return Err("That comparison belongs to another project; compare again".to_string());
+        if !report.rows.iter().any(|row| row.fact == fact_id) {
+            return Err("That fact is not in the comparison; compare again".to_string());
         }
-        let row = report
-            .rows
-            .iter()
-            .find(|row| row.fact_id == fact_id)
-            .ok_or_else(|| "That fact is not in the comparison; compare again".to_string())?;
-        let decision = byron_studio::DivergenceDecisionInput {
-            fact_id: row.fact_id.clone(),
-            status: if intentional { "accepted" } else { "rejected" }.to_string(),
-            reason: reason.trim().to_string(),
-            source_version: row.source_version.clone(),
-            working_version: row.working_version.clone(),
-            source_path: report.source_path.clone(),
-            working_path: report.working_path.clone(),
-        };
-        match crate::divergences::record_divergence_decision(decision, &self.studio) {
-            Ok(report) => {
-                self.divergences.report = Some(report);
-                self.divergences.error = None;
-                Ok(())
-            }
-            Err(error) => {
+        // The `divergence_decide` action, then the comparison again.
+        let decided = self.panel_action(
+            "divergence_decide",
+            &serde_json::json!({ "fact": fact_id, "intentional": intentional, "reason": reason.trim() }),
+        );
+        match decided {
+            Ok(_) => self.compare_divergences(),
+            Err(refused) => {
+                let error = refused_text(refused);
                 self.divergences.error = Some(error.clone());
                 Err(error)
             }
@@ -2562,13 +2721,17 @@ impl Workspace {
     /// Reload the notes with their current target status. A failed reload
     /// keeps the notes already shown.
     pub fn refresh_translator_notes(&mut self) {
-        let Some(path) = self.project_path().map(str::to_string) else {
+        if self.snapshot.is_none() {
             self.returns = TranslatorReturns::default();
             return;
-        };
-        match crate::translator_returns::list_translator_notes(path, &self.studio) {
-            Ok(notes) => self.returns.notes = notes,
-            Err(error) => self.returns.error = Some(error),
+        }
+        // The `returns_list` action.
+        match self.panel_action("returns_list", &serde_json::json!({})) {
+            Ok(found) => {
+                self.returns.notes =
+                    serde_json::from_value(found["notes"].clone()).unwrap_or_default();
+            }
+            Err(refused) => self.returns.error = Some(refused.message),
         }
     }
 
@@ -2577,26 +2740,28 @@ impl Workspace {
     /// notes arrive pending. On failure nothing is imported and the error
     /// is kept for the panel.
     pub fn import_translator_notes(&mut self, file: &str) -> Result<(), String> {
-        let path = self
-            .project_path()
-            .map(str::to_string)
-            .ok_or_else(|| "No project open".to_string())?;
-        let result = self.ensure_saved().and_then(|()| {
-            crate::translator_returns::import_translator_notes(
-                file.trim().to_string(),
-                path,
-                &self.studio,
-            )
-        });
-        match result {
-            Ok(imported) => {
-                self.returns.imported = Some(imported.report);
+        if self.project_path().is_none() {
+            return Err("No project open".to_string());
+        }
+        // The `returns_import` action; it saves the Desk first.
+        match self.panel_action(
+            "returns_import",
+            &serde_json::json!({ "path": file.trim() }),
+        ) {
+            Ok(done) => {
+                let count = |key: &str| done[key].as_u64().unwrap_or(0) as usize;
+                self.returns.imported =
+                    Some(byron_studio::translator_returns::TranslatorImportReport {
+                        total: count("total"),
+                        imported: count("imported"),
+                        duplicates: count("duplicates"),
+                    });
                 self.returns.error = None;
-                self.snapshot = Some(imported.snapshot);
                 self.refresh_translator_notes();
                 Ok(())
             }
-            Err(error) => {
+            Err(refused) => {
+                let error = refused_text(refused);
                 self.returns.error = Some(error.clone());
                 Err(error)
             }
@@ -2610,29 +2775,22 @@ impl Workspace {
         proposal_id: &str,
         resolve: bool,
     ) -> Result<(), String> {
-        use crate::translator_returns::TranslatorDecisionWire;
-        let path = self
-            .project_path()
-            .map(str::to_string)
-            .ok_or_else(|| "No project open".to_string())?;
-        let decision = if resolve {
-            TranslatorDecisionWire::Resolve
-        } else {
-            TranslatorDecisionWire::Reject
-        };
-        match crate::translator_returns::decide_translator_note(
-            proposal_id.to_string(),
-            decision,
-            path,
-            &self.studio,
+        if self.project_path().is_none() {
+            return Err("No project open".to_string());
+        }
+        // The `returns_decide` action.
+        let decision = if resolve { "resolve" } else { "reject" };
+        match self.panel_action(
+            "returns_decide",
+            &serde_json::json!({ "id": proposal_id, "decision": decision }),
         ) {
-            Ok(snapshot) => {
-                self.snapshot = Some(snapshot);
+            Ok(_) => {
                 self.returns.error = None;
                 self.refresh_translator_notes();
                 Ok(())
             }
-            Err(error) => {
+            Err(refused) => {
+                let error = refused_text(refused);
                 self.returns.error = Some(error.clone());
                 Err(error)
             }

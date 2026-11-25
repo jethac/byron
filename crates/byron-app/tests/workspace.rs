@@ -106,7 +106,7 @@ fn a_failed_save_keeps_the_text_surfaces_the_error_and_blocks_navigation() {
     let desk = f.ws.desk();
     assert_eq!(desk.draft, "Unsaved prose.");
     assert_eq!(desk.save_state, SaveState::Error);
-    assert_eq!(desk.save_error.as_deref(), Some("No project open"));
+    assert_eq!(desk.save_error.as_deref(), Some("No project is open."));
     assert!(f.ws.is_dirty());
 
     let s2 = f.s2.clone();
@@ -666,7 +666,7 @@ fn a_restore_that_cannot_run_keeps_the_current_project() {
     let refused =
         f.ws.restore_checkpoint(&id, dest.to_str().unwrap())
             .unwrap_err();
-    assert_eq!(refused, "No project open");
+    assert_eq!(refused, "No project is open.");
     assert!(!dest.exists());
     assert_eq!(f.ws.desk().draft, "Unsaved.");
     assert_eq!(f.ws.desk().save_state, SaveState::Error);
@@ -683,8 +683,15 @@ fn a_failed_save_aborts_checkpoint_operations_and_keeps_the_draft() {
     break_backend(&f.ws);
     f.ws.load_pending_changes();
     assert_eq!(f.ws.checkpoints().pending, None);
-    assert_eq!(f.ws.checkpoints().error.as_deref(), Some("No project open"));
-    assert_eq!(f.ws.checkpoint("second").unwrap_err(), "No project open");
+    assert_eq!(
+        f.ws.checkpoints().error.as_deref(),
+        Some("No project is open.")
+    );
+    assert!(f
+        .ws
+        .checkpoint("second")
+        .unwrap_err()
+        .contains("No project is open."));
     assert_eq!(f.ws.desk().draft, "Cannot be saved.");
     mend_backend(&f.ws);
     f.ws.checkpoint("second").unwrap();
@@ -731,7 +738,7 @@ fn kits_export_by_scope_and_report_failures_verbatim() {
     let error =
         f.ws.export_kit("reader", "", dir.join("x").to_str().unwrap())
             .unwrap_err();
-    assert_eq!(error, "reader export requires a upto position (b.c.s[.p])");
+    assert!(error.starts_with("A reader kit needs a bound."), "{error}");
     assert_eq!(f.ws.kits().error.as_deref(), Some(error.as_str()));
 }
 
@@ -765,8 +772,12 @@ fn publishing_writes_markdown_html_and_docx() {
     );
     assert!(md.is_dir());
 
-    // A destination that already holds files is refused, shown as given.
-    let error = f.ws.publish("html", html.to_str().unwrap()).unwrap_err();
+    // Publishing the same manuscript to the same place again changes
+    // nothing; a destination that holds something else is refused, shown
+    // as given.
+    f.ws.publish("html", html.to_str().unwrap()).unwrap();
+    let error = f.ws.publish("html", md.to_str().unwrap()).unwrap_err();
+    assert!(error.contains("already holds something else"), "{error}");
     assert_eq!(f.ws.kits().error.as_deref(), Some(error.as_str()));
     assert!(f
         .ws
@@ -826,10 +837,11 @@ fn importing_saves_first_and_resyncs_the_clean_editor() {
     // A failed save aborts the import and keeps the draft.
     f.ws.edit("Draft before import.");
     break_backend(&f.ws);
-    assert_eq!(
-        f.ws.import(archive.to_str().unwrap(), false).unwrap_err(),
-        "No project open"
-    );
+    assert!(f
+        .ws
+        .import(archive.to_str().unwrap(), false)
+        .unwrap_err()
+        .contains("No project is open."));
     assert_eq!(f.ws.desk().draft, "Draft before import.");
     assert!(f.ws.kits().imported.is_none());
     mend_backend(&f.ws);
@@ -1231,7 +1243,6 @@ fn editing_a_fact_keeps_its_id_and_what_was_not_edited() {
 /// previous report and surfaces the error".
 #[test]
 fn a_fix_it_fork_keeps_its_source_and_reviews_its_divergences() {
-    use byron_studio::DivergenceKind;
     let (dir, mut ws, mira, rank, citation) = reference_project();
     let source = ws.project_path().unwrap().to_string();
 
@@ -1258,13 +1269,10 @@ fn a_fix_it_fork_keeps_its_source_and_reviews_its_divergences() {
 
     ws.compare_divergences().unwrap();
     let report = ws.divergences().report.clone().unwrap();
-    assert_eq!(report.source_path, source);
-    assert_eq!(report.source_title, "The Source");
+    assert_eq!(report.reference_path, source);
+    assert_eq!(report.reference, "The Source");
     assert_eq!(report.rows.len(), 2);
-    assert!(report
-        .rows
-        .iter()
-        .all(|r| matches!(r.kind, DivergenceKind::Unchanged)));
+    assert!(report.rows.iter().all(|r| r.kind == "unchanged"));
 
     // The fix: Mira is no cadet here. The review shows it against the
     // source, with names (not ids) and the source's citation.
@@ -1281,21 +1289,21 @@ fn a_fix_it_fork_keeps_its_source_and_reviews_its_divergences() {
     .unwrap();
     ws.compare_divergences().unwrap();
     let report = ws.divergences().report.clone().unwrap();
-    let row = report.rows.iter().find(|r| r.fact_id == rank).unwrap();
-    assert!(matches!(row.kind, DivergenceKind::Changed));
-    assert_eq!(row.source_labels.as_ref().unwrap().subject, "Mira");
-    assert_eq!(row.source.as_ref().unwrap().note, citation);
+    let row = report.rows.iter().find(|r| r.fact == rank).unwrap();
+    assert_eq!(row.kind, "changed");
+    assert!(
+        row.reference_text.starts_with("Mira · rank"),
+        "{}",
+        row.reference_text
+    );
+    assert_eq!(row.reference_note, citation);
     assert!(row.decision.is_none());
-    let ship_row = report.rows.iter().find(|r| r.fact_id != rank).unwrap();
-    assert!(matches!(ship_row.kind, DivergenceKind::Unchanged));
-    assert_eq!(
-        ship_row
-            .source_labels
-            .as_ref()
-            .unwrap()
-            .object_entity
-            .as_deref(),
-        Some("Halcyon")
+    let ship_row = report.rows.iter().find(|r| r.fact != rank).unwrap();
+    assert_eq!(ship_row.kind, "unchanged");
+    assert!(
+        ship_row.reference_text.ends_with("Halcyon"),
+        "{}",
+        ship_row.reference_text
     );
 
     // A decision needs a reason, and records the versions it was taken on.
@@ -1317,18 +1325,13 @@ fn a_fix_it_fork_keeps_its_source_and_reviews_its_divergences() {
     let decision = decided
         .rows
         .iter()
-        .find(|r| r.fact_id == rank)
+        .find(|r| r.fact == rank)
         .unwrap()
         .decision
         .clone()
         .unwrap();
-    assert_eq!(
-        (decision.status.as_str(), decision.stale),
-        ("accepted", false)
-    );
+    assert_eq!((decision.intentional, decision.stale), (true, false));
     assert_eq!(decision.reason, "The premise of the fix-it.");
-    assert_eq!(decision.source_path, source);
-    assert_eq!(decision.working_version, row.working_version);
 
     // The canon was not changed by deciding.
     let fact = ws
@@ -1357,7 +1360,7 @@ fn a_fix_it_fork_keeps_its_source_and_reviews_its_divergences() {
     let decision = stale
         .rows
         .iter()
-        .find(|r| r.fact_id == rank)
+        .find(|r| r.fact == rank)
         .unwrap()
         .decision
         .clone()
@@ -1473,20 +1476,12 @@ fn translator_returns_are_imported_reviewed_and_decided() {
         state.notes.iter().all(|n| n.decision.is_none()),
         "notes arrive pending"
     );
-    let fact_note = state
-        .notes
-        .iter()
-        .find(|n| n.record.note_id == "hc-1")
-        .unwrap();
-    assert_eq!(fact_note.record.note, "Rank, or job title? 階級?");
+    let fact_note = state.notes.iter().find(|n| n.note_id == "hc-1").unwrap();
+    assert_eq!(fact_note.note, "Rank, or job title? 階級?");
     assert_eq!(fact_note.target_status, TranslatorTargetStatus::Verified);
     // The chunk the note points at was edited by the save above, so the
     // note keeps its target but it no longer resolves.
-    let chunk_note = state
-        .notes
-        .iter()
-        .find(|n| n.record.note_id == "hc-2")
-        .unwrap();
+    let chunk_note = state.notes.iter().find(|n| n.note_id == "hc-2").unwrap();
     assert_eq!(chunk_note.target_status, TranslatorTargetStatus::Missing);
     // Importing wrote no canon.
     assert_eq!(ws.snapshot().unwrap().facts.len(), 2);
@@ -1499,13 +1494,18 @@ fn translator_returns_are_imported_reviewed_and_decided() {
     assert_eq!(ws.translator_returns().notes.len(), 2);
 
     // Decide one: it stays visible as history, the other stays pending.
-    let id = fact_note.proposal_id.clone();
+    let id = fact_note.id.clone();
     ws.decide_translator_note(&id, true).unwrap();
     let notes = &ws.translator_returns().notes;
     assert_eq!(notes.len(), 2);
     assert_eq!(
-        notes.iter().find(|n| n.proposal_id == id).unwrap().decision,
-        Some("accepted")
+        notes
+            .iter()
+            .find(|n| n.id == id)
+            .unwrap()
+            .decision
+            .as_deref(),
+        Some("resolved")
     );
     assert_eq!(notes.iter().filter(|n| n.decision.is_none()).count(), 1);
 
@@ -1515,16 +1515,17 @@ fn translator_returns_are_imported_reviewed_and_decided() {
         ws.translator_returns().error.as_deref(),
         Some(refused.as_str())
     );
-    let other = chunk_note.proposal_id.clone();
+    let other = chunk_note.id.clone();
     ws.decide_translator_note(&other, false).unwrap();
     assert_eq!(ws.translator_returns().error, None);
     assert_eq!(
         ws.translator_returns()
             .notes
             .iter()
-            .find(|n| n.proposal_id == other)
+            .find(|n| n.id == other)
             .unwrap()
-            .decision,
+            .decision
+            .as_deref(),
         Some("rejected")
     );
 
@@ -1553,7 +1554,7 @@ fn translator_returns_are_imported_reviewed_and_decided() {
         ws.translator_returns()
             .notes
             .iter()
-            .find(|n| n.proposal_id == id)
+            .find(|n| n.id == id)
             .unwrap()
             .target_status,
         TranslatorTargetStatus::Edited
@@ -1661,7 +1662,7 @@ fn a_save_that_fails_at_close_closes_nothing() {
     break_backend(&f.ws);
     assert_eq!(
         f.ws.resolve_close(CloseChoice::Save).unwrap_err(),
-        "No project open"
+        "No project is open."
     );
     assert_eq!(
         f.ws.desk().pending_close,
