@@ -14,6 +14,9 @@
 //! - `--selftest <dir>`: drive the real window through a short author
 //!   workflow in a scratch project under `<dir>`, write `report.txt` and
 //!   screenshots there, and exit non-zero if a step fails.
+//! - `--workflow <dir>`: the synthetic author workflow from #92 (canon with
+//!   citations, a fix-it fork, divergence review, kits, publishing,
+//!   checkpoint restore) as one continuous run, with its evidence in `<dir>`.
 
 #![cfg_attr(
     all(not(debug_assertions), target_os = "windows"),
@@ -21,6 +24,7 @@
 )]
 
 mod selftest;
+mod workflow;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -2789,6 +2793,7 @@ fn wire(app: &Rc<App>) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut dark = false;
     let mut selftest_dir = None;
+    let mut workflow = false;
     let mut open_path: Option<String> = None;
     let mut open_scene: Option<String> = None;
     let mut journal_dir: Option<String> = None;
@@ -2798,6 +2803,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "--dark" => dark = true,
             "--selftest" => selftest_dir = args.next(),
+            // The #92 author workflow, kept in its folder as the self-test is.
+            "--workflow" => {
+                selftest_dir = args.next();
+                workflow = true;
+            }
             "--open" => open_path = args.next(),
             "--scene" => open_scene = args.next(),
             "--journal" => journal_dir = args.next(),
@@ -2904,7 +2914,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let outcome = Rc::new(RefCell::new(None));
     if let Some(dir) = selftest_dir {
-        selftest::run(app.clone(), dir, outcome.clone());
+        if workflow {
+            workflow::run(app.clone(), dir, outcome.clone());
+        } else {
+            selftest::run(app.clone(), dir, outcome.clone());
+        }
     }
     slint::run_event_loop()?;
     APP.with(|slot| slot.borrow_mut().take());
