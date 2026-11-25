@@ -307,6 +307,46 @@ impl App {
     /// the ones that wait.
     fn sync_markers(&self, ws: &Workspace) {
         let w = &self.window;
+        // What a new marker can be linked to: threads with a place in the
+        // story, and every fact, in the author's words.
+        let option = |value: &str, label: String| SelectOption {
+            value: value.into(),
+            label: label.into(),
+            enabled: true,
+        };
+        let mut threads = vec![option("", "No thread".to_string())];
+        let mut facts = vec![option("", "No fact".to_string())];
+        if let Some(snapshot) = ws.snapshot() {
+            let name = |id: &str| {
+                snapshot
+                    .entities
+                    .iter()
+                    .find(|e| e.id.as_str() == id)
+                    .map(|e| e.canonical.clone())
+                    .unwrap_or_else(|| id.to_string())
+            };
+            for thread in &snapshot.threads {
+                if thread.opened_at.is_some() {
+                    threads.push(option(thread.id.as_str(), thread.title.clone()));
+                }
+            }
+            for fact in &snapshot.facts {
+                let object = match &fact.object {
+                    byron_studio::FactObject::Entity(id) => name(id.as_str()),
+                    byron_studio::FactObject::Literal(text) => text.clone(),
+                };
+                facts.push(option(
+                    fact.id.as_str(),
+                    format!(
+                        "{} · {} · {object}",
+                        name(fact.subject.as_str()),
+                        fact.predicate
+                    ),
+                ));
+            }
+        }
+        w.set_marker_thread_options(ModelRc::new(VecModel::from(threads)));
+        w.set_marker_fact_options(ModelRc::new(VecModel::from(facts)));
         let markers = ws.markers();
         let words = |kind: &str| match kind {
             "foreshadow" => "Foreshadowing",
@@ -468,9 +508,13 @@ impl App {
                             .map(|e| e.canonical.as_str())
                             .unwrap_or("?");
                         format!(
-                            "{owner}: “{}” from {}{}",
+                            "{owner}: “{}” from {}{}{}",
                             alias.name,
                             alias.known_from,
+                            alias
+                                .known_until
+                                .map(|until| format!(" until {until}"))
+                                .unwrap_or_default(),
                             alias
                                 .register
                                 .as_deref()
@@ -777,6 +821,19 @@ impl App {
                 .into(),
         );
         w.set_thread_edit_load_bearing(thread.load_bearing);
+        // Where the status buttons act: an idea is placed, and an open
+        // thread paid, where the Desk is, unless a payoff is recorded.
+        let here = ws
+            .desk()
+            .active_scene
+            .as_deref()
+            .and_then(|id| ws.scenes().into_iter().find(|s| s.id == id))
+            .map(|scene| scene.position.to_string());
+        let place = match thread.status.as_str() {
+            "idea" => here,
+            _ => thread.paid_at.clone().or(here).or(thread.opened_at.clone()),
+        };
+        w.set_thread_position(place.unwrap_or_else(|| "1.1.1".to_string()).into());
         let entities: Vec<ThreadEntityRow> = ws
             .snapshot()
             .map(|snapshot| {
@@ -1343,6 +1400,7 @@ impl App {
         self.sync();
         match &result {
             Ok(()) => {
+                self.fill_thread_edit();
                 let summary = self.window.get_ledger_summary();
                 self.window
                     .set_announce(format!("{done}. {summary}").into());
@@ -2190,19 +2248,21 @@ fn wire(app: &Rc<App>) {
     w.on_select_scene(|id| with_app(|app| app.select_scene(&id)));
     w.on_create_scene(|title, chapter, number| {
         with_app(|app| {
+            let book = app.window.get_new_scene_book();
             let parsed = chapter
                 .trim()
                 .parse::<u32>()
                 .ok()
-                .zip(number.trim().parse::<u16>().ok());
-            let result = match parsed {
-                Some((chapter, number)) => {
-                    app.workspace
+                .zip(number.trim().parse::<u16>().ok())
+                .zip(book.trim().parse::<u16>().ok());
+            let result =
+                match parsed {
+                    Some(((chapter, number), book)) => app
+                        .workspace
                         .borrow_mut()
-                        .create_scene(title.trim(), chapter, number)
-                }
-                None => Err("Chapter and scene must be whole numbers".to_string()),
-            };
+                        .create_scene_in_book(title.trim(), book, chapter, number),
+                    None => Err("Book, chapter and scene must be whole numbers".to_string()),
+                };
             match result {
                 Ok(()) => {
                     app.window.set_scene_error(SharedString::default());
@@ -2247,13 +2307,16 @@ fn wire(app: &Rc<App>) {
 
     w.on_mark_selection(|anchor, cursor, kind, note| {
         with_app(|app| {
+            let thread = app.window.get_marker_thread();
+            let fact = app.window.get_marker_fact();
             let marked = app.marker_button("Marked", |ws| {
-                ws.mark_selection(
+                ws.mark_selection_linked(
                     anchor.max(0) as usize,
                     cursor.max(0) as usize,
                     &kind,
                     note.trim(),
-                    None,
+                    Some(thread.as_str()),
+                    Some(fact.as_str()),
                 )
             });
             if marked {
@@ -2276,10 +2339,12 @@ fn wire(app: &Rc<App>) {
 
     w.on_record_alias(|entity, name, known_from, register| {
         with_app(|app| {
-            let result = app.workspace.borrow_mut().record_alias(
+            let until = app.window.get_alias_until();
+            let result = app.workspace.borrow_mut().record_alias_until(
                 &entity,
                 name.trim(),
                 known_from.trim(),
+                until.trim(),
                 &register,
             );
             app.sync();
@@ -2289,6 +2354,7 @@ fn wire(app: &Rc<App>) {
                         .set_announce(format!("Name recorded: {}", name.trim()).into());
                     app.window.set_alias_name(SharedString::default());
                     app.window.set_alias_register(SharedString::default());
+                    app.window.set_alias_until(SharedString::default());
                 }
                 Err(refused) => app
                     .window
@@ -2802,6 +2868,78 @@ fn wire(app: &Rc<App>) {
                 _ => EntityKind::Character,
             };
             app.add_entity(kind, &name, false);
+        })
+    });
+    w.on_load_entity(|id| {
+        with_app(|app| {
+            let ws = app.workspace.borrow();
+            let Some(entity) = ws.snapshot().and_then(|s| {
+                s.entities
+                    .iter()
+                    .find(|e| e.id.as_str() == id.as_str())
+                    .cloned()
+            }) else {
+                return;
+            };
+            drop(ws);
+            let w = &app.window;
+            w.set_entity_edit_name(entity.canonical.as_str().into());
+            let kind = match entity.kind {
+                EntityKind::Character => "character",
+                EntityKind::Place => "place",
+                EntityKind::Object => "object",
+                EntityKind::Faction => "faction",
+                EntityKind::Concept => "concept",
+                EntityKind::Rule => "rule",
+            };
+            w.set_entity_edit_kind(kind.into());
+            w.set_entity_edit_notes(entity.notes.as_str().into());
+        })
+    });
+    w.on_save_entity_edit(|| {
+        with_app(|app| {
+            let w = &app.window;
+            let id = w.get_entity_edit_id();
+            let kind = byron_core_kind(&w.get_entity_edit_kind());
+            let result = app.workspace.borrow_mut().save_entity(
+                Some(id.as_str()),
+                kind,
+                w.get_entity_edit_name().trim(),
+                w.get_entity_edit_notes().as_str(),
+            );
+            app.sync();
+            match result {
+                Ok(_) => {
+                    app.window.set_canon_error(SharedString::default());
+                    app.window.set_announce(
+                        format!("Entity saved: {}", app.window.get_entity_edit_name()).into(),
+                    );
+                }
+                Err(error) => app.window.set_canon_error(error.into()),
+            }
+        })
+    });
+    w.on_load_alias(|index| {
+        with_app(|app| {
+            let alias = app
+                .workspace
+                .borrow()
+                .snapshot()
+                .and_then(|s| s.aliases.get(index.max(0) as usize).cloned());
+            let Some(alias) = alias else { return };
+            let w = &app.window;
+            w.set_alias_entity(alias.entity.as_str().into());
+            w.set_alias_name(alias.name.as_str().into());
+            w.set_alias_from(alias.known_from.to_string().into());
+            w.set_alias_until(
+                alias
+                    .known_until
+                    .map(|p| p.to_string())
+                    .unwrap_or_default()
+                    .into(),
+            );
+            w.set_alias_register(alias.register.clone().unwrap_or_default().into());
+            w.set_announce(format!("Editing the name {}", alias.name).into());
         })
     });
     w.on_add_namesake(|name, kind| {

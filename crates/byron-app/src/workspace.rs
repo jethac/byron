@@ -1036,9 +1036,26 @@ impl Workspace {
         known_from: &str,
         register: &str,
     ) -> Result<(), crate::actions::ActionError> {
+        self.record_alias_until(entity, name, known_from, "", register)
+    }
+
+    /// [`Self::record_alias`], with where the name stops being used; empty
+    /// while it still is. The same name for the same entity is the same
+    /// alias, so recording it again changes its dates and register.
+    pub fn record_alias_until(
+        &mut self,
+        entity: &str,
+        name: &str,
+        known_from: &str,
+        known_until: &str,
+        register: &str,
+    ) -> Result<(), crate::actions::ActionError> {
         let mut args = serde_json::json!({
             "entity": entity, "name": name, "known_from": known_from,
         });
+        if !known_until.trim().is_empty() {
+            args["known_until"] = serde_json::json!(known_until.trim());
+        }
         if !register.trim().is_empty() {
             args["register"] = serde_json::json!(register.trim());
         }
@@ -1588,6 +1605,20 @@ impl Workspace {
         note: &str,
         thread: Option<&str>,
     ) -> Result<(), crate::actions::ActionError> {
+        self.mark_selection_linked(anchor, cursor, kind, note, thread, None)
+    }
+
+    /// B-16: mark the editor's selection, linked to the thread it belongs to
+    /// and the fact it rests on, either or both. Ids, from the snapshot.
+    pub fn mark_selection_linked(
+        &mut self,
+        anchor: usize,
+        cursor: usize,
+        kind: &str,
+        note: &str,
+        thread: Option<&str>,
+        fact: Option<&str>,
+    ) -> Result<(), crate::actions::ActionError> {
         let Some((scene, start, end)) = self.selection_args(anchor, cursor) else {
             return Err(self.no_selection());
         };
@@ -1596,6 +1627,9 @@ impl Workspace {
         });
         if let Some(thread) = thread.filter(|t| !t.is_empty()) {
             args["thread"] = serde_json::json!(thread);
+        }
+        if let Some(fact) = fact.filter(|f| !f.is_empty()) {
+            args["fact"] = serde_json::json!(fact);
         }
         self.marker_action("marker_add", args)
     }
@@ -1820,6 +1854,11 @@ impl Workspace {
             self.refresh_markers();
             self.refresh_plan_context();
             self.refresh_here();
+            // A comparison on show is kept current: a canon edit in the
+            // fix-it changes what differs from its source.
+            if self.divergences.report.is_some() && name != "divergence_decide" {
+                let _ = self.compare_divergences();
+            }
         }
         result
     }
@@ -2105,13 +2144,24 @@ impl Workspace {
     /// Create a scene. `chapter` and `scene` are 1-based; zero is refused,
     /// because position zero is reserved for chapter starts.
     pub fn create_scene(&mut self, title: &str, chapter: u32, scene: u16) -> Result<(), String> {
-        if chapter == 0 || scene == 0 {
-            return Err("Chapter and scene numbers start at 1".to_string());
+        self.create_scene_in_book(title, 1, chapter, scene)
+    }
+
+    /// A scene in a book of a series: book, chapter and scene from 1.
+    pub fn create_scene_in_book(
+        &mut self,
+        title: &str,
+        book: u16,
+        chapter: u32,
+        scene: u16,
+    ) -> Result<(), String> {
+        if book == 0 || chapter == 0 || scene == 0 {
+            return Err("Book, chapter and scene numbers start at 1".to_string());
         }
         // The `scene_add` action.
         self.panel_action(
             "scene_add",
-            &serde_json::json!({ "title": title, "chapter": chapter, "scene": scene }),
+            &serde_json::json!({ "title": title, "book": book, "chapter": chapter, "scene": scene }),
         )
         .map(|_| ())
         .map_err(|refused| refused.to_string())

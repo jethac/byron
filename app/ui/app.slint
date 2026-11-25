@@ -245,6 +245,8 @@ export component AppWindow inherits WorkspaceShell {
     // ---- scenes
     in property <[SceneRow]> scenes;
     in-out property <string> new-scene-title;
+    /// The book a new scene goes in; 1 for a single book.
+    in-out property <string> new-scene-book: "1";
     in-out property <string> new-scene-chapter: "1";
     in-out property <string> new-scene-number: "1";
     in property <string> scene-error;
@@ -301,6 +303,11 @@ export component AppWindow inherits WorkspaceShell {
     in property <string> marker-next;
     in-out property <string> marker-kind: "foreshadow";
     in-out property <string> marker-note;
+    /// The thread and the fact a new marker is linked to; empty for none.
+    in-out property <string> marker-thread;
+    in-out property <string> marker-fact;
+    in property <[SelectOption]> marker-thread-options;
+    in property <[SelectOption]> marker-fact-options;
     out property <bool> editor-has-selection: editor.has-selection;
     /// `anchor` and `cursor` are the editor's byte offsets.
     callback mark-selection(anchor: int, cursor: int, kind: string, note: string);
@@ -605,6 +612,18 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> fact-source;
     in property <string> canon-error;
     callback add-entity(name: string, kind: string);
+    // Editing an entity: chosen from the list, its id kept.
+    in-out property <string> entity-edit-id;
+    in-out property <string> entity-edit-name;
+    in-out property <string> entity-edit-kind: "character";
+    in-out property <string> entity-edit-notes;
+    changed entity-edit-id => { root.load-entity(self.entity-edit-id); }
+    callback load-entity(id: string);
+    callback save-entity-edit();
+    /// Until when a recorded name is used; empty while it still is.
+    in-out property <string> alias-until;
+    /// Load the recorded name at this index into the name form.
+    callback load-alias(index: int);
     callback save-fact();
     callback edit-fact(id: string);
     in property <bool> is-fix-it;
@@ -783,6 +802,7 @@ export component AppWindow inherits WorkspaceShell {
                 TextField { label: "New scene"; placeholder: "Scene title"; text <=> root.new-scene-title; }
                 HorizontalLayout {
                     spacing: 8px;
+                    TextField { label: "Book"; text <=> root.new-scene-book; input-type: InputType.number; }
                     TextField { label: "Chapter"; text <=> root.new-scene-chapter; input-type: InputType.number; }
                     TextField { label: "Scene"; text <=> root.new-scene-number; input-type: InputType.number; }
                 }
@@ -828,6 +848,26 @@ export component AppWindow inherits WorkspaceShell {
                         ];
                     }
                     VerticalLayout { alignment: end; Button { text: "Add entity"; variant: ButtonVariant.outline; enabled: root.entity-name != ""; clicked => { root.add-entity(root.entity-name, root.entity-kind); } } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Select { width: 260px; label: "Edit an entity (" + root.entity-options.length + ")"; value <=> root.entity-edit-id; options: root.entity-options; }
+                    if root.entity-edit-id != "": TextField { horizontal-stretch: 1; label: "Its name"; text <=> root.entity-edit-name; }
+                    if root.entity-edit-id != "": Select {
+                        width: 150px;
+                        label: "Kind";
+                        value <=> root.entity-edit-kind;
+                        options: [
+                            { value: "character", label: "Character" },
+                            { value: "place", label: "Place" },
+                            { value: "object", label: "Object" },
+                            { value: "faction", label: "Faction" },
+                            { value: "concept", label: "Concept" },
+                            { value: "rule", label: "Rule" },
+                        ];
+                    }
+                    if root.entity-edit-id != "": TextField { horizontal-stretch: 1; label: "Notes (yours alone)"; text <=> root.entity-edit-notes; }
+                    if root.entity-edit-id != "": VerticalLayout { alignment: end; Button { text: "Save entity"; variant: ButtonVariant.outline; enabled: root.entity-edit-name != ""; clicked => { root.save-entity-edit(); } } }
                 }
                 HorizontalLayout {
                     spacing: 8px;
@@ -912,13 +952,21 @@ export component AppWindow inherits WorkspaceShell {
                     Select { width: 260px; label: "A name for"; value <=> root.alias-entity; options: root.entity-options; }
                     TextField { horizontal-stretch: 1; label: "Name the reader learns"; placeholder: "the stranger"; text <=> root.alias-name; }
                     TextField { width: 110px; label: "Known from"; text <=> root.alias-from; }
+                    TextField { width: 150px; label: "Known until (optional)"; text <=> root.alias-until; }
                     TextField { width: 140px; label: "Register (optional)"; placeholder: "pet name"; text <=> root.alias-register; }
                     VerticalLayout {
                         alignment: end;
                         Button { text: "Record name"; variant: ButtonVariant.outline; enabled: root.alias-entity != "" && root.alias-name != ""; clicked => { root.record-alias(root.alias-entity, root.alias-name, root.alias-from, root.alias-register); } }
                     }
                 }
-                for line in root.alias-lines: Label { text: line; font-size: 11px; color: Theme.color.text-muted; overflow: elide; }
+                for line[index] in root.alias-lines: Rectangle {
+                    height: 18px;
+                    accessible-role: button;
+                    accessible-label: "Edit the name: " + line;
+                    accessible-action-default => { root.load-alias(index); }
+                    TouchArea { clicked => { root.load-alias(index); } }
+                    Label { x: 0; text: line; font-size: 11px; color: Theme.color.text-muted; overflow: elide; width: parent.width; }
+                }
                 // The same view a kit is cut from.
                 HorizontalLayout {
                     spacing: 8px;
@@ -2148,6 +2196,8 @@ export component AppWindow inherits WorkspaceShell {
                         ];
                     }
                     TextField { horizontal-stretch: 1; label: "Why (your note)"; text <=> root.marker-note; }
+                    Select { width: 190px; label: "For the thread"; value <=> root.marker-thread; options: root.marker-thread-options; }
+                    Select { width: 220px; label: "Resting on the fact"; value <=> root.marker-fact; options: root.marker-fact-options; }
                     VerticalLayout {
                         alignment: end;
                         Button {

@@ -312,11 +312,11 @@ fn scene_positions_start_at_one() {
     let mut f = fixture();
     assert_eq!(
         f.ws.create_scene("Zero", 0, 1).unwrap_err(),
-        "Chapter and scene numbers start at 1"
+        "Book, chapter and scene numbers start at 1"
     );
     assert_eq!(
         f.ws.create_scene("Zero", 1, 0).unwrap_err(),
-        "Chapter and scene numbers start at 1"
+        "Book, chapter and scene numbers start at 1"
     );
     assert_eq!(f.ws.scenes().len(), 2);
     f.ws.create_scene("Later", 3, 2).unwrap();
@@ -2541,4 +2541,126 @@ fn checkpointing_a_live_project_keeps_its_database_readable_elsewhere() {
     f.ws.edit("Written after the checkpoint.");
     assert!(f.ws.save());
     same(&f.ws);
+}
+
+// ---- User-facing behaviour the React app had (audit of "shell only") -----
+
+/// DeskPanel "creates a scene with book, chapter and scene": a series has
+/// more than one book.
+#[test]
+fn a_scene_is_placed_in_the_book_it_belongs_to() {
+    let mut f = fixture();
+    f.ws.create_scene_in_book("Book two opens", 2, 1, 1)
+        .unwrap();
+    let order: Vec<String> =
+        f.ws.scenes()
+            .iter()
+            .map(|s| format!("{} {}", s.position, s.title))
+            .collect();
+    assert_eq!(order, ["1.1.1 One", "1.1.2 Two", "2.1.1 Book two opens"]);
+    assert_eq!(
+        f.ws.create_scene_in_book("Zero", 0, 1, 1).unwrap_err(),
+        "Book, chapter and scene numbers start at 1"
+    );
+}
+
+/// DeskPanel.planContext "sends the explicitly chosen thread and fact with
+/// the selection": a marker can rest on a fact and belong to a thread.
+#[test]
+fn a_marker_is_linked_to_the_thread_and_fact_chosen_for_it() {
+    let mut f = fixture();
+    f.ws.run_action("thread_idea_add", &serde_json::json!({"title": "The tide"}))
+        .unwrap();
+    f.ws.run_action(
+        "thread_promote",
+        &serde_json::json!({"thread": "The tide", "opened_at": "1.1.1"}),
+    )
+    .unwrap();
+    let mira =
+        f.ws.save_entity(None, byron_studio::EntityKind::Character, "Mira", "")
+            .unwrap();
+    let fact =
+        f.ws.save_fact(&FactInput {
+            subject: mira,
+            predicate: "arrives_by".into(),
+            object: "the tide".into(),
+            true_from: "1.1.1".into(),
+            revealed_at: "1.1.1".into(),
+            ..FactInput::default()
+        })
+        .unwrap();
+    let snapshot = f.ws.snapshot().unwrap().clone();
+    let thread = snapshot.threads[0].id.as_str().to_string();
+    assert!(f.ws.open_scene(&f.s1));
+    // "Saved one." — mark "Saved".
+    f.ws.mark_selection_linked(0, 5, "foreshadow", "", Some(&thread), Some(&fact))
+        .unwrap();
+    let marker = f.ws.snapshot().unwrap().markers[0].clone();
+    assert_eq!(marker.thread.map(|t| t.as_str().to_string()), Some(thread));
+    assert_eq!(marker.fact.map(|x| x.as_str().to_string()), Some(fact));
+}
+
+/// CanonPanel "records an alias with known_until" and "edits an alias
+/// keeping its id": a name can stop being used, and recording it again
+/// changes it instead of adding another.
+#[test]
+fn a_name_can_stop_being_used_and_is_edited_in_place() {
+    let (_dir, mut ws, mira, _, _) = reference_project();
+    ws.record_alias_until(&mira, "the cadet", "1.1.1", "", "")
+        .unwrap();
+    ws.record_alias_until(&mira, "the cadet", "1.1.1", "1.3.1", "rank")
+        .unwrap();
+    let aliases: Vec<_> = ws
+        .snapshot()
+        .unwrap()
+        .aliases
+        .iter()
+        .filter(|a| a.name == "the cadet")
+        .cloned()
+        .collect();
+    assert_eq!(aliases.len(), 1, "recording the name again added another");
+    assert_eq!(
+        aliases[0].known_until.map(|p| p.to_string()).as_deref(),
+        Some("1.3.1")
+    );
+    assert_eq!(aliases[0].register.as_deref(), Some("rank"));
+}
+
+/// DivergenceReview "compares again after a canon edit": the comparison on
+/// show follows the fix-it's canon without pressing Compare.
+#[test]
+fn a_comparison_on_show_follows_a_canon_edit() {
+    let (dir, mut ws, mira, rank, _) = reference_project();
+    ws.fork_project(dir.path().join("fix.byron").to_str().unwrap(), "The Fix")
+        .unwrap();
+    ws.compare_divergences().unwrap();
+    assert!(ws
+        .divergences()
+        .report
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .all(|r| r.kind == "unchanged"));
+    ws.save_fact(&FactInput {
+        id: Some(rank.clone()),
+        subject: mira,
+        predicate: "rank".into(),
+        object: "captain".into(),
+        true_from: "1.1.1".into(),
+        revealed_at: "1.1.1".into(),
+        ..FactInput::default()
+    })
+    .unwrap();
+    let row = ws
+        .divergences()
+        .report
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .find(|r| r.fact == rank)
+        .cloned()
+        .unwrap();
+    assert_eq!(row.kind, "changed");
 }

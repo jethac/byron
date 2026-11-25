@@ -192,7 +192,12 @@ pub(crate) fn scene_add(
         }
     };
     let (chapter, scene) = (number("chapter")?, number("scene")?);
-    let position = format!("1.{chapter}.{scene}");
+    // A single book is book 1; a series names the book.
+    let book = match args.get("book") {
+        None => 1,
+        Some(_) => number("book")?,
+    };
+    let position = format!("{book}.{chapter}.{scene}");
     let before = snapshot(session)?;
     if let Some(existing) = before
         .scenes
