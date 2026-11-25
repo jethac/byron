@@ -71,6 +71,10 @@ action's argument schema.
 | `plan_list` | B-32 | no | The plan nodes the scope can see, with span, status and synopsis; an Author session also sees each summary and the threads and facts it carries |
 | `plan_save` | B-32 | yes | Add a plan node or change one by id: label, span, parent, order, status, summary, synopsis, threads, facts to establish and to plant |
 | `plan_context` | B-17 | no | The plan nodes covering a position, innermost first; the Desk shows these above the editor |
+| `voice_phase_list` | B-34 | no | Voice phases with span and SillyTavern card; a reader gets the name it was told and never the author's system prompt |
+| `voice_phase_save` | B-34 | yes | Add or change a voice phase: label, span, card fields; other card keys are kept |
+| `canon_here` | B-14 | no | For a position and its prose: each entity mentioned, as the reader knows it there, with later facts apart; Author only |
+| `prose_early_names` | B-15 | no | Names in prose (saved or not) used before the reader learns them, with the reason; UTF-8 byte offsets; Author only |
 
 The older commands `byron init`, `byron import md`, `byron publish`,
 `byron kit export` and `byron kit diff` now run these actions. They kept their names and arguments; two behaviours
@@ -215,8 +219,8 @@ refused.
 
 ## Not done
 
-- Ship journeys with no action yet are the ones whose panel is not built
-  either: voice phases. There is no action to
+- Settings (B-47) are not actions on purpose: they belong to the machine,
+  not to a project, and a key must never pass through an action. There is no action to
   delete or edit a marker; the store has no such operation yet.
 - The Ledger panel's buttons run registry actions (`thread_*`), and what
   it lists is what `thread_list` returns. The Desk's marker bar does the

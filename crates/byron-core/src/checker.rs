@@ -286,6 +286,99 @@ fn match_span(haystack: &str, needle: &str) -> Option<(usize, usize)> {
     None
 }
 
+/// Every word-bounded place `needle` appears in `text`, as UTF-8 byte
+/// ranges: how the checker finds a name in prose.
+pub fn name_spans(text: &str, needle: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while from < text.len() {
+        let Some((s, e)) = match_span(&text[from..], needle) else {
+            break;
+        };
+        found.push((from + s, from + e));
+        from += e;
+    }
+    found
+}
+
+// ---------- early names in a draft (B-15) ----------
+
+/// A name in prose that the reader has not learned at the prose's position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EarlyName {
+    /// UTF-8 byte range in the text that was searched.
+    pub start: usize,
+    pub end: usize,
+    pub name: String,
+    pub entity: crate::ids::EntityId,
+    /// Where the reader learns this name; `None` for an author's name that
+    /// no alias ever gives the reader.
+    pub known_from: Option<Position>,
+}
+
+/// Every place in `text`, prose at `at`, where a name appears before the
+/// reader learns it: the `early_reveal` rule, over every mention and over
+/// text that may not be saved yet, except that a name the reader already
+/// knows for another entity (a namesake) is not flagged, so the Desk can underline as
+/// the author types. Nothing is stored and no model is asked.
+pub fn early_names(
+    text: &str,
+    at: &Position,
+    aliases: &[Alias],
+    entities: &[Entity],
+) -> Vec<EarlyName> {
+    let all = |needle: &str| name_spans(text, needle);
+    let mut out: Vec<EarlyName> = Vec::new();
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    for a in aliases {
+        if a.known_from <= *at {
+            continue;
+        }
+        // A name the reader already knows for someone else is not early.
+        if aliases
+            .iter()
+            .any(|b| b.name == a.name && b.known_from <= *at)
+        {
+            continue;
+        }
+        named.insert(a.name.clone());
+        for (start, end) in all(&a.name) {
+            out.push(EarlyName {
+                start,
+                end,
+                name: a.name.clone(),
+                entity: a.entity.clone(),
+                known_from: Some(a.known_from),
+            });
+        }
+    }
+    for ent in entities {
+        if named.contains(&ent.canonical)
+            || aliases
+                .iter()
+                .any(|a| a.entity == ent.id && a.known_from <= *at)
+            || aliases
+                .iter()
+                .any(|a| a.name == ent.canonical && a.known_from <= *at)
+        {
+            continue;
+        }
+        for (start, end) in all(&ent.canonical) {
+            out.push(EarlyName {
+                start,
+                end,
+                name: ent.canonical.clone(),
+                entity: ent.id.clone(),
+                known_from: None,
+            });
+        }
+    }
+    // One mark per stretch: the earliest reveal wins where names overlap.
+    out.sort_by_key(|n| (n.start, n.known_from.is_none(), n.known_from));
+    out.dedup_by(|later, kept| later.start < kept.end);
+    out
+}
+
 // ---------- early reveal (TDD §6.1 rule 1) ----------
 
 /// A name the reader does not know *yet* mentioned in prose at P. Aliases

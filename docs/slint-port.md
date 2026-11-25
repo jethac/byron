@@ -68,13 +68,13 @@ asynchronous, with their request identity and cancellation, in
 | Plan context on the Desk | `PlanContext` | Built (B-17) | `workspace`, `plan_context` |
 | Canon | `CanonPanel`, `lib/canon` | Entities and facts built; aliases, entity editing and the Reader preview not | `workspace` (same extent) |
 | Ledger | `LedgerPanel`, `lib/threadLifecycle` | Not started | Services only |
-| Map (plan, phases) | `MapPanel`, `PlanLinkEditor` | Plan built (B-32); voice phases not | `workspace`, `plan_*` |
+| Map (plan, phases) | `MapPanel`, `PlanLinkEditor` | Plan (B-32) and voice phases (B-34) built | `workspace`, `plan_*`, `voice_phase_*` |
 | Divergence review | `DivergenceReview`, `divergenceStore` | Built | `workspace` |
 | Translator returns | `TranslatorReturnPanel`, `translatorReturnStore` | Built | `workspace` |
-| Queue (findings, proposals) | `QueuePanel` | Not started | Services only |
+| Queue (findings, proposals) | `QueuePanel` | Findings built (B-35); proposals not | `workspace`, `continuity_check` |
 | Kits and publishing | `KitsPanel` | Built | `workspace` |
 | Checkpoints and restore | `CheckpointHistory` | Built | `workspace` |
-| Providers (assistance) | `ProvidersPanel`, `providerStore` | Not started | Services only |
+| Providers (assistance) | `ProvidersPanel`, `providerStore` | Settings built (B-47); running a model from the Desk not | `settings`, `provider` |
 | Docked panels, saved layouts | `registry`, jethaForge React | Not started (one fixed layout) | — |
 
 "Services only" means the backend functions exist in `byron-app` and are
@@ -198,7 +198,7 @@ The self-test is organised by the critical user journeys (CUJs) of the
 journey list Jetha approved on 2026-11-23. Every Ship-tier journey becomes
 a scenario named by its id, driving the real window against isolated data;
 a journey counts as done when its scenario passes on Linux CI and on the
-Windows desktop. Today there are 47 steps for 32 journeys, all passing on
+Windows desktop. Today there are 52 steps for 36 journeys, all passing on
 Windows (debug build, 2026-11-25). The CI job `app` runs the same
 self-test on the Linux runner under `xvfb-run`; each merge's run is the
 Linux evidence (main `232b371`: 30 of 30 journeys, 43 of 43 steps). Step 31 needs `BYRON_CLI` set to the built
@@ -214,6 +214,8 @@ Linux evidence (main `232b371`: 30 of 30 journeys, 43 of 43 steps). Step 31 need
 | B-12 Switch scenes without losing a draft | 7, 10 | |
 | B-13 Recover what I was typing after a crash | 6 | the journal write only; the offer after a restart is tested in `cargo test`, not on the window |
 | B-16 Mark a selection | 36 | kind and note; the selection is made with Shift+arrows and the button reads it from the editor; no thread or fact picker on the bar, no way to remove a marker |
+| B-14 Canon at my cursor | 51 | a sidebar beside the editor: each entity the scene mentions, by the names the reader knows at the scene, facts true and told there, the voice phase; later facts apart behind a button. Granularity is the scene, not the caret; no alias-match "Link" offer |
+| B-15 Warn me when a name comes too early | 50 | an underline on every early name as it is typed, its label and the sidebar give the reveal position; no fix menu |
 | B-17 Plan context on the Desk | 47 | the covering nodes, innermost first, with summary, threads and facts, above the editor; reading them saves nothing |
 | B-18 Drop an idea in the notebook | 39, 40 | Ctrl+7, type, Enter, with real keys; the scene being written is not saved or changed; a kit exported afterwards is searched for the note. No edit or delete; "never sent to a model" is not tested, because nothing sends anything to a model yet |
 | B-20 Record source canon with citations | 17, 43, 44 | the whole fact: text or entity value, true from and until, revealed at, in-world date, confidence, who knows it, citation, source; a taken name asks before a namesake is added, and namesakes are told apart in every picker and row. A fact cannot be deleted; an "extracted by" provenance is shown but cannot be set |
@@ -228,19 +230,21 @@ Linux evidence (main `232b371`: 30 of 30 journeys, 43 of 43 steps). Step 31 need
 | B-44 Bring my translator's notes back | 20 | |
 | B-45 Publish the manuscript | 16 | |
 | B-46 Move my project between machines | 25, 26 | |
+| B-47 Settings and theme | 52 | one screen from the palette ("Show settings"): theme; OpenAI-compatible providers with endpoint, model and key name; the key stored in the system keychain and never shown again; which provider each role uses, with a token budget. The self-test keeps settings in its scratch folder with keys in memory. Settings are not registry actions: they belong to the machine, and no key passes through an action |
 | B-48 Keyboard, Japanese input and screen reader | 8 | shortcut only; IME is the harness check, NVDA not written |
 | B-29 Catch ideas and promote them to threads | 32, 33 | Ctrl+6 lands in the idea field; no entity links or load-bearing switch on the panel yet |
 | B-30 Track my promises | 34, 35 | overdue is what the continuity check says; planned-end payoffs need the plan, which has no panel |
 | B-32 Plan top-down | 45, 46 | Map on Ctrl+8: label, parent, span, status, summary, synopsis, threads, facts to establish and to plant; an edit loads the whole node; a span that ends before it starts is refused. Nodes cannot be deleted or reordered by dragging; `order` is set through the action only |
 | B-31 Reattach markers after I change the prose | 37, 38 | a waiting marker is a notice on its scene; there is no list of every waiting marker across scenes |
-| B-35 Run the continuity check | 30 | run from the palette, result shown as JSON; no checker queue panel yet |
+| B-35 Run the continuity check | 30, 48 | the check panel on Ctrl+9: findings by severity, with rule, position, evidence in words and the fix; the same findings on a re-run. No rule toggles, no gutter marks except early names (B-15), no "Apply fix" |
+| B-34 Define a character's voice phases | 49 | from the palette ("Show voice phases"): character, label, span, description, personality, scenario, example dialogue, examples from the manuscript. No card import and no per-line choice of examples |
 | A-01 Do anything from the keyboard | 27 to 30 | every registry action is in Ctrl+K and the Actions menu; only Save and the Go commands have shortcuts |
 | A-02 Script a whole job from the command line | 31 | one action compared, not every journey |
 | A-03 Let an agent work through MCP | 31 | the palette and `byron do` return the same JSON; the MCP server itself is tested in `cargo test` |
 | A-06 Preview before an agent changes anything | 27 | Preview on the action form is the dry run |
 
-Ship journeys with no scenario yet, because the panel is not built: B-14
-B-15, B-33, B-34, B-47, B-49. A-04 and A-05 are tested
+Ship journeys with no scenario yet, because the panel is not built: B-33,
+B-49. A-04 and A-05 are tested
 outside the window: `crates/byron-app/tests/actions.rs` and
 `crates/byron-cli/tests/cross_app_mcp.rs`.
 

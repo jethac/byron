@@ -103,6 +103,9 @@ pub struct Workspace {
     notebook: Notebook,
     names: Names,
     plan: Plan,
+    checks: Checks,
+    voices: Voices,
+    here: Here,
 }
 
 /// Names the reader learns (B-21) and what a reader knows at a position
@@ -119,6 +122,136 @@ pub struct Names {
     pub known_facts: Vec<String>,
     /// The last refusal, with its next step. A later success clears it.
     pub error: Option<crate::actions::ActionError>,
+}
+
+/// The continuity check's findings (B-35), as `continuity_check` returns
+/// them: errors first, then warnings, then notes, each in story order.
+#[derive(Debug, Clone, Default)]
+pub struct Checks {
+    /// Whether the check has run since the project opened.
+    pub ran: bool,
+    pub findings: Vec<FindingRow>,
+    /// The last refusal, with its next step. A later run clears it.
+    pub error: Option<crate::actions::ActionError>,
+}
+
+/// One finding, with its evidence in the author's words.
+#[derive(Debug, Clone, Default)]
+pub struct FindingRow {
+    /// Stable across runs while the story and canon are unchanged.
+    pub id: String,
+    pub rule: String,
+    /// error, warning or info.
+    pub severity: String,
+    pub position: Option<String>,
+    /// For ordering: the position's sort key, empty when it has none.
+    pub sort: String,
+    pub message: String,
+    pub evidence: Vec<String>,
+    pub fix: Option<String>,
+}
+
+/// What the Desk's sidebar shows for the open scene: the canon true and
+/// known there (B-14) and the names in the draft that come too early
+/// (B-15).
+#[derive(Debug, Clone, Default)]
+pub struct Here {
+    /// The scene's position.
+    pub at: String,
+    /// The entities the scene mentions, as `canon_here` returns them.
+    pub entities: Vec<HereEntity>,
+    /// Names in the draft before the reader learns them.
+    pub early: Vec<EarlyNameRow>,
+    pub error: Option<crate::actions::ActionError>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct HereEntity {
+    pub id: String,
+    /// The author's name for it.
+    pub name: String,
+    /// Whether the reader has met it by this point.
+    #[serde(default)]
+    pub met: bool,
+    #[serde(default)]
+    pub known_as: Vec<String>,
+    #[serde(default)]
+    pub no_longer_known_as: Vec<String>,
+    /// Facts true here that the reader has been told.
+    #[serde(default)]
+    pub true_here: Vec<String>,
+    pub voice: Option<String>,
+    /// Facts the reader learns later, kept apart.
+    #[serde(default)]
+    pub later: Vec<LaterFact>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct LaterFact {
+    pub statement: String,
+    pub revealed_at: String,
+}
+
+/// A name used before the reader learns it. `byte_start` and `byte_end`
+/// are UTF-8 offsets into the draft the Desk holds.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct EarlyNameRow {
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub name: String,
+    pub known_from: Option<String>,
+    pub reason: String,
+}
+
+/// Voice phases (B-34) as `voice_phase_list` returns them.
+#[derive(Debug, Clone, Default)]
+pub struct Voices {
+    pub phases: Vec<VoicePhaseRow>,
+    /// The last refusal, with its next step. A later success clears it.
+    pub error: Option<crate::actions::ActionError>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct VoicePhaseRow {
+    pub id: String,
+    pub entity: String,
+    pub entity_name: Option<String>,
+    pub label: String,
+    pub from: String,
+    pub until: Option<String>,
+    #[serde(default)]
+    pub examples_from_prose: bool,
+    /// The SillyTavern card's `data`.
+    #[serde(default)]
+    pub card: serde_json::Map<String, serde_json::Value>,
+}
+
+impl VoicePhaseRow {
+    /// A card field as text, empty when the card does not have it.
+    pub fn card_text(&self, field: &str) -> String {
+        self.card
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    }
+}
+
+/// A voice phase as the author enters or edits it. Every field is sent, so
+/// an emptied field clears it; card keys the form does not show are kept.
+#[derive(Debug, Clone, Default)]
+pub struct PhaseInput {
+    pub id: Option<String>,
+    /// The character's id.
+    pub entity: String,
+    pub label: String,
+    pub from: String,
+    pub until: String,
+    pub description: String,
+    pub personality: String,
+    pub scenario: String,
+    pub mes_example: String,
+    pub examples_from_prose: bool,
 }
 
 /// The plan (B-32) as `plan_list` returns it, in tree order, and the nodes
@@ -491,6 +624,9 @@ impl Workspace {
             notebook: Notebook::default(),
             names: Names::default(),
             plan: Plan::default(),
+            checks: Checks::default(),
+            voices: Voices::default(),
+            here: Here::default(),
         }
     }
 
@@ -623,6 +759,228 @@ impl Workspace {
             .map(|_| ());
         self.notebook.error = result.clone().err();
         self.refresh_notebook();
+        result
+    }
+
+    // ------------------------------------------------------------- checks
+
+    pub fn checks(&self) -> &Checks {
+        &self.checks
+    }
+
+    /// B-35: run the continuity check (the `continuity_check` action) and
+    /// list its findings, errors first, each with its evidence in words.
+    pub fn run_check(&mut self) -> Result<(), crate::actions::ActionError> {
+        let result = self.panel_action("continuity_check", &serde_json::json!({}));
+        match result {
+            Ok(report) => {
+                let findings: Vec<byron_studio::Finding> =
+                    serde_json::from_value(report["findings"].clone()).unwrap_or_default();
+                let mut rows: Vec<FindingRow> =
+                    findings.iter().map(|f| self.finding_row(f)).collect();
+                let rank = |s: &str| match s {
+                    "error" => 0,
+                    "warning" => 1,
+                    _ => 2,
+                };
+                rows.sort_by(|a, b| {
+                    (rank(&a.severity), a.sort.as_str(), a.id.as_str()).cmp(&(
+                        rank(&b.severity),
+                        b.sort.as_str(),
+                        b.id.as_str(),
+                    ))
+                });
+                self.checks = Checks {
+                    ran: true,
+                    findings: rows,
+                    error: None,
+                };
+                Ok(())
+            }
+            Err(refused) => {
+                self.checks.error = Some(refused.clone());
+                Err(refused)
+            }
+        }
+    }
+
+    fn finding_row(&self, finding: &byron_studio::Finding) -> FindingRow {
+        let snapshot = self.snapshot.as_ref();
+        let entity = |id: &byron_studio::EntityId| {
+            snapshot
+                .and_then(|s| s.entities.iter().find(|e| &e.id == id))
+                .map(|e| e.canonical.clone())
+                .unwrap_or_else(|| id.as_str().to_string())
+        };
+        let evidence = finding
+            .evidence
+            .iter()
+            .map(|e| match e {
+                byron_studio::EvidenceRef::Fact(id) => snapshot
+                    .and_then(|s| s.facts.iter().find(|f| &f.id == id))
+                    .map(|f| {
+                        let value = match &f.object {
+                            byron_studio::FactObject::Literal(text) => text.clone(),
+                            byron_studio::FactObject::Entity(other) => entity(other),
+                        };
+                        format!(
+                            "fact: {} · {} · {value} (revealed at {})",
+                            entity(&f.subject),
+                            f.predicate,
+                            f.revealed_at
+                        )
+                    })
+                    .unwrap_or_else(|| format!("fact {}", id.as_str())),
+                byron_studio::EvidenceRef::Thread(id) => snapshot
+                    .and_then(|s| s.threads.iter().find(|t| &t.id == id))
+                    .map(|t| format!("thread: {}", t.title))
+                    .unwrap_or_else(|| format!("thread {}", id.as_str())),
+                byron_studio::EvidenceRef::Node(id) => snapshot
+                    .and_then(|s| s.plans.iter().find(|n| &n.id == id))
+                    .map(|n| format!("plan: {} ({})", n.label, n.span.0))
+                    .unwrap_or_else(|| format!("plan node {}", id.as_str())),
+                byron_studio::EvidenceRef::Chunk(id) => {
+                    let scene = finding.position.and_then(|p| {
+                        snapshot.and_then(|s| {
+                            s.scenes.iter().find(|scene| {
+                                scene.position.book == p.book
+                                    && scene.position.chapter == p.chapter
+                                    && scene.position.scene == p.scene
+                            })
+                        })
+                    });
+                    match scene {
+                        Some(scene) => format!("passage in {} ({})", scene.title, scene.position),
+                        None => format!("passage {}", id.as_str()),
+                    }
+                }
+            })
+            .collect();
+        FindingRow {
+            id: finding.id.as_str().to_string(),
+            rule: finding.rule.clone(),
+            severity: match finding.severity {
+                byron_studio::Severity::Error => "error",
+                byron_studio::Severity::Warning => "warning",
+                byron_studio::Severity::Info => "info",
+            }
+            .to_string(),
+            position: finding.position.map(|p| p.to_string()),
+            sort: finding.position.map(|p| p.sort_key()).unwrap_or_default(),
+            message: finding.message.clone(),
+            evidence,
+            fix: finding.fix.clone(),
+        }
+    }
+
+    // --------------------------------------------------------------- here
+
+    pub fn here(&self) -> &Here {
+        &self.here
+    }
+
+    /// The open scene's position, as text.
+    fn active_position(&self) -> Option<String> {
+        self.desk
+            .active_scene
+            .as_deref()
+            .and_then(|id| self.scene(id))
+            .map(|scene| scene.position.to_string())
+    }
+
+    /// B-14: what is true and known where the author is writing (the
+    /// `canon_here` action), for the entities the scene mentions.
+    fn refresh_here(&mut self) {
+        let Some(at) = self.active_position() else {
+            self.here = Here::default();
+            return;
+        };
+        let found = self.studio.author_action(
+            "canon_here",
+            &serde_json::json!({ "at": at, "text": self.desk.draft }),
+        );
+        match found {
+            Ok(found) => {
+                self.here.at = at;
+                self.here.entities =
+                    serde_json::from_value(found["entities"].clone()).unwrap_or_default();
+                self.here.error = None;
+            }
+            Err(refused) => {
+                self.here.entities = Vec::new();
+                self.here.error = Some(refused);
+            }
+        }
+        self.refresh_early_names();
+    }
+
+    /// B-15: names in the draft that the reader has not learned at the
+    /// scene's position (the `prose_early_names` action), as the author
+    /// types. Offsets are into the draft, so they hold while it is unsaved.
+    fn refresh_early_names(&mut self) {
+        let Some(at) = self.active_position() else {
+            self.here.early = Vec::new();
+            return;
+        };
+        self.here.early = self
+            .studio
+            .author_action(
+                "prose_early_names",
+                &serde_json::json!({ "at": at, "text": self.desk.draft }),
+            )
+            .ok()
+            .and_then(|found| serde_json::from_value(found["names"].clone()).ok())
+            .unwrap_or_default();
+    }
+
+    // ------------------------------------------------------------- voices
+
+    pub fn voices(&self) -> &Voices {
+        &self.voices
+    }
+
+    /// Read the voice phases again (the `voice_phase_list` action).
+    pub fn refresh_voices(&mut self) {
+        let error = self.voices.error.take();
+        self.voices = match self.panel_action("voice_phase_list", &serde_json::json!({})) {
+            Ok(list) => Voices {
+                phases: serde_json::from_value(list["phases"].clone()).unwrap_or_default(),
+                error,
+            },
+            Err(refused) => Voices {
+                phases: Vec::new(),
+                error: Some(refused),
+            },
+        };
+    }
+
+    /// B-34: add a voice phase, or change one (`input.id`). Returns its id.
+    pub fn save_voice_phase(
+        &mut self,
+        input: &PhaseInput,
+    ) -> Result<String, crate::actions::ActionError> {
+        let mut args = serde_json::json!({
+            "entity": input.entity.trim(),
+            "label": input.label.trim(),
+            "from": input.from.trim(),
+            "until": input.until.trim(),
+            "description": input.description.trim(),
+            "personality": input.personality.trim(),
+            "scenario": input.scenario.trim(),
+            "mes_example": input.mes_example.trim(),
+            "examples_from_prose": input.examples_from_prose,
+        });
+        if let Some(id) = &input.id {
+            args["id"] = serde_json::json!(id);
+        }
+        let result = self.panel_action("voice_phase_save", &args).map(|saved| {
+            saved["phase"]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        });
+        self.voices.error = result.clone().err();
+        self.refresh_voices();
         result
     }
 
@@ -995,6 +1353,7 @@ impl Workspace {
             self.refresh_translator_notes();
             self.refresh_markers();
             self.refresh_plan_context();
+            self.refresh_here();
         }
         result
     }
@@ -1174,6 +1533,9 @@ impl Workspace {
         self.notebook = Notebook::default();
         self.names = Names::default();
         self.plan = Plan::default();
+        self.checks = Checks::default();
+        self.voices = Voices::default();
+        self.here = Here::default();
         self.refresh_checkpoints();
         self.refresh_translator_notes();
     }
@@ -1259,6 +1621,7 @@ impl Workspace {
         self.offer_recovery();
         self.refresh_markers();
         self.refresh_plan_context();
+        self.refresh_here();
     }
 
     /// Read the journal entry for the active scene and offer it when it
@@ -1306,6 +1669,7 @@ impl Workspace {
         // author leaves that state by saving or by an explicit discard.
         self.desk.save_state = SaveState::Dirty;
         self.desk.journal_due = true;
+        self.refresh_early_names();
     }
 
     /// Explicit save. On success the snapshot is replaced by the backend's
@@ -1340,8 +1704,10 @@ impl Workspace {
                 } else {
                     self.journal_write();
                 }
-                // A save can move a marker's words out from under it.
+                // A save can move a marker's words out from under it,
+                // and change who the scene mentions.
                 self.refresh_markers();
+                self.refresh_here();
                 true
             }
             Err(error) => {

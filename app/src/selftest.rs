@@ -24,7 +24,7 @@ use byron_app::recovery;
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Model, SharedString, Timer, TimerMode};
 
-use crate::{App, DeskState};
+use crate::{App, DeskState, EditorMark, FindingView, HereRow, MarkStyle, VoiceRow};
 
 /// Prose with the things that have gone wrong before: leading and trailing
 /// whitespace, a blank line, CJK, an emoji outside the BMP.
@@ -99,6 +99,15 @@ fn press(app: &App, key: slint::platform::Key, then: Option<char>) {
         .dispatch_event(WindowEvent::KeyReleased { text: key });
 }
 
+/// The markers drawn on the Desk, without the early-name underlines.
+fn marker_marks(app: &App) -> Vec<EditorMark> {
+    app.window
+        .get_scene_marks()
+        .iter()
+        .filter(|m| m.style != MarkStyle::Squiggle)
+        .collect()
+}
+
 fn scene_id(app: &App, title: &str) -> Result<SharedString, String> {
     app.window
         .get_scenes()
@@ -167,6 +176,11 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-32"],         // 45 Map: Ctrl+8, an act and a scene under it, with links
     &["B-32"],         // 46 Map: edit keeps the links; a bad span is refused
     &["B-17"],         // 47 Desk: covering plan nodes above the editor
+    &["B-35"],         // 48 Ctrl+9: findings by severity, evidence, stable
+    &["B-34"],         // 49 voice phases from the palette, span and card
+    &["B-15"],         // 50 an early name is underlined as it is typed
+    &["B-14"],         // 51 the sidebar: who is here, as the reader knows them
+    &["B-47"],         // 52 settings: theme, a provider, its key, a role
 ];
 
 /// One line per journey, for the report and the docs.
@@ -192,9 +206,13 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-44", "Bring my translator's notes back"),
     ("B-45", "Publish the manuscript"),
     ("B-46", "Move my project between machines"),
+    ("B-47", "Settings and theme"),
     ("B-48", "Keyboard, Japanese input and screen reader"),
+    ("B-14", "Canon at my cursor"),
+    ("B-15", "Warn me when a name comes too early"),
     ("B-17", "Plan context on the Desk"),
     ("B-32", "Plan top-down"),
+    ("B-34", "Define a character's voice phases"),
     ("B-29", "Catch ideas and promote them to threads"),
     ("B-30", "Track my promises"),
     ("B-31", "Reattach markers after I change the prose"),
@@ -1673,10 +1691,8 @@ const STEPS: &[Step] = &[
                     && app.window.get_draft_text() == "Chapter 2 of the voyage.",
                 format!("the scene did not open: {:?}", app.window.get_draft_text()),
             )?;
-            check(
-                app.window.get_scene_marks().row_count() == 0,
-                "the scene already has marks",
-            )?;
+            // Early names are underlined too; only markers count here.
+            check(marker_marks(app).is_empty(), "the scene already has marks")?;
             // Select "Chapter" from the start of the text with real keys.
             press(
                 app,
@@ -1702,10 +1718,9 @@ const STEPS: &[Step] = &[
                 app.window.get_marker_error() == "",
                 format!("refused: {}", app.window.get_marker_error()),
             )?;
-            let mark = app
-                .window
-                .get_scene_marks()
-                .row_data(0)
+            let mark = marker_marks(app)
+                .first()
+                .cloned()
                 .ok_or("no mark is drawn")?;
             check(
                 (mark.start, mark.end) == (0, 7)
@@ -1735,7 +1750,7 @@ const STEPS: &[Step] = &[
                 format!("the rewrite was not saved: {}", app.window.get_save_error()),
             )?;
             check(
-                app.window.get_scene_marks().row_count() == 0,
+                marker_marks(app).is_empty(),
                 "the mark is still drawn over words that are gone",
             )?;
             let waiting = app
@@ -1774,10 +1789,9 @@ const STEPS: &[Step] = &[
                 app.window.get_marker_error() == "",
                 format!("refused: {}", app.window.get_marker_error()),
             )?;
-            let mark = app
-                .window
-                .get_scene_marks()
-                .row_data(0)
+            let mark = marker_marks(app)
+                .first()
+                .cloned()
                 .ok_or("the marker was not reattached")?;
             check(
                 (mark.start, mark.end) == (14, 25)
@@ -1808,7 +1822,7 @@ const STEPS: &[Step] = &[
             app.window.invoke_reject_marker(waiting.proposal);
             check(
                 app.window.get_waiting_markers().row_count() == 0
-                    && app.window.get_scene_marks().row_count() == 0
+                    && marker_marks(app).is_empty()
                     && app.window.get_marker_error() == "",
                 format!("after letting go: {}", app.window.get_marker_error()),
             )?;
@@ -2497,6 +2511,431 @@ const STEPS: &[Step] = &[
                 "showing the plan changed the scene",
             )?;
             Ok(lines[0].clone())
+        },
+    ),
+    (
+        "Continuity check: Ctrl+9, run it; findings by severity with their evidence, the same on a second run",
+        |app, _| {
+            if app.window.get_view() != "check" {
+                press(app, slint::platform::Key::Control, Some('9'));
+            }
+            let w = &app.window;
+            check(
+                w.get_view() == "check",
+                format!("{WAIT}Ctrl+9 did not show the check"),
+            )?;
+            check(
+                !w.get_check_ran() && w.get_findings().row_count() == 0,
+                "the check ran by itself",
+            )?;
+            w.invoke_run_check();
+            check(
+                w.get_check_error() == "",
+                format!("the check was refused: {}", w.get_check_error()),
+            )?;
+            let first: Vec<FindingView> = w.get_findings().iter().collect();
+            check(
+                !first.is_empty(),
+                "no findings, though a thread is overdue and a name comes early",
+            )?;
+            let rank = |s: &str| match s {
+                "Error" => 0,
+                "Warning" => 1,
+                _ => 2,
+            };
+            check(
+                first
+                    .windows(2)
+                    .all(|p| rank(&p[0].severity) <= rank(&p[1].severity)),
+                "the findings are not ordered by severity",
+            )?;
+            let overdue = first
+                .iter()
+                .find(|f| {
+                    f.heading.starts_with("overdue payoff")
+                        || f.heading.starts_with("dropped thread")
+                })
+                .ok_or("the overdue thread has no finding")?;
+            check(
+                overdue.evidence.contains("thread: The keeper knows"),
+                format!(
+                    "the thread's finding gives no evidence: {:?}",
+                    overdue.evidence
+                ),
+            )?;
+            let early = first
+                .iter()
+                .find(|f| f.heading.starts_with("early reveal"))
+                .ok_or("the early name has no finding")?;
+            check(
+                early.heading.contains(" at ") && early.evidence.contains("passage in"),
+                format!(
+                    "the early reveal does not say where: {:?} {:?}",
+                    early.heading, early.evidence
+                ),
+            )?;
+            // The same story, the same findings: ids and order.
+            w.invoke_run_check();
+            let second: Vec<SharedString> = w.get_findings().iter().map(|f| f.id).collect();
+            let ids: Vec<SharedString> = first.iter().map(|f| f.id.clone()).collect();
+            check(second == ids, "a second run gave different findings")?;
+            // What an agent gets from the action is the same set.
+            let report = app
+                .workspace
+                .borrow_mut()
+                .run_action("continuity_check", &serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            app.window.invoke_close_action();
+            let mut theirs: Vec<String> = report["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f["id"].as_str().map(str::to_string))
+                .collect();
+            let mut ours: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+            theirs.sort();
+            ours.sort();
+            check(theirs == ours, "the panel and the action disagree")?;
+            Ok(format!("{}; {}", w.get_check_summary(), overdue.message))
+        },
+    ),
+    (
+        "Voice phases: from the palette, a character gets two phases with spans and cards",
+        |app, _| {
+            let w = &app.window;
+            if w.get_view() != "voices" {
+                let palette = w.global::<crate::ShellCommands>();
+                if !palette.get_palette_open() {
+                    press(app, slint::platform::Key::Control, Some('k'));
+                } else {
+                    type_text(app, "show voice phases");
+                    press(app, slint::platform::Key::Return, None);
+                }
+                return Err(format!("{WAIT}the palette has not shown voice phases yet"));
+            }
+            check(
+                w.get_voice_rows().row_count() == 0,
+                "there are voice phases at the start",
+            )?;
+            // The palette lands in the label field.
+            type_text(app, "the stowaway");
+            check(
+                w.get_voice_label() == "the stowaway",
+                format!("typing gave the label {:?}", w.get_voice_label()),
+            )?;
+            let mira = w
+                .get_entity_options()
+                .iter()
+                .find(|o| o.label.starts_with("Mira"))
+                .ok_or("no Mira to give a voice")?;
+            w.set_voice_entity(mira.value.clone());
+            w.set_voice_from("1.1.1".into());
+            w.set_voice_until("1.3.1".into());
+            w.set_voice_description("A girl hiding in the hold.".into());
+            w.set_voice_personality("Whispers. Answers with questions.".into());
+            w.invoke_save_voice_phase();
+            check(
+                w.get_voice_error() == "",
+                format!("the first phase was refused: {}", w.get_voice_error()),
+            )?;
+            check(w.get_voice_label() == "", "the form was not cleared")?;
+            w.set_voice_entity(mira.value.clone());
+            w.set_voice_label("Mira, named".into());
+            w.set_voice_from("1.3.1".into());
+            w.set_voice_personality("Direct, at last.".into());
+            w.set_voice_from_prose(true);
+            w.invoke_save_voice_phase();
+            check(
+                w.get_voice_error() == "",
+                format!("the second phase was refused: {}", w.get_voice_error()),
+            )?;
+            let rows: Vec<VoiceRow> = w.get_voice_rows().iter().collect();
+            check(
+                rows.len() == 2
+                    && rows[0].detail.starts_with("1.1.1 to 1.3.1 · Whispers.")
+                    && rows[1].detail.starts_with("from 1.3.1, current")
+                    && rows[1].detail.contains("examples from the manuscript"),
+                format!(
+                    "the phases read {:?}",
+                    rows.iter()
+                        .map(|r| (r.title.to_string(), r.detail.to_string()))
+                        .collect::<Vec<_>>()
+                ),
+            )?;
+            // A span that ends before it starts is refused; the form keeps it.
+            w.invoke_edit_voice_phase(rows[0].id.clone());
+            check(
+                w.get_voice_personality() == "Whispers. Answers with questions."
+                    && w.get_voice_until() == "1.3.1",
+                "the form did not load the phase",
+            )?;
+            w.set_voice_until("1.1.1".into());
+            w.invoke_save_voice_phase();
+            check(
+                w.get_voice_error() != "" && w.get_voice_id() == rows[0].id,
+                "a span ending at its start was not refused",
+            )?;
+            w.invoke_new_voice_phase();
+
+            // What an agent and a kit get: the stored card.
+            let listed = app
+                .workspace
+                .borrow_mut()
+                .run_action(
+                    "voice_phase_list",
+                    &serde_json::json!({ "entity": mira.value.as_str() }),
+                )
+                .map_err(|e| e.to_string())?;
+            app.window.invoke_close_action();
+            let phases = listed["phases"].as_array().cloned().unwrap_or_default();
+            check(
+                phases.len() == 2
+                    && phases[0]["card"]["description"] == "A girl hiding in the hold."
+                    && phases[0]["until"] == "1.3.1"
+                    && phases[1]["examples_from_prose"] == true,
+                format!("stored as {listed}"),
+            )?;
+            Ok(format!("{} · {}", rows[0].title, rows[0].detail))
+        },
+    ),
+    (
+        "Desk: a name typed before the reader learns it is underlined at once, with the chapter that reveals it",
+        |app, _| {
+            let w = &app.window;
+            if w.get_view() != "desk" {
+                press(app, slint::platform::Key::Control, Some('1'));
+            }
+            check(
+                w.get_view() == "desk",
+                format!("{WAIT}Ctrl+1 did not show the Desk"),
+            )?;
+            if w.get_desk_state() != DeskState::Clean {
+                w.invoke_save();
+            }
+            let first = w
+                .get_scenes()
+                .iter()
+                .find(|row| row.position == "1.1.1")
+                .ok_or("no scene at 1.1.1")?;
+            w.invoke_select_scene(first.id.clone());
+            w.invoke_focus_editor();
+            let squiggles = |app: &App| {
+                app.window
+                    .get_scene_marks()
+                    .iter()
+                    .filter(|m| m.style == MarkStyle::Squiggle)
+                    .collect::<Vec<_>>()
+            };
+            let before = squiggles(app).len();
+            press(
+                app,
+                slint::platform::Key::Control,
+                Some(char::from(slint::platform::Key::End)),
+            );
+            type_text(app, " Mira waits.");
+            check(
+                w.get_desk_state() == DeskState::Dirty,
+                "typing did not reach the draft",
+            )?;
+            let marks = squiggles(app);
+            let draft = app.workspace.borrow().desk().draft.clone();
+            let mira = marks
+                .iter()
+                .find(|m| draft.get(m.start as usize..m.end as usize) == Some("Mira"))
+                .ok_or_else(|| format!("no underline on the typed name: {marks:?}"))?;
+            check(
+                mira.label.contains("until 1.3.1") && marks.len() == before + 1,
+                format!("the underline says {:?}", mira.label),
+            )?;
+            check(
+                w.get_early_names()
+                    .iter()
+                    .any(|l| l.contains("until 1.3.1")),
+                "the sidebar does not give the reason",
+            )?;
+            // Taking the name out takes the underline away.
+            for _ in 0.." Mira waits.".chars().count() {
+                press(app, slint::platform::Key::Backspace, None);
+            }
+            check(
+                squiggles(app).len() == before,
+                "the underline stayed after the name was removed",
+            )?;
+            w.invoke_save();
+            check(
+                w.get_desk_state() == DeskState::Clean,
+                "the scene did not save",
+            )?;
+            Ok(mira.label.to_string())
+        },
+    ),
+    (
+        "Desk: the sidebar shows who the scene mentions as the reader knows them here, with later facts apart",
+        |app, _| {
+            let w = &app.window;
+            check(
+                w.get_here_at() == "1.1.1",
+                format!("the sidebar is at {:?}", w.get_here_at()),
+            )?;
+            w.invoke_focus_editor();
+            press(
+                app,
+                slint::platform::Key::Control,
+                Some(char::from(slint::platform::Key::End)),
+            );
+            type_text(app, " The stowaway hid.");
+            w.invoke_save();
+            check(
+                w.get_desk_state() == DeskState::Clean,
+                "the scene did not save",
+            )?;
+            let rows: Vec<HereRow> = w.get_here_rows().iter().collect();
+            let mira = rows
+                .iter()
+                .find(|r| r.known.contains("the stowaway"))
+                .ok_or_else(|| {
+                    format!(
+                        "no row for the stowaway: {:?}",
+                        rows.iter()
+                            .map(|r| (r.name.to_string(), r.known.to_string()))
+                            .collect::<Vec<_>>()
+                    )
+                })?;
+            check(mira.name == "Mira", format!("the row is {:?}", mira.name))?;
+            // Later facts never mix into what is true here.
+            check(
+                !mira.facts.contains("Later")
+                    && mira.later.lines().all(|l| l.starts_with("Later, at ")),
+                format!("facts {:?} later {:?}", mira.facts, mira.later),
+            )?;
+            // What an agent gets for the same place.
+            let here = app
+                .workspace
+                .borrow_mut()
+                .run_action("canon_here", &serde_json::json!({ "at": "1.1.1" }))
+                .map_err(|e| e.to_string())?;
+            app.window.invoke_close_action();
+            check(
+                here["entities"].as_array().is_some_and(|rows| {
+                    rows.iter()
+                        .any(|r| r["known_as"].to_string().contains("the stowaway"))
+                }),
+                format!("canon_here says {here}"),
+            )?;
+            Ok(format!("{}: {}", mira.name, mira.known))
+        },
+    ),
+    (
+        "Settings: from the palette, the theme, a provider, its key and a role, in one screen",
+        |app, dir| {
+            let w = &app.window;
+            if w.get_view() != "settings" {
+                let palette = w.global::<crate::ShellCommands>();
+                if !palette.get_palette_open() {
+                    press(app, slint::platform::Key::Control, Some('k'));
+                } else {
+                    type_text(app, "show settings");
+                    press(app, slint::platform::Key::Return, None);
+                }
+                return Err(format!("{WAIT}the palette has not shown settings yet"));
+            }
+            // The theme.
+            w.invoke_choose_theme("dark".into());
+            check(
+                w.global::<crate::Theme>().get_dark(),
+                "the dark theme did not apply",
+            )?;
+            w.invoke_choose_theme("light".into());
+            check(
+                !w.global::<crate::Theme>().get_dark(),
+                "the light theme did not apply",
+            )?;
+
+            // A local provider that needs a key.
+            check(
+                w.get_provider_rows().row_count() == 0,
+                "there are providers at the start",
+            )?;
+            w.set_provider_name("local".into());
+            w.set_provider_url("http://127.0.0.1:9/v1".into());
+            w.set_provider_model("selftest-model".into());
+            w.set_provider_key_name("byron-selftest-key".into());
+            w.invoke_save_provider();
+            check(
+                w.get_settings_error() == "",
+                format!("the provider was refused: {}", w.get_settings_error()),
+            )?;
+            let row = w
+                .get_provider_rows()
+                .row_data(0)
+                .ok_or("the provider is not listed")?;
+            check(
+                row.detail.contains("key byron-selftest-key not stored yet"),
+                format!("the provider says {:?}", row.detail),
+            )?;
+            // A bad endpoint is refused and names the problem.
+            w.set_provider_name("broken".into());
+            w.set_provider_url("not a url".into());
+            w.set_provider_model("m".into());
+            w.invoke_save_provider();
+            check(
+                w.get_settings_error().contains("endpoint")
+                    && w.get_provider_rows().row_count() == 1,
+                format!("a bad endpoint: {:?}", w.get_settings_error()),
+            )?;
+
+            // The key: stored, the field emptied, never shown or announced.
+            let secret = "sk-selftest-0123456789";
+            w.set_key_provider("local".into());
+            w.set_key_value(secret.into());
+            w.invoke_store_key();
+            let row = w
+                .get_provider_rows()
+                .row_data(0)
+                .ok_or("the provider went away")?;
+            check(
+                row.detail.contains("key byron-selftest-key stored")
+                    && w.get_key_value() == ""
+                    && !w.get_announce().contains(secret)
+                    && !row.detail.contains(secret),
+                format!(
+                    "after storing the key: {:?} / {:?}",
+                    row.detail,
+                    w.get_announce()
+                ),
+            )?;
+            // Nothing written to disk holds it.
+            let settings_dir = dir.join("settings");
+            for entry in std::fs::read_dir(&settings_dir)
+                .map_err(|e| format!("{}: {e}", settings_dir.display()))?
+            {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                check(
+                    !text.contains(secret),
+                    format!("{} holds the key", path.display()),
+                )?;
+            }
+
+            // A role.
+            w.set_bind_role("drafter".into());
+            w.set_bind_provider("local".into());
+            w.set_bind_budget("2000".into());
+            w.invoke_bind_role_to_provider();
+            check(
+                w.get_settings_error() == "",
+                format!("the role was refused: {}", w.get_settings_error()),
+            )?;
+            let lines: Vec<String> = w
+                .get_binding_lines()
+                .iter()
+                .map(|l| l.to_string())
+                .collect();
+            check(
+                lines == ["drafter: local (selftest-model), up to 2000 tokens"],
+                format!("the roles read {lines:?}"),
+            )?;
+            Ok(format!("{}; {}", row.detail, lines[0]))
         },
     ),
 ];
