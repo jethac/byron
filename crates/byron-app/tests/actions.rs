@@ -69,6 +69,22 @@ fn series() -> (tempfile::TempDir, std::path::PathBuf) {
                 when: None,
             })
             .unwrap();
+        project
+            .upsert_plan(byron_studio::PlanNode {
+                id: byron_studio::NodeId::from_string(format!("node_{chapter:02}")),
+                parent: None,
+                order: chapter,
+                label: format!("Plan of chapter {chapter:02}"),
+                span: (at, Some(Position::new(1, chapter + 1, 0))),
+                summary: format!("AUTHOR-ONLY plan summary {chapter:02}"),
+                synopsis: Some(format!("synopsis-{chapter:02}")),
+                synopsis_provenance: None,
+                threads: vec![],
+                facts_to_establish: vec![FactId::from_string(format!("fact_{chapter:02}"))],
+                facts_to_plant: vec![],
+                status: byron_studio::NodeStatus::Planned,
+            })
+            .unwrap();
         let snapshot = project
             .create_scene(&format!("Scene {chapter:02}"), &at.to_string())
             .unwrap();
@@ -148,6 +164,9 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
             ("marker_list", json!({})),
             ("thread_list", json!({})),
             ("note_list", json!({})),
+            ("plan_list", json!({})),
+            ("plan_context", json!({"at": "1.1.1"})),
+            ("plan_context", json!({"at": format!("1.{n}.1")})),
         ] {
             let (value, is_error) = tool(&session, name, arguments);
             assert!(!is_error, "{name} failed at N={n}: {value}");
@@ -159,6 +178,7 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
                 format!("Alias-{later:02}"),
                 format!("marker-{later:02}"),
                 format!("fact_{later:02}"),
+                format!("synopsis-{later:02}"),
                 format!("1.{later}.1"),
             ] {
                 assert!(!seen.contains(&needle), "N={n}: `{needle}` leaked");
@@ -175,7 +195,9 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
         );
         // What is in scope is there.
         assert!(
-            seen.contains(&format!("secret-{n:02}")) && seen.contains(&format!("marker-{n:02}"))
+            seen.contains(&format!("secret-{n:02}"))
+                && seen.contains(&format!("marker-{n:02}"))
+                && seen.contains(&format!("synopsis-{n:02}"))
         );
         if n < NAME_REVEALED {
             assert!(seen.contains("the stranger"), "N={n}: no generic name");
@@ -2072,4 +2094,170 @@ fn a_note_is_kept_once_and_never_leaves_the_author() {
         author_tool(&session, "kit_leak_test", json!({}))["passed"],
         json!(true)
     );
+}
+
+// ---- B-32, B-17: the plan, and what it says about a position ---------------
+
+#[test]
+fn the_plan_has_spans_summaries_and_links_and_covers_the_desk() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    let thread = author_tool(
+        &session,
+        "thread_idea_add",
+        json!({"title": "The keeper's debt"}),
+    );
+    let thread_id = thread["thread"]["id"].as_str().unwrap().to_string();
+    author_tool(
+        &session,
+        "thread_promote",
+        json!({"thread": thread_id, "opened_at": "1.2.1"}),
+    );
+
+    // B-32: an act over chapters 2 to 4, with a summary, a thread and facts.
+    let act = json!({
+        "label": "Act two",
+        "from": "1.2.1",
+        "until": "1.5.1",
+        "summary": "AUTHOR-ONLY the keeper is found out",
+        "synopsis": "The keeper is tested.",
+        "threads": "The keeper's debt",
+        "facts_to_establish": "fact_03",
+        "facts_to_plant": "fact_04",
+        "request_key": "act-two",
+    });
+    let mut dry = act.clone();
+    dry["dry_run"] = json!(true);
+    let previewed = author_tool(&session, "plan_save", dry);
+    assert_eq!(
+        (previewed["changed"].clone(), previewed["created"].clone()),
+        (json!(true), json!(true))
+    );
+    let count = |s: &AgentSession| {
+        author_tool(s, "plan_list", json!({}))["nodes"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(&session), CHAPTERS as usize, "a dry run planned");
+    let saved = author_tool(&session, "plan_save", act.clone());
+    let id = saved["node"]["id"].as_str().unwrap().to_string();
+    assert_eq!(saved["changed"], json!(true));
+    assert_eq!(saved["node"]["threads"][0]["title"], "The keeper's debt");
+    assert_eq!(
+        saved["node"]["facts_to_establish"][0]["label"],
+        "Truename Vance · learned · secret-03"
+    );
+    // The same request again changes nothing and adds nothing.
+    let again = author_tool(&session, "plan_save", act);
+    assert_eq!(
+        (again["changed"].clone(), again["node"]["id"].clone()),
+        (json!(false), json!(id))
+    );
+    assert_eq!(count(&session), CHAPTERS as usize + 1);
+
+    // A scene under it: a child node.
+    let scene = author_tool(
+        &session,
+        "plan_save",
+        json!({"label": "The confrontation", "from": "1.3.1", "until": "1.4.1", "parent": id, "summary": "She asks."}),
+    );
+    assert_eq!(scene["node"]["parent"], json!(id));
+    // Without a key the same label at the same start is the same node.
+    let same = author_tool(
+        &session,
+        "plan_save",
+        json!({"label": "The confrontation", "from": "1.3.1", "parent": id}),
+    );
+    assert_eq!(
+        (
+            same["changed"].clone(),
+            same["node"]["id"].clone(),
+            same["node"]["until"].clone()
+        ),
+        (json!(false), scene["node"]["id"].clone(), json!("1.4.1"))
+    );
+
+    // Editing by id keeps what is not sent; an empty string clears.
+    let edited = author_tool(
+        &session,
+        "plan_save",
+        json!({"id": id, "status": "drafted", "until": "", "facts_to_plant": ""}),
+    );
+    assert_eq!(edited["node"]["status"], "drafted");
+    assert_eq!(edited["node"]["until"], Value::Null);
+    assert_eq!(edited["node"]["facts_to_plant"], json!([]));
+    assert_eq!(
+        edited["node"]["summary"],
+        "AUTHOR-ONLY the keeper is found out"
+    );
+    assert_eq!(edited["node"]["threads"][0]["id"], json!(thread_id));
+
+    // Refusals say what to do next, and change nothing.
+    for (arguments, next) in [
+        (json!({"label": "x"}), "from"),
+        (json!({"from": "1.1.1"}), "label"),
+        (json!({"id": "node_none", "status": "cut"}), "plan_list"),
+        (
+            json!({"label": "x", "from": "1.1.1", "parent": "node_none"}),
+            "plan_list",
+        ),
+        (
+            json!({"label": "x", "from": "1.1.1", "threads": "No such thread"}),
+            "thread_list",
+        ),
+        (
+            json!({"label": "x", "from": "1.1.1", "facts_to_establish": "fact_none"}),
+            "canon_at",
+        ),
+        (
+            json!({"label": "x", "from": "1.1.1", "status": "maybe"}),
+            "planned",
+        ),
+        (
+            json!({"label": "x", "from": "1.3.1", "until": "1.2.1"}),
+            "Fix",
+        ),
+    ] {
+        let (refused, is_error) = tool(&session, "plan_save", arguments.clone());
+        assert!(
+            is_error && refused["next"].as_str().unwrap().contains(next),
+            "{arguments}: {refused}"
+        );
+    }
+    assert_eq!(count(&session), CHAPTERS as usize + 2);
+
+    // B-17: at 1.3.1 the chapter's own plan and the scene's node both
+    // start latest; the chapter's ends first, so it is innermost.
+    let here = author_tool(&session, "plan_context", json!({"at": "1.3.1"}));
+    let labels: Vec<&str> = here["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels,
+        ["Plan of chapter 03", "The confrontation", "Act two"],
+        "innermost first: latest start, then earliest end"
+    );
+    assert_eq!(here["nodes"][1]["summary"], "She asks.");
+    let (refused, is_error) = tool(&session, "plan_context", json!({"at": "soon"}));
+    assert!(is_error && refused["next"].as_str().unwrap().contains("1.3.1"));
+
+    // A reader sees the synopsis, never the summary or the links, and
+    // cannot ask past its bound or write.
+    let reader = reader(&path, 3);
+    let (seen, is_error) = tool(&reader, "plan_context", json!({"at": "1.3.1"}));
+    assert!(!is_error, "{seen}");
+    let text = seen.to_string();
+    assert!(text.contains("The keeper is tested.") && !text.contains("AUTHOR-ONLY"));
+    assert!(!text.contains("facts_to_establish") && !text.contains("summary"));
+    let (refused, is_error) = tool(&reader, "plan_context", json!({"at": "1.9.1"}));
+    assert!(
+        is_error && refused["error"].as_str().unwrap().contains("`at`"),
+        "{refused}"
+    );
+    let (refused, is_error) = tool(&reader, "plan_save", json!({"label": "x", "from": "1.1.1"}));
+    assert!(is_error && refused["next"].as_str().unwrap().contains("author"));
 }

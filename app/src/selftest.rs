@@ -164,6 +164,9 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-22"],         // 42 what a reader knows before and after the reveal
     &["B-20"],         // 43 a taken name asks before adding a namesake
     &["B-20"],         // 44 the whole fact: entity value, end, date, confidence, who knows
+    &["B-32"],         // 45 Map: Ctrl+8, an act and a scene under it, with links
+    &["B-32"],         // 46 Map: edit keeps the links; a bad span is refused
+    &["B-17"],         // 47 Desk: covering plan nodes above the editor
 ];
 
 /// One line per journey, for the report and the docs.
@@ -190,6 +193,8 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-45", "Publish the manuscript"),
     ("B-46", "Move my project between machines"),
     ("B-48", "Keyboard, Japanese input and screen reader"),
+    ("B-17", "Plan context on the Desk"),
+    ("B-32", "Plan top-down"),
     ("B-29", "Catch ideas and promote them to threads"),
     ("B-30", "Track my promises"),
     ("B-31", "Reattach markers after I change the prose"),
@@ -2260,6 +2265,238 @@ const STEPS: &[Step] = &[
                 "Stop editing left the fact in the form",
             )?;
             Ok(format!("{} ({})", row.statement, row.detail))
+        },
+    ),
+    (
+        "Map: Ctrl+8, then plan an act and a scene under it, with a thread and a fact",
+        |app, _| {
+            if app.window.get_view() != "map" {
+                press(app, slint::platform::Key::Control, Some('8'));
+            }
+            check(
+                app.window.get_view() == "map",
+                format!("{WAIT}Ctrl+8 did not show the Map"),
+            )?;
+            let w = &app.window;
+            check(
+                w.get_plan_rows().row_count() == 0,
+                "the plan is not empty at the start",
+            )?;
+            // Ctrl+8 lands in the label field: type the act's name.
+            type_text(app, "Act one");
+            check(
+                w.get_plan_label() == "Act one",
+                format!(
+                    "typing after Ctrl+8 gave the label {:?}",
+                    w.get_plan_label()
+                ),
+            )?;
+            w.set_plan_from("1.1.1".into());
+            w.set_plan_summary("The heroine arrives and is found out.".into());
+            w.set_plan_synopsis("A stranger comes to the harbour.".into());
+            let thread = w
+                .get_thread_options()
+                .iter()
+                .next()
+                .ok_or("there is no thread to link")?;
+            let fact = w
+                .get_fact_options()
+                .iter()
+                .next()
+                .ok_or("there is no fact to link")?;
+            w.invoke_add_plan_link("thread".into(), thread.value.clone());
+            w.invoke_add_plan_link("thread".into(), thread.value.clone());
+            w.invoke_add_plan_link("establish".into(), fact.value.clone());
+            check(
+                w.get_plan_threads().row_count() == 1 && w.get_plan_establish().row_count() == 1,
+                "a link added twice is not one link",
+            )?;
+            w.invoke_save_plan_node();
+            check(
+                w.get_plan_error() == "",
+                format!("the act was refused: {}", w.get_plan_error()),
+            )?;
+            check(
+                w.get_plan_label() == "" && w.get_plan_threads().row_count() == 0,
+                "the form was not cleared after the save",
+            )?;
+            let act = w.get_plan_rows().row_data(0).ok_or("the act has no row")?;
+            check(
+                act.detail.contains("open-ended")
+                    && act.detail.contains(&format!("threads: {}", thread.label))
+                    && act.detail.contains("establishes: ")
+                    // The predicate and value; the subject's name may carry
+                    // a namesake's kind in the picker.
+                    && act
+                        .detail
+                        .contains(fact.label.split_once(" · ").map_or("", |(_, rest)| rest)),
+                format!("the act's row says {:?}", act.detail),
+            )?;
+
+            // A scene under the act, with an end.
+            w.set_plan_label("The arrival".into());
+            w.set_plan_parent(act.id.clone());
+            w.set_plan_from("1.1.1".into());
+            w.set_plan_until("1.2.1".into());
+            w.set_plan_status("drafted".into());
+            w.set_plan_summary("She lands at the harbour.".into());
+            w.invoke_save_plan_node();
+            check(
+                w.get_plan_error() == "",
+                format!("the scene was refused: {}", w.get_plan_error()),
+            )?;
+            let rows: Vec<_> = w
+                .get_plan_rows()
+                .iter()
+                .map(|r| (r.label.to_string(), r.depth))
+                .collect();
+            check(
+                rows == [("Act one".to_string(), 0), ("The arrival".to_string(), 1)],
+                format!("the plan reads {rows:?}"),
+            )?;
+
+            // What was stored, as an agent's plan_list reports it.
+            let listed = app
+                .workspace
+                .borrow_mut()
+                .run_action("plan_list", &serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            app.window.invoke_close_action();
+            let nodes = listed["nodes"].as_array().cloned().unwrap_or_default();
+            let stored_act = nodes
+                .iter()
+                .find(|n| n["label"] == "Act one")
+                .ok_or("no act stored")?;
+            let stored_scene = nodes
+                .iter()
+                .find(|n| n["label"] == "The arrival")
+                .ok_or("no scene stored")?;
+            check(
+                stored_act["threads"][0]["id"] == thread.value.as_str()
+                    && stored_act["facts_to_establish"][0]["id"] == fact.value.as_str()
+                    && stored_act["synopsis"] == "A stranger comes to the harbour."
+                    && stored_act["until"].is_null()
+                    && stored_scene["parent"] == act.id.as_str()
+                    && stored_scene["until"] == "1.2.1"
+                    && stored_scene["status"] == "drafted",
+                format!("stored as {listed}"),
+            )?;
+            Ok(format!("{} plan nodes: {}", nodes.len(), act.detail))
+        },
+    ),
+    (
+        "Map: an edit loads the whole node, keeps its links, and a bad span is refused",
+        |app, _| {
+            let w = &app.window;
+            let act = w
+                .get_plan_rows()
+                .iter()
+                .find(|r| r.label == "Act one")
+                .ok_or("no act row")?;
+            w.invoke_edit_plan_node(act.id.clone());
+            check(
+                w.get_plan_id() == act.id
+                    && w.get_plan_label() == "Act one"
+                    && w.get_plan_threads().row_count() == 1
+                    && w.get_plan_establish().row_count() == 1
+                    && w.get_plan_synopsis() == "A stranger comes to the harbour.",
+                "the form did not load the whole node",
+            )?;
+            // A node cannot be its own parent: it is not offered.
+            check(
+                !w.get_plan_parent_options()
+                    .iter()
+                    .any(|o| o.value == act.id),
+                "the node is offered as its own parent",
+            )?;
+            w.set_plan_until("1.0.1".into());
+            w.invoke_save_plan_node();
+            check(
+                w.get_plan_error() != ""
+                    && w.get_plan_id() == act.id
+                    && w.get_plan_label() == "Act one",
+                format!(
+                    "a span ending before it starts: error {:?}",
+                    w.get_plan_error()
+                ),
+            )?;
+            w.set_plan_until("".into());
+            w.set_plan_summary("The heroine arrives; the keeper finds her out.".into());
+            w.invoke_save_plan_node();
+            check(
+                w.get_plan_error() == "",
+                format!("the edit was refused: {}", w.get_plan_error()),
+            )?;
+            let edited = w
+                .get_plan_rows()
+                .iter()
+                .find(|r| r.id == act.id)
+                .ok_or("the act lost its row")?;
+            check(
+                edited.summary == "The heroine arrives; the keeper finds her out."
+                    && edited.detail.contains("threads:")
+                    && w.get_plan_rows().row_count() == 2,
+                format!("after the edit: {:?} {:?}", edited.summary, edited.detail),
+            )?;
+            Ok(edited.summary.to_string())
+        },
+    ),
+    (
+        "Desk: the plan nodes covering the open scene show above the editor, innermost first",
+        |app, _| {
+            let w = &app.window;
+            press(app, slint::platform::Key::Control, Some('1'));
+            check(
+                w.get_view() == "desk",
+                format!("{WAIT}Ctrl+1 did not show the Desk"),
+            )?;
+            if w.get_desk_state() != DeskState::Clean {
+                w.invoke_save();
+            }
+            // The scenes at 1.1.1 and 1.2.1, whatever they are called now.
+            let at = |position: &str| {
+                w.get_scenes()
+                    .iter()
+                    .find(|row| row.position == position)
+                    .ok_or_else(|| {
+                        let all: Vec<String> = w
+                            .get_scenes()
+                            .iter()
+                            .map(|r| format!("{} {}", r.position, r.title))
+                            .collect();
+                        format!("no scene at {position}: {all:?}")
+                    })
+            };
+            let first = at("1.1.1")?;
+            w.invoke_select_scene(first.id.clone());
+            check(
+                w.get_active_title() == first.title,
+                "the scene at 1.1.1 did not open",
+            )?;
+            let lines: Vec<String> = w.get_plan_context().iter().map(|l| l.to_string()).collect();
+            check(
+                lines.len() == 2
+                    && lines[0].starts_with("The arrival (drafted): She lands at the harbour.")
+                    && lines[1].starts_with("Act one (planned): The heroine arrives")
+                    && lines[1].contains("threads:"),
+                format!("at 1.1.1 the plan context says {lines:?}"),
+            )?;
+            let second = at("1.2.1")?;
+            w.invoke_select_scene(second.id.clone());
+            check(
+                w.get_active_title() == second.title,
+                "the scene at 1.2.1 did not open",
+            )?;
+            let lines: Vec<String> = w.get_plan_context().iter().map(|l| l.to_string()).collect();
+            check(
+                lines.len() == 1 && lines[0].starts_with("Act one"),
+                format!("at 1.2.1 the plan context says {lines:?}"),
+            )?;
+            check(
+                w.get_desk_state() == DeskState::Clean,
+                "showing the plan changed the scene",
+            )?;
+            Ok(lines[0].clone())
         },
     ),
 ];

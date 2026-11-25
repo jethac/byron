@@ -3,7 +3,7 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-25 (B-20 merged; Map and plan context next).
+Last updated: 2026-11-25 (B-20 merged; plan and plan context in review).
 
 ## Resume here
 
@@ -121,7 +121,22 @@ Microsoft's; NVDA steps 27 passed, 0 failed.
   "extracted by" provenance by hand. The form is now tall, so on a small
   window few fact rows show without scrolling. The NVDA steps for Canon
   count Tab stops and were updated for the new fields.
-- Next: Map and plan context (B-17, B-32).
+- **2026-11-25, a third agent took the lane over.** B-20 merged as #123.
+  Plan top-down (B-32) and plan context (B-17) are in: three actions
+  (`plan_list`, `plan_save`, `plan_context`) in
+  `crates/byron-app/src/actions_plan.rs`; the Map panel on Ctrl+8 (label,
+  parent, span, status, summary, synopsis, threads, facts to establish and
+  to plant; a click on a row edits it); the covering nodes above the Desk
+  editor, innermost first. A reader's session sees a node's synopsis, never
+  its summary or links. Self-test 32 of 32 journeys, 47 of 47 steps. Not
+  built: deleting or reordering nodes in the panel (`order` is in the
+  action only); the Map has no tree drawing, only an indented list.
+- Next, in this order: the checker panel (B-35, Ctrl+9; scratch work for it
+  and for voice phases B-34 was drafted alongside), voice phases (B-34),
+  canon sidebar and early-name underline (B-14, B-15), settings (B-47),
+  docking (B-49, `tools_frontend_slint::windows::WindowHost`, see
+  jethaForge `crates/tools-frontend-slint/README.md` from line 201), Story
+  Lines (B-33, jethaForge `ThreadMap`, main `6ffe0ed`).
 
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the

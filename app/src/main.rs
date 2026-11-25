@@ -27,7 +27,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use byron_app::recovery::DraftJournalState;
-use byron_app::workspace::{CloseChoice, CloseTarget, FactInput, KitBound, SaveState, Workspace};
+use byron_app::workspace::{
+    CloseChoice, CloseTarget, FactInput, KitBound, PlanInput, PlanLink, PlanNodeRow, SaveState,
+    Workspace,
+};
 use byron_studio::{DivergenceKind, EntityKind, Fact, FactObject, Provenance};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tools_frontend_slint::toasts::ToastManager;
@@ -192,6 +195,7 @@ impl App {
         self.sync_ledger(&ws);
         self.sync_markers(&ws);
         self.sync_names(&ws);
+        self.sync_plan(&ws);
         let notes: Vec<SharedString> = ws
             .notebook()
             .notes
@@ -484,6 +488,101 @@ impl App {
         w.set_ledger_next(next.into());
     }
 
+    /// The Map and the Desk's plan context: what `plan_list` and
+    /// `plan_context` returned, in words.
+    fn sync_plan(&self, ws: &Workspace) {
+        let w = &self.window;
+        let plan = ws.plan();
+        let rows: Vec<PlanRow> = plan
+            .nodes
+            .iter()
+            .map(|node| PlanRow {
+                id: node.id.as_str().into(),
+                label: node.label.as_str().into(),
+                detail: plan_detail(node).into(),
+                summary: node.summary.as_str().into(),
+                depth: node.depth as i32,
+            })
+            .collect();
+        w.set_plan_rows(ModelRc::new(VecModel::from(rows)));
+        let mut parents = vec![SelectOption {
+            value: SharedString::default(),
+            label: "Top level".into(),
+            enabled: true,
+        }];
+        parents.extend(
+            plan.nodes
+                .iter()
+                .filter(|node| node.id.as_str() != w.get_plan_id().as_str())
+                .map(|node| SelectOption {
+                    value: node.id.as_str().into(),
+                    label: format!("{}{} ({})", "  ".repeat(node.depth), node.label, node.from)
+                        .into(),
+                    enabled: true,
+                }),
+        );
+        w.set_plan_parent_options(ModelRc::new(VecModel::from(parents)));
+        let threads: Vec<SelectOption> = ws
+            .snapshot()
+            .map(|snapshot| {
+                snapshot
+                    .threads
+                    .iter()
+                    .map(|thread| SelectOption {
+                        value: thread.id.as_str().into(),
+                        label: thread.title.as_str().into(),
+                        enabled: true,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        w.set_thread_options(ModelRc::new(VecModel::from(threads)));
+        w.set_plan_error(
+            plan.error
+                .as_ref()
+                .map(|e| format!("{} {}", e.message, e.next))
+                .unwrap_or_default()
+                .into(),
+        );
+        let context: Vec<SharedString> = plan
+            .context
+            .iter()
+            .map(|node| {
+                let mut line = format!("{} ({})", node.label, node.status);
+                if !node.summary.is_empty() {
+                    line.push_str(&format!(": {}", node.summary));
+                }
+                let links = plan_links(node);
+                if !links.is_empty() {
+                    line.push_str(&format!(" · {links}"));
+                }
+                line.into()
+            })
+            .collect();
+        w.set_plan_context(ModelRc::new(VecModel::from(context)));
+    }
+
+    /// Run the Map's save, then say what happened.
+    fn plan_done(&self, result: Result<String, byron_app::actions::ActionError>) -> bool {
+        self.sync();
+        match &result {
+            Ok(_) => {
+                let count = self.workspace.borrow().plan().nodes.len();
+                self.window.set_announce(
+                    format!(
+                        "Plan node saved. {count} plan {}",
+                        if count == 1 { "node" } else { "nodes" }
+                    )
+                    .into(),
+                );
+            }
+            Err(refused) => self
+                .window
+                .set_announce(format!("{} {}", refused.message, refused.next).into()),
+        }
+        result.is_ok()
+    }
+
     /// Run one of the Ledger's buttons, then say what happened.
     fn ledger_button(
         &self,
@@ -753,6 +852,16 @@ impl App {
             })
             .collect();
         w.set_facts(ModelRc::new(VecModel::from(rows)));
+        let fact_options: Vec<SelectOption> = snapshot
+            .facts
+            .iter()
+            .map(|fact| SelectOption {
+                value: fact.id.as_str().into(),
+                label: statement(fact).into(),
+                enabled: true,
+            })
+            .collect();
+        w.set_fact_options(ModelRc::new(VecModel::from(fact_options)));
 
         w.set_is_fix_it(ws.is_fix_it());
         let review = ws.divergences();
@@ -1151,6 +1260,16 @@ fn commands() -> Rc<Commands> {
             },
         ),
         action(
+            "go.map",
+            "Show the Map: the plan",
+            Some("Ctrl 8"),
+            "Go",
+            |app| {
+                app.act(|ws| ws.refresh_plan());
+                app.window.set_view("map".into());
+            },
+        ),
+        action(
             "go.ledger",
             "Show the Ledger: ideas and threads",
             Some("Ctrl 6"),
@@ -1209,6 +1328,7 @@ fn commands() -> Rc<Commands> {
                     MenuItem::of("go.returns"),
                     MenuItem::of("go.ledger"),
                     MenuItem::of("go.notebook"),
+                    MenuItem::of("go.map"),
                     MenuItem::of("go.editor"),
                 ],
             ),
@@ -1397,6 +1517,112 @@ fn wire(app: &Rc<App>) {
                     .window
                     .set_announce(format!("{} {}", refused.message, refused.next).into()),
             }
+        })
+    });
+
+    w.on_save_plan_node(|| {
+        with_app(|app| {
+            let w = &app.window;
+            let ids = |links: ModelRc<SelectOption>| -> Vec<String> {
+                links.iter().map(|l| l.value.to_string()).collect()
+            };
+            let id = w.get_plan_id();
+            let input = PlanInput {
+                id: (!id.is_empty()).then(|| id.to_string()),
+                label: w.get_plan_label().to_string(),
+                parent: w.get_plan_parent().to_string(),
+                from: w.get_plan_from().to_string(),
+                until: w.get_plan_until().to_string(),
+                summary: w.get_plan_summary().to_string(),
+                synopsis: w.get_plan_synopsis().to_string(),
+                status: w.get_plan_status().to_string(),
+                threads: ids(w.get_plan_threads()),
+                facts_to_establish: ids(w.get_plan_establish()),
+                facts_to_plant: ids(w.get_plan_plant()),
+            };
+            let result = app.workspace.borrow_mut().save_plan_node(&input);
+            if app.plan_done(result) {
+                // Back to a new-node form; a refusal keeps what was typed.
+                clear_plan_form(&app.window);
+                app.sync();
+            }
+        })
+    });
+    w.on_new_plan_node(|| {
+        with_app(|app| {
+            clear_plan_form(&app.window);
+            app.sync();
+        })
+    });
+    w.on_edit_plan_node(|id| {
+        with_app(|app| {
+            let ws = app.workspace.borrow();
+            let Some(node) = ws
+                .plan()
+                .nodes
+                .iter()
+                .find(|n| n.id.as_str() == id.as_str())
+            else {
+                return;
+            };
+            let w = &app.window;
+            let options = |links: &[PlanLink]| -> ModelRc<SelectOption> {
+                let links: Vec<SelectOption> = links
+                    .iter()
+                    .map(|l| SelectOption {
+                        value: l.id.as_str().into(),
+                        label: l.label.as_str().into(),
+                        enabled: true,
+                    })
+                    .collect();
+                ModelRc::new(VecModel::from(links))
+            };
+            w.set_plan_id(id.clone());
+            w.set_plan_label(node.label.as_str().into());
+            w.set_plan_parent(node.parent.as_deref().unwrap_or_default().into());
+            w.set_plan_from(node.from.as_str().into());
+            w.set_plan_until(node.until.as_deref().unwrap_or_default().into());
+            w.set_plan_status(node.status.as_str().into());
+            w.set_plan_summary(node.summary.as_str().into());
+            w.set_plan_synopsis(node.synopsis.as_deref().unwrap_or_default().into());
+            w.set_plan_threads(options(&node.threads));
+            w.set_plan_establish(options(&node.facts_to_establish));
+            w.set_plan_plant(options(&node.facts_to_plant));
+            w.set_announce(format!("Editing {}", node.label).into());
+            drop(ws);
+            app.sync();
+        })
+    });
+    w.on_add_plan_link(|kind, id| {
+        with_app(|app| {
+            let w = &app.window;
+            let (current, choices) = match kind.as_str() {
+                "thread" => (w.get_plan_threads(), w.get_thread_options()),
+                "establish" => (w.get_plan_establish(), w.get_fact_options()),
+                _ => (w.get_plan_plant(), w.get_fact_options()),
+            };
+            let mut links: Vec<SelectOption> = current.iter().collect();
+            if links.iter().any(|l| l.value == id) {
+                return;
+            }
+            let Some(option) = choices.iter().find(|o| o.value == id) else {
+                return;
+            };
+            w.set_announce(format!("Added {}", option.label).into());
+            links.push(option);
+            set_plan_links(w, &kind, links);
+        })
+    });
+    w.on_remove_plan_link(|kind, id| {
+        with_app(|app| {
+            let w = &app.window;
+            let current = match kind.as_str() {
+                "thread" => w.get_plan_threads(),
+                "establish" => w.get_plan_establish(),
+                _ => w.get_plan_plant(),
+            };
+            let links: Vec<SelectOption> = current.iter().filter(|l| l.value != id).collect();
+            set_plan_links(w, &kind, links);
         })
     });
 
@@ -1904,6 +2130,64 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 /// An empty new-fact form. The subject and the two positions stay, so a
 /// run of facts about one entity at one place is quick to enter.
+/// A plan node's span, status and what it carries, in words.
+fn plan_detail(node: &PlanNodeRow) -> String {
+    let span = match &node.until {
+        Some(until) => format!("{} to {until}", node.from),
+        None => format!("from {}, open-ended", node.from),
+    };
+    let mut detail = format!("{span} · {}", node.status);
+    let links = plan_links(node);
+    if !links.is_empty() {
+        detail.push_str(&format!(" · {links}"));
+    }
+    detail
+}
+
+/// "threads: …; establishes: …; plants: …", leaving out what is empty.
+fn plan_links(node: &PlanNodeRow) -> String {
+    let names = |links: &[PlanLink]| -> String {
+        links
+            .iter()
+            .map(|l| l.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut parts = Vec::new();
+    if !node.threads.is_empty() {
+        parts.push(format!("threads: {}", names(&node.threads)));
+    }
+    if !node.facts_to_establish.is_empty() {
+        parts.push(format!("establishes: {}", names(&node.facts_to_establish)));
+    }
+    if !node.facts_to_plant.is_empty() {
+        parts.push(format!("plants: {}", names(&node.facts_to_plant)));
+    }
+    parts.join("; ")
+}
+
+fn set_plan_links(w: &AppWindow, kind: &str, links: Vec<SelectOption>) {
+    let model = ModelRc::new(VecModel::from(links));
+    match kind {
+        "thread" => w.set_plan_threads(model),
+        "establish" => w.set_plan_establish(model),
+        _ => w.set_plan_plant(model),
+    }
+}
+
+fn clear_plan_form(w: &AppWindow) {
+    let empty = || ModelRc::new(VecModel::from(Vec::<SelectOption>::new()));
+    w.set_plan_id(SharedString::default());
+    w.set_plan_label(SharedString::default());
+    w.set_plan_until(SharedString::default());
+    w.set_plan_status("planned".into());
+    w.set_plan_summary(SharedString::default());
+    w.set_plan_synopsis(SharedString::default());
+    w.set_plan_threads(empty());
+    w.set_plan_establish(empty());
+    w.set_plan_plant(empty());
+}
+
 fn clear_fact_form(w: &AppWindow) {
     w.set_fact_id(SharedString::default());
     w.set_fact_predicate(SharedString::default());

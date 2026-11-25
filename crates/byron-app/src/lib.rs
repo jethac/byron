@@ -22,6 +22,7 @@ pub mod actions;
 mod actions_checks;
 mod actions_markers;
 mod actions_notebook;
+mod actions_plan;
 mod actions_project;
 mod actions_threads;
 pub mod divergences;
