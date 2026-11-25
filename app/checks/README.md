@@ -81,9 +81,34 @@ it, and a menu button.
 $env:UI_HARNESS_LANE = 'byron'
 & <jethaforge>\tools\ui-harness\Test-Nvda.ps1 `
     -Exe D:\build-cache\byron-slint-target\debug\byron-studio.exe `
-    -Arguments @('--open', 'D:\build\byron-harness\st\selftest.byron', '--scene', 'Arrival', '--journal', 'D:\build\byron-harness\nvda-journal') `
+    -Arguments @('--open', 'D:\build\byron-harness\st\moved.byron', '--scene', 'Bridge', '--journal', 'D:\build\byron-harness\nvda-journal') `
     -Steps app\checks\byron-nvda.psd1 -WorkDirectory D:\build\byron-harness\nvda -ReportPath D:\build\byron-harness\nvda.txt
 ```
+
+The NVDA steps open `moved.byron`, the project the self-test ends on: it is
+the one with threads and a shared scene, so Story Lines has beats to read.
+From Git Bash, clear `PSModulePath` (`PSModulePath= powershell ...`), or the
+harness cannot load `Import-PowerShellDataFile`.
+
+Last run: 2026-11-26, a quiet machine (the Housecat lane paused, no builds),
+release build of Byron main `ecb5e13`, harness from jethaForge main `9ba4f5f`:
+
+| Check | Result |
+|---|---|
+| IME `Scene text`, Google Japanese Input | 23 passed, 0 failed |
+| IME `Scene text`, Microsoft's IME | 18 passed, 0 failed |
+| IME `New note` (`--panel notebook`), Google | 15 passed, 0 failed |
+| IME `New note`, Microsoft | 12 passed, 0 failed |
+| NVDA, with Story Lines and its second window | 62 passed, 0 failed |
+
+Story Lines' own window (B-49) passes the harness's foreground guard as it
+is: the guard checks that the foreground window belongs to the app's
+process, and the new window takes the foreground when it opens. In it the
+map says "Story Lines, list" and its beat, arrows read beats, and Alt+F4
+returns to the main window ("Story Lines is back in the main window only").
+The first runs failed four Story Lines steps on the test data, not the app:
+`selftest.byron` has no threads, and the steps expected the word "Chapter"
+where Byron's labels say "ch 1".
 
 Everything NVDA said is in `<WorkDirectory>\speech.txt`. The run adds an
 idea called "Lamp" and a note "Tide" to the scratch project; running it
