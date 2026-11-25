@@ -16,11 +16,10 @@
 //! Linux only: the suite is about the Secret Service backend and pins a
 //! Linux-only keyring type. Windows uses the Credential Manager and macOS
 //! the Keychain, neither of which has a session-only fallback to rule out.
+//! Moved unchanged from the removed Tauri crate.
 #![cfg(target_os = "linux")]
 
-use byron_lib::provider_commands;
-
-use provider_commands::{KeyStore, OsKeyStore};
+use byron_app::provider::{KeyStore, OsKeyStore};
 use serde_json::{json, Value};
 
 /// Compile-time pin: the default keyring backend must be the DBus Secret

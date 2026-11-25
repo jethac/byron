@@ -1,7 +1,7 @@
 //! The workspace model: the open project's snapshot and the Desk's editor
 //! state, as plain Rust a shell binds its widgets to.
 //!
-//! This is the native replacement for the React app's `projectStore` and
+//! This is the native replacement for the former React app's `projectStore` and
 //! `editorStore`. The rules are the same ones those stores enforced:
 //!
 //! * The draft is authoritative until a save succeeds. A failed save keeps
@@ -2114,6 +2114,16 @@ impl Workspace {
         self.desk.journal_error = result.err();
     }
 
+    /// Whether the offered draft was typed on a saved text that has changed
+    /// since: restoring it would replace a newer save. The shell warns, and
+    /// restore stays the author's choice.
+    pub fn recovery_base_changed(&self) -> bool {
+        self.desk
+            .recovery
+            .as_ref()
+            .is_some_and(|record| record.base_text != self.desk.saved_text)
+    }
+
     /// Apply the offered recovered draft. The editor stays dirty until the
     /// author saves; the journal keeps the entry.
     pub fn restore_recovery(&mut self) {
@@ -2271,14 +2281,11 @@ impl Workspace {
         let result = self
             .panel_action(
                 "checkpoint_restore",
-                &serde_json::json!({ "id": commit_id, "out": destination.trim() }),
+                &serde_json::json!({ "id": commit_id, "out": destination }),
             )
             .map_err(refused_text)
             .and_then(|done| {
-                let path = done["path"]
-                    .as_str()
-                    .unwrap_or(destination.trim())
-                    .to_string();
+                let path = done["path"].as_str().unwrap_or(destination).to_string();
                 session::open_series(path, &self.studio)
             });
         match result {
@@ -2744,10 +2751,7 @@ impl Workspace {
             return Err("No project open".to_string());
         }
         // The `returns_import` action; it saves the Desk first.
-        match self.panel_action(
-            "returns_import",
-            &serde_json::json!({ "path": file.trim() }),
-        ) {
+        match self.panel_action("returns_import", &serde_json::json!({ "path": file })) {
             Ok(done) => {
                 let count = |key: &str| done[key].as_u64().unwrap_or(0) as usize;
                 self.returns.imported =

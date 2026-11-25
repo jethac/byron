@@ -43,7 +43,7 @@ tools_frontend_slint::thread_map!(AppWindow);
 tools_frontend_slint::thread_map!(MapWindow);
 
 /// How long typing must pause before the draft is journaled. The same
-/// interval the React editor used.
+/// interval the former React editor used.
 const JOURNAL_DEBOUNCE: Duration = Duration::from_millis(300);
 
 pub struct App {
@@ -172,7 +172,7 @@ impl App {
             desk.recovery
                 .as_ref()
                 .map(|record| {
-                    let conflict = if record.base_text != desk.saved_text {
+                    let conflict = if ws.recovery_base_changed() {
                         " The saved scene has changed since this draft was typed; compare before you restore."
                     } else {
                         ""
@@ -2961,7 +2961,7 @@ fn set_plan_links(w: &AppWindow, kind: &str, links: Vec<SelectOption>) {
     }
 }
 
-/// Where Byron keeps its machine settings: the folder the Tauri build used
+/// Where Byron keeps its machine settings: the folder the former Tauri build used
 /// (`com.jethac.byron` under the platform's config folder).
 fn settings_dir() -> std::path::PathBuf {
     let base = if cfg!(windows) {

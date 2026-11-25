@@ -2,6 +2,9 @@
 
 GOAL step 2. This file is the checklist: what is built, what each of the
 435 frontend tests maps to, and what the Slint shell does not give us.
+The port is finished: the React frontend and the Tauri crate were deleted
+on 2026-11-26. The audit of every test that went with them is in the PR
+that removed them; the tables below are kept as the record.
 `docs/goal-status.md` has the dated evidence.
 
 ## Shape of the port
@@ -9,9 +12,8 @@ GOAL step 2. This file is the checklist: what is built, what each of the
 ```
 crates/byron-core, byron-formats, byron-studio, …   domain (unchanged)
 crates/byron-app                                    application services and UI state, no shell
-    session, provider, recovery, translator_returns, divergences   moved out of src-tauri
+    session, provider, recovery, translator_returns, divergences   moved out of the former src-tauri
     workspace                                       the snapshot and the Desk state machine
-src-tauri                                           50 one-line adapters over byron-app (to be deleted)
 app/                                                the Slint app; its own Cargo workspace
     ui/app.slint                                    layout and bindings only
     src/main.rs                                     callbacks call the workspace, then sync the window
@@ -28,12 +30,12 @@ Three rules hold it together.
    it of itself for the same reason: the library crates and their gates do
    not pull in the UI stack. Build it with
    `cargo build --manifest-path app/Cargo.toml`.
-3. **The Tauri crate stays until parity.** Its 66 integration tests now run
-   against `byron-app` through the adapters, so they keep pinning the
-   services while the UI is rebuilt.
+3. **The Tauri crate stayed until parity.** Its integration tests ran
+   against `byron-app` through one-line adapters while the UI was rebuilt.
+   It was deleted on 2026-11-26, with every test whose behaviour still
+   exists ported to `byron-app` tests or the self-test.
 
-Pins: jethaForge `b5d03a5` (branch `slint/text-tools`, jethaForge PR #66,
-not merged yet) and the `jethac/slint` fork at `f40541c`. Both are in
+Pins: jethaForge `d002950` and the `jethac/slint` fork at `688a805`. Both are in
 `app/Cargo.toml`; the Slint revision and feature list must match the ones
 in jethaForge's `crates/tools-frontend-slint/Cargo.toml`.
 

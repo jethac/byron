@@ -2264,6 +2264,139 @@ fn the_plan_has_spans_summaries_and_links_and_covers_the_desk() {
     assert!(is_error && refused["next"].as_str().unwrap().contains("author"));
 }
 
+/// The former React app's `planContext` tests "excludes a node at its end
+/// (half-open span)", "an open-ended node covers every later position" and
+/// "breaks ties by the greatest id".
+#[test]
+fn plan_context_is_half_open_and_breaks_ties_by_greatest_id() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    let save = |label: &str, from: &str, until: Option<&str>, key: &str| {
+        let mut args = json!({"label": label, "from": from, "request_key": key});
+        if let Some(until) = until {
+            args["until"] = json!(until);
+        }
+        author_tool(&session, "plan_save", args)["node"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    save("Ends where it is asked", "1.2.1", Some("1.3.1"), "ends");
+    save("Starts later", "1.4.1", None, "later");
+    save("Open-ended", "1.1.1", None, "open");
+    let twin_a = save("Twin", "1.3.1", Some("1.3.5"), "twin-a");
+    let twin_b = save("Twin", "1.3.1", Some("1.3.5"), "twin-b");
+    assert_ne!(twin_a, twin_b);
+
+    let labels_at = |at: &str| -> Vec<(String, String)> {
+        author_tool(&session, "plan_context", json!({"at": at}))["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| {
+                (
+                    n["label"].as_str().unwrap().to_string(),
+                    n["id"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let here = labels_at("1.3.1");
+    let names: Vec<&str> = here.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(
+        names,
+        ["Twin", "Twin", "Plan of chapter 03", "Open-ended"],
+        "the node ending at 1.3.1 and the one starting later are left out"
+    );
+    let (greater, lesser) = if twin_a > twin_b {
+        (twin_a, twin_b)
+    } else {
+        (twin_b, twin_a)
+    };
+    assert_eq!((here[0].1.clone(), here[1].1.clone()), (greater, lesser));
+
+    // The open-ended node covers every later position.
+    let late = labels_at("1.12.1");
+    assert!(
+        late.iter().any(|(label, _)| label == "Open-ended"),
+        "{late:?}"
+    );
+    assert!(
+        late.iter().any(|(label, _)| label == "Starts later"),
+        "{late:?}"
+    );
+}
+
+/// The former React app's `threadLifecycle` test "marks dropped without
+/// discarding a recorded payoff". A reader still never sees the payoff of a
+/// thread that is not paid.
+#[test]
+fn dropping_a_paid_thread_keeps_its_recorded_payoff() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    author_tool(
+        &session,
+        "thread_idea_add",
+        json!({"title": "The keeper knows"}),
+    );
+    author_tool(
+        &session,
+        "thread_promote",
+        json!({"thread": "The keeper knows", "opened_at": "1.1.1"}),
+    );
+    author_tool(
+        &session,
+        "thread_pay",
+        json!({"thread": "The keeper knows", "paid_at": "1.4.1"}),
+    );
+    let dropped = author_tool(
+        &session,
+        "thread_drop",
+        json!({"thread": "The keeper knows"}),
+    );
+    assert_eq!(dropped["thread"]["status"], "dropped");
+    assert_eq!(dropped["thread"]["paid_at"], "1.4.1");
+    let listed = author_tool(&session, "thread_list", json!({}));
+    assert_eq!(listed["threads"][0]["paid_at"], "1.4.1");
+
+    let (seen, is_error) = tool(&reader(&path, 9), "thread_list", json!({}));
+    assert!(!is_error, "{seen}");
+    for thread in seen["threads"].as_array().unwrap() {
+        assert_eq!(thread["paid_at"], Value::Null, "{seen}");
+    }
+}
+
+/// The removed Tauri test `exact_file_path_bytes_are_preserved_and_empty_args_refuse`
+/// (issue #98): a path keeps leading and trailing spaces, which are legal in
+/// a file name, and a path of only whitespace is refused.
+#[test]
+fn path_arguments_keep_their_exact_bytes_and_blank_ones_refuse() {
+    let (dir, path) = series();
+    let session = author(&path);
+    // A leading space: Windows drops trailing ones from every file name.
+    let out = dir.path().join(" kit with a leading space");
+    let done = author_tool(
+        &session,
+        "kit_export",
+        json!({"through_chapter": 3, "out": out.to_str().unwrap()}),
+    );
+    assert_eq!(done["changed"], json!(true), "{done}");
+    assert!(out.is_dir(), "the folder is created with its exact name");
+    assert!(!dir.path().join("kit with a leading space").exists());
+
+    for (name, arguments) in [
+        ("kit_export", json!({"through_chapter": 3, "out": "   "})),
+        ("returns_import", json!({"path": " 	 "})),
+        ("publish", json!({"format": "markdown", "out": "  "})),
+    ] {
+        let (refused, is_error) = tool(&session, name, arguments.clone());
+        assert!(
+            is_error && refused["next"].is_string(),
+            "{name} {arguments}: {refused}"
+        );
+    }
+}
+
 // ---- B-34: voice phases -----------------------------------------------------
 
 #[test]

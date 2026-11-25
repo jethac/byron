@@ -9,42 +9,51 @@
 ## 1. Architecture overview
 
 ```
-TAURI SHELL (native windows via jethaForge host plugin)
-├── FRONTEND (React 19 + TypeScript, jethaForge WorkspaceShell)
-│   ├── panels/     Desk, Map, Canon, Ledger, Queue, Kits, Providers — registered panel IDs
-│   ├── actions/    one action catalog shared by menus, palette, and hotbox
-│   ├── stores/     project, editor, canon, scope, checker, providers (Zustand + React Query)
-│   └── lib/api.ts  Tauri IPC bindings
-│
-└── RUST BACKEND (Tokio)
-    ├── commands/   Tauri IPC handlers, thin
-    ├── byron-core  model, store, scope compiler, retrieval, checker
-    ├── byron-providers  provider trait, role router, prompt assembler
-    ├── byron-formats    canon format, kits, manuscript import/export
-    ├── byron-git        libgit2 checkpoints (shared lineage with Housecat)
-    └── byron-embed      EmbeddingGemma via ONNX, query-side encoding
+SLINT DESKTOP APP (app/, binary byron-studio, on jethaForge's Slint shell)
+├── ui/app.slint      the window: Desk, Map, Canon, Ledger, Check, Story Lines, Kits, Settings...
+├── src/main.rs       glue: binds widgets to the model, registers commands and shortcuts
+└── src/selftest.rs   every user journey driven on the real window
+        │  calls
+        ▼
+byron-app (no UI)
+├── workspace         the Desk's editor state machine and every panel's model
+├── actions*          the action registry: palette, `byron do`, and the MCP server are generated from it
+├── session, recovery, provider, settings, prefs, divergences, translator_returns
+        │
+        ▼
+byron-studio, byron-core, byron-formats, byron-git, byron-providers, byron-embed
 ```
 
-Everything below the IPC layer is a library crate with no Tauri dependency.
+Everything below the window is a library crate with no UI dependency. A panel
+calls the registry's actions (through `Workspace::panel_action`), so a panel,
+the palette, the command line and an agent over MCP run one code path. The
+React and Tauri desktop that preceded the Slint app was removed on 2026-11-26.
 
 ### 1.0 jethaForge
 
-Byron is built on [jethaForge](https://github.com/splatterfacegames/jethaforge) (`@jethac/tools-frontend-stack` on npm, `tools-frontend-host-tauri` on Cargo), the same way Housecat is. jethaForge owns the workbench: shell, docking, tabs, floating and native windows, saved layouts, palette, menus, settings screen, theme tokens, and the shared controls (Button, Input, Select, Modal, toast). Byron supplies panel registrations, the action catalog, setting definitions, and everything domain-specific.
-
-What Byron takes, matching Housecat's adoption:
-
-- `WorkspaceShell` with the seven surfaces registered as stable panel IDs. Desk and Map are the two an author will want in separate native windows, which the host plugin provides.
-- Shared controls and theme tokens; no copied token table.
-- `createTauriWindowHost`, `createOwnerSession`, `createHandoffGuard`, `createPendingWrites`, `createEditAuthority` for editing across native windows. Byron's project authority is the SQLite store; the Desk's scene text is the document that must be frozen and flushed before a panel transfers.
-- `SettingsScreen.extensionSections` for provider bindings, with keys staying in the OS keychain.
+Byron is built on [jethaForge](https://github.com/splatterfacegames/jethaforge)'s
+Slint shell (`tools-frontend-slint`, pinned by commit in `app/Cargo.toml`, with
+the jethac/slint fork revision it is built against), the same way Housecat is.
+jethaForge owns the workbench: `WorkspaceShell` (header, menus, the Ctrl+K
+command palette, toasts, settings screen), the shared controls (Button,
+TextField, Select, Modal, ProseEditor with marks, find and replace, spell
+checking), `ThreadMap` and `ThreadGrid` for Story Lines, theme tokens, and
+`windows::monitors` and `point_on_other_monitor` for a second screen. Byron
+supplies the panels, the commands, and everything domain-specific. The real-input
+checks (Japanese IME, NVDA) use jethaForge's `tools/ui-harness`.
 
 What Byron does not take:
 
-- **FlatBuffers contracts for the canon format.** The `.byron` folder stays JSONL, YAML, and Markdown because it is git-tracked and read by humans and by Housecat. Housecat likewise does not use the contracts crate in its own source. If Tauri IPC ever needs binary records, that is an internal decision that does not touch the interchange format.
-- **`tools-frontend-store`.** It stores opaque bytes; Byron's canon needs queryable tables and FTS5. Its job and attempt machinery may become the right home for backfill and embedding runs later, and that is noted on the relevant issues rather than decided here.
-- **Viewports.** Nothing in Byron is 2D or 3D geometry. The Map is a tree, drawn as an ordinary panel.
+- **FlatBuffers contracts for the canon format.** The `.byron` folder stays
+  JSONL, YAML, and Markdown because it is git-tracked and read by humans and by
+  Housecat.
+- **`tools-frontend-store`.** It stores opaque bytes; Byron's canon needs
+  queryable tables and FTS5.
+- **Viewports.** Nothing in Byron is 2D or 3D geometry.
 
-Dependency pinning follows jethaForge's adoption doc: the same immutable commit in `package.json` and `Cargo.toml`, lockfiles committed, CI reading the private library through a dedicated read-only deploy key, as Housecat does. A `byron` CLI binary exercises the same crates for import, export, check, and leak tests, and is the M0 deliverable.
+No npm package and no React are used; `@jethac/tools-frontend-stack` is not a
+dependency. A `byron` CLI binary exercises the same crates and the same action
+registry for import, export, check and leak tests.
 
 ### 1.1 Data flow: author writes a paragraph
 
@@ -83,7 +92,7 @@ Byron and Housecat are separate applications with a shared workspace of crates. 
 | `vcs` | shared | libgit2 wrapper: checkpoint, branch, diff, log. |
 | `sqlite-plumbing` | shared | connection pool, migrations, FTS5 helpers. |
 | `byron-core`, `byron-formats`, `byron-embed` | Byron | |
-| jethaForge (`@jethac/tools-frontend-stack`, `tools-frontend-host-tauri`) | upstream, git-pinned | Workbench shell, controls, native windows, owner session. Consumed, never vendored. See 1.0. |
+| jethaForge (`tools-frontend-slint`) | upstream, git-pinned | Workbench shell, controls, native windows. Consumed, never vendored. See 1.0. |
 | `housecat-core` (TM, fuzzy, segment QA) | Housecat | Reads Byron kits via `byron-formats`. |
 
 **Decision (2026-09-19):** Byron vendors copies of Housecat's provider and git crates from the start. No shared workspace, no extraction task. The two copies are reconciled by hand before M3, when the kit import lands in Housecat. If they have diverged usefully by then, that is information about what a shared crate should look like; if not, extraction is cheap.
@@ -467,7 +476,7 @@ Local providers are not a fallback; they are the expected drafter for several ge
 
 There is no content-policy layer. The author chooses a provider per role and sees every item in the itemised context, with the provider named, before any call. That is the control; a rating ladder on scenes would be hand-maintained metadata for a problem the provider choice already solves.
 
-Keys live in the OS keychain via Tauri's stronghold or keyring plugin, never in the project folder.
+Keys live in the OS keychain (the `keyring` crate, service `byron`), never in the project folder.
 
 ### 7.1 Ask
 

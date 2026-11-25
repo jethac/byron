@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Byron's pinned shared-stack dependency (@jethac/tools-frontend-stack and
-# tools-frontend-host-tauri) comes from the private splatterfacegames/jethaforge
-# repository. Scope the credential to that repository, never to all GitHub
+# Byron's pinned shared-stack dependency (tools-frontend-slint, in app/Cargo.toml)
+# comes from the private splatterfacegames/jethaforge repository. Scope the credential to that repository, never to all GitHub
 # downloads. Mirrors Housecat's configure-shared-stack-auth.sh pattern.
 
 if [[ -n "${BYRON_SHARED_STACK_READ_TOKEN:-}" ]]; then

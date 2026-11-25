@@ -3,7 +3,31 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-25 (every Byron Ship journey passes; IME and NVDA reruns owed).
+Last updated: 2026-11-26 (React and Tauri removed; IME and NVDA reruns done).
+
+**State at 2026-11-26.** The React frontend (`src/`, 41 test files, 421
+test cases) and the Tauri crate (`src-tauri/`, 69 tests) are deleted, with
+`package.json`, the Vite, ESLint and TypeScript configs, and the CI
+`frontend` job. Byron's only desktop is the Slint app in `app/`, and
+neither the app nor CI installs Node or `@jethac/tools-frontend-stack`.
+Every disappearing test was audited (the table is in the removal PR):
+220 frontend tests were already carried by Rust tests or the self-test,
+148 tested only the React or IPC boundary, and 41 tested model assistance
+(ask, critique, extract), which the Slint app does not offer yet. The gaps
+were ported to `byron-app` tests: `provider_service.rs` (36 of the 37
+provider tests, through a direct dispatcher instead of Tauri's IPC mock),
+`keychain_persistence.rs` (Linux), and new Workspace, action and settings
+tests. Two rules the Slint port had quietly reversed are restored: a path
+argument keeps its exact bytes (issue #98), and dropping a thread keeps its
+recorded payoff. The unused `byron_app::translator_returns` and
+`byron_app::divergences` modules (Tauri command bodies) are deleted; the
+registry actions cover both.
+
+**Quiet window, 2026-11-26** (release build of main `ecb5e13`, harness lock
+and foreground guard): IME on the scene editor, Google 23/0 and Microsoft
+18/0; on a panel field (New note), 15/0 and 12/0. NVDA 62/0, including
+Story Lines and its own window; the foreground guard accepts the second
+window as it is (it checks the foreground process). Step fixes: #129.
 
 **State at 2026-11-25, end of the fourth agent's run.** Main is `d0fe2ae`
 (#126 Story Lines, two screens, launch memory, X-04 Byron test; #127 older
@@ -12,15 +36,12 @@ panels onto actions, B-13 recovered drafts). Every Byron Ship journey in
 on Windows and Linux CI: 38 of 38 journeys, 56 of 56 steps (Linux runs
 45555383660, 45557428976). The journey list was updated and pushed
 (writing `f0759f1`, deployed). A Windows release build of main (`byron`
-and `byron-studio`, `D:uild-cache\*elease`) passes the self-test:
+and `byron-studio`, `D:uild-cache\*
+elease`) passes the self-test:
 38 of 38, 56 of 56.
 
-- **Owed:** the real IME checks (Google and Microsoft) and the NVDA run
-  on the jethaForge `d002950` pin and the new panels. Deferred because
-  the machine was busy with the Housecat lane's builds. Story Lines NVDA
-  steps are in `app/checks/byron-nvda.psd1` but have not been run yet. The
-  Story Lines window (B-49) is a second window of the app; whether the
-  harness's foreground guard accepts it is not known.
+- **Done 2026-11-26:** the IME and NVDA reruns owed here (see the top
+  of this file).
 - **Not built (no Ship journey needs it):** drag-to-dock; deleting facts,
   markers, notes, names and plan nodes; rule toggles and Apply fix; card
   import for voice phases; a Housecat-side X-04 test (Housecat's).

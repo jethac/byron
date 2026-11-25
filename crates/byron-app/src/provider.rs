@@ -867,7 +867,7 @@ impl ProviderService {
     }
 }
 
-/// Tauri-managed provider assistance state.
+/// The shell's provider assistance state.
 pub struct ProviderState(pub Arc<ProviderService>);
 
 impl ProviderState {

@@ -242,6 +242,15 @@ pub(crate) fn text<'a>(args: &'a Map<String, Value>, name: &str) -> Option<&'a s
         .filter(|s| !s.is_empty())
 }
 
+/// A path argument, byte for byte. Leading and trailing spaces are legal in
+/// a file name, so a path is never trimmed (issue #98); a value of only
+/// whitespace counts as absent.
+pub(crate) fn path_text<'a>(args: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
+    args.get(name)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+}
+
 // ------------------------------------------------------------------ reads
 
 fn project_status(session: &AgentSession, _: &Map<String, Value>, _: bool) -> ActionResult {
@@ -604,7 +613,7 @@ fn kit_export(session: &AgentSession, args: &Map<String, Value>, dry_run: bool) 
     if dry_run {
         return Ok(json!({ "dry_run": true, "changed": false, "would_export": preview }));
     }
-    let out = text(args, "out").ok_or_else(|| {
+    let out = path_text(args, "out").ok_or_else(|| {
         ActionError::new(
             "`out` is required to export.",
             "Call again with `out` set to a folder that does not exist yet, or with `dry_run` to see what the kit would hold.",
