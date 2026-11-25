@@ -3,7 +3,28 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-25 (Story Lines and two screens; launch memory).
+Last updated: 2026-11-25 (every Byron Ship journey passes; IME and NVDA reruns owed).
+
+**State at 2026-11-25, end of the fourth agent's run.** Main is `d0fe2ae`
+(#126 Story Lines, two screens, launch memory, X-04 Byron test; #127 older
+panels onto actions, B-13 recovered drafts). Every Byron Ship journey in
+`B:\dev\web\writing\data\journeys.mjs` has a self-test step and passes
+on Windows and Linux CI: 38 of 38 journeys, 56 of 56 steps (Linux runs
+45555383660, 45557428976). The journey list was updated and pushed
+(writing `f0759f1`, deployed). A Windows release build of main (`byron`
+and `byron-studio`, `D:uild-cache\*elease`) passes the self-test:
+38 of 38, 56 of 56.
+
+- **Owed:** the real IME checks (Google and Microsoft) and the NVDA run
+  on the jethaForge `d002950` pin and the new panels. Deferred because
+  the machine was busy with the Housecat lane's builds. Story Lines NVDA
+  steps are in `app/checks/byron-nvda.psd1` but have not been run yet. The
+  Story Lines window (B-49) is a second window of the app; whether the
+  harness's foreground guard accepts it is not known.
+- **Not built (no Ship journey needs it):** drag-to-dock; deleting facts,
+  markers, notes, names and plan nodes; rule toggles and Apply fix; card
+  import for voice phases; a Housecat-side X-04 test (Housecat's).
+
 
 ## Resume here
 

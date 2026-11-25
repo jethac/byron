@@ -106,6 +106,9 @@ Last run: 2026-11-24, Windows 11, harness from jethaForge main `50e535a`:
 Text fields say their names ("New idea"); on `085e26f` they were read as
 "edit, blank", which jethaForge fixed in `86fa16e`.
 
+Story Lines steps (Ctrl+0, Right, Down, Enter opens the scene) were
+added on 2026-11-25 and have not been run yet: the machine was busy.
+
 Seen and not fixed: Tab from the notebook's field, when "Keep note" is
 disabled and there are no notes, lands on a stop NVDA reads as the window
 ("Byron, window"). Shift+Tab comes back.

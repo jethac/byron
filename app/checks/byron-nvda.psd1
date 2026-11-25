@@ -48,6 +48,13 @@
 
         # Back to writing.
         @{ Name = 'Ctrl+1 returns to the Desk and the editor'; Press = 'ctrl+1'; Expect = 'Desk', 'Scene text', 'edit' }
+
+        # Story Lines (B-33): the map has the focus, arrows read the beats
+        # in story words, and Enter opens the scene on the Desk.
+        @{ Name = 'Ctrl+0 announces Story Lines with its counts'; Press = 'ctrl+0'; Expect = 'Story Lines', 'threads' }
+        @{ Name = 'Right reads the next beat on the thread'; Press = 'right'; Expect = 'Chapter' }
+        @{ Name = 'the map uses story words only'; Press = 'down'; Absent = 'station', 'track', 'railway' }
+        @{ Name = 'Enter opens the beat''s scene on the Desk and says so'; Press = 'enter'; Expect = 'Opened', 'on the Desk' }
         @{ Name = 'a menu button is announced'; Focus = 'Actions'; Expect = 'Actions', 'button' }
     )
 }
