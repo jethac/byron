@@ -85,6 +85,13 @@ export struct LedgerRow {
     overdue: bool,
 }
 
+/// An entity a thread may concern, ticked when it does.
+export struct ThreadEntityRow {
+    id: string,
+    name: string,
+    on: bool,
+}
+
 /// One finding of the continuity check.
 export struct FindingView {
     id: string,
@@ -347,6 +354,15 @@ export component AppWindow inherits WorkspaceShell {
     callback drop-thread(id: string);
     callback reopen-thread(id: string);
     callback select-thread(id: string);
+    // The selected thread's edit form, filled when it is selected.
+    in-out property <string> thread-edit-title;
+    in-out property <string> thread-edit-notes;
+    in-out property <string> thread-edit-opened;
+    in-out property <string> thread-edit-gap;
+    in-out property <bool> thread-edit-load-bearing;
+    in property <[ThreadEntityRow]> thread-edit-entities;
+    callback toggle-thread-entity(id: string, on: bool);
+    callback save-thread-edit();
 
     // ---- the continuity check (B-35)
     in property <[FindingView]> findings;
@@ -1731,6 +1747,36 @@ export component AppWindow inherits WorkspaceShell {
                     spacing: 8px;
                     alignment: end;
                     Button { text: "Reopen"; variant: ButtonVariant.outline; clicked => { root.reopen-thread(root.ledger-selected); } }
+                }
+                // Editing the selected idea or thread: what it is, and who
+                // it concerns. Its status changes only with the buttons above.
+                if root.ledger-selected != "": VerticalLayout {
+                    spacing: 6px;
+                    Label { text: "Edit the selected " + (root.ledger-selected-status == "idea" ? "idea" : "thread"); font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        TextField { horizontal-stretch: 1; label: "Title"; text <=> root.thread-edit-title; }
+                        TextField { horizontal-stretch: 1; label: "Notes (yours alone)"; text <=> root.thread-edit-notes; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.ledger-selected-status != "idea": TextField { label: "Opens at (book.chapter.scene)"; text <=> root.thread-edit-opened; }
+                        TextField { label: "Overdue after this many quiet chapters (empty: never)"; text <=> root.thread-edit-gap; input-type: InputType.number; }
+                        VerticalLayout { alignment: end; Checkbox { label: "The plot rests on it"; checked <=> root.thread-edit-load-bearing; } }
+                    }
+                    if root.thread-edit-entities.length > 0: Label { text: "Who it concerns"; font-size: 12px; color: Theme.color.text-muted; }
+                    if root.thread-edit-entities.length > 0: HorizontalLayout {
+                        spacing: 12px;
+                        for entity in root.thread-edit-entities: Checkbox {
+                            label: entity.name;
+                            checked: entity.on;
+                            toggled(on) => { root.toggle-thread-entity(entity.id, on); }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Button { text: "Save changes"; enabled: root.thread-edit-title != ""; clicked => { root.save-thread-edit(); } }
+                    }
                 }
             }
             Rectangle { height: 1px; background: Theme.color.border; }

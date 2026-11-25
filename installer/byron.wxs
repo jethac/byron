@@ -1,0 +1,83 @@
+<!--
+  Byron's Windows installer: a per-user MSI (no administrator rights).
+
+  It installs the desktop app (byron-studio.exe) and the command line and
+  MCP server (byron.exe) into %LOCALAPPDATA%\Programs\Byron, or into
+  INSTALLFOLDER when given (msiexec /i Byron.msi INSTALLFOLDER=...), with a
+  Start menu shortcut.
+
+  It never touches the author's work. Projects are folders the author
+  chooses; settings, preferences and the unsaved-draft journal live in
+  %APPDATA%\com.jethac.byron and the OS data folder, and uninstalling leaves
+  them in place. Provider keys stay in Windows Credential Manager under the
+  service `byron`.
+
+  Built by scripts/build-msi.sh; see docs/releasing.md.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Byron"
+           Manufacturer="Splatterface Games"
+           Version="$(Version)"
+           UpgradeCode="653fade0-81d2-4b8a-a8a9-22acf226acbb"
+           Scope="perUser"
+           Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Byron is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="ByronIcon" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="ByronIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Remember where it was installed, so an upgrade or an uninstall finds
+         a folder given with INSTALLFOLDER instead of the default. -->
+    <Property Id="REMEMBEREDFOLDER">
+      <RegistrySearch Id="RememberedFolder" Root="HKCU" Key="Software\Splatterface Games\Byron" Name="InstallFolder" Type="raw" />
+    </Property>
+    <!-- Before AppSearch, INSTALLFOLDER is set only when it was given on the
+         command line; GIVENFOLDER records that, so a folder given there wins
+         over the remembered one. -->
+    <SetProperty Id="GIVENFOLDER" Value="[INSTALLFOLDER]" Before="AppSearch" Sequence="both" Condition="INSTALLFOLDER" />
+    <SetDirectory Id="INSTALLFOLDER" Value="[REMEMBEREDFOLDER]" Condition="REMEMBEREDFOLDER AND NOT GIVENFOLDER" Sequence="both" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Byron" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <!-- A per-user component's key path is a registry value under HKCU. -->
+      <Component Id="DesktopApp" Guid="3dbb0d3b-a613-49d1-a467-8a6681d30316">
+        <RegistryValue Root="HKCU" Key="Software\Splatterface Games\Byron" Name="desktop" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Splatterface Games\Byron" Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" />
+        <File Id="StudioExe" Name="byron-studio.exe" Source="$(StudioExe)" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      </Component>
+      <Component Id="CommandLine" Guid="be896af5-35a9-47c6-9a04-309f59815e21">
+        <RegistryValue Root="HKCU" Key="Software\Splatterface Games\Byron" Name="cli" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="CliExe" Name="byron.exe" Source="$(CliExe)" />
+      </Component>
+      <Component Id="Readme" Guid="b404b779-b81d-42e9-a707-5e66751ae096">
+        <RegistryValue Root="HKCU" Key="Software\Splatterface Games\Byron" Name="readme" Type="integer" Value="1" KeyPath="yes" />
+        <File Id="ReadmeFile" Name="README.md" Source="$(ReadmeFile)" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="c1afe750-e202-4fef-a7f4-4b0c16d22702">
+      <RegistryValue Root="HKCU" Key="Software\Splatterface Games\Byron" Name="shortcut" Type="integer" Value="1" KeyPath="yes" />
+      <Shortcut Id="ByronShortcut"
+                Name="Byron"
+                Description="Author studio for serialized fiction"
+                Target="[#StudioExe]"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="ByronIcon" />
+    </Component>
+
+    <Feature Id="Main" Title="Byron">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>
