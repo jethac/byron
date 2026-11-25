@@ -19,6 +19,7 @@
 //! verbatim.
 
 pub mod actions;
+mod actions_assist;
 mod actions_checks;
 mod actions_here;
 mod actions_lines;

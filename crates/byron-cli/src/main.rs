@@ -256,7 +256,10 @@ fn open_session(args: &SessionArgs) -> Result<byron_app::actions::AgentSession> 
         },
         other => anyhow::bail!("unknown scope {other:?} (author | reader | translator)"),
     };
-    byron_app::actions::AgentSession::open(&args.project, scope).map_err(|e| anyhow::anyhow!("{e}"))
+    // The machine's model settings, read only if an assistance action asks.
+    byron_app::actions::AgentSession::open(&args.project, scope)
+        .map(|session| session.with_provider_loader(byron_app::settings::machine_provider))
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// Run a registry action for one of the older command names, as the author.

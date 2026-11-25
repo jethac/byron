@@ -3,10 +3,10 @@
 // This file is layout and bindings only. Every piece of state shown here is
 // owned by `byron_app::workspace::Workspace` in Rust and pushed into the
 // properties below after each callback; nothing is decided in Slint.
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { EditorMark, MarkStyle } from "@jethaforge";
 import { ThreadMap, ThreadGrid, MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene, MapStroke, MapPlace, MapLayout, MapMove, MapSpanStyle, MapBeatKind, MapGridCell, MapNote, MapBand, MapTone } from "@jethaforge";
-import { Theme, WorkspaceShell, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption, Checkbox, ProseEditor, Announcement } from "@jethaforge";
+import { Theme, WorkspaceShell, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption, Checkbox, ProseEditor, Announcement, TextArea } from "@jethaforge";
 // The globals and structs the Rust side drives.
 export { MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene, MapStroke, MapPlace, MapLayout, MapMove, MapSpanStyle, MapBeatKind, MapGridCell, MapNote, MapBand, MapTone }
 export { Theme, EditorMark, MarkStyle, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame } from "@jethaforge";
@@ -83,6 +83,15 @@ export struct LedgerRow {
     attention: string,
     notes: string,
     overdue: bool,
+}
+
+/// One fact a model suggested from a scene.
+export struct AssistSuggestion {
+    index: int,
+    text: string,
+    /// Whether every entity it names is in the project.
+    acceptable: bool,
+    accepted: bool,
 }
 
 /// One finding of the continuity check.
@@ -329,6 +338,34 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> note-draft;
     callback jot-note(body: string);
 
+    // ---- Assist: ask, critique, extract
+    in-out property <string> assist-operation: "ask";
+    in-out property <string> assist-question;
+    in-out property <string> assist-at;
+    in property <string> assist-scene-label;
+    in property <bool> assist-previewed;
+    in property <string> assist-config;
+    in property <[string]> assist-items;
+    in property <string> assist-estimate;
+    in property <string> assist-messages;
+    in property <bool> assist-sending;
+    in property <bool> assist-answered;
+    in-out property <string> assist-response;
+    /// Which answer the scratch text came from, so an edit is not overwritten.
+    in-out property <string> assist-response-for;
+    in property <bool> assist-kept;
+    /// Asks and critiques can be kept; an extraction's suggestions are
+    /// accepted one by one instead.
+    in property <bool> assist-can-keep;
+    in property <[AssistSuggestion]> assist-suggestions;
+    in property <string> assist-error;
+    in property <string> assist-next;
+    callback assist-preview(operation: string, question: string, at: string);
+    callback assist-send();
+    callback assist-cancel();
+    callback assist-keep(text: string);
+    callback assist-accept(index: int);
+
     // ---- the Ledger: ideas and promises
     in property <[LedgerRow]> ledger-rows;
     in property <string> ledger-summary;
@@ -483,7 +520,9 @@ export component AppWindow inherits WorkspaceShell {
     /// after a command from the palette, which puts the focus back where it
     /// was when it closes.
     public function focus-view() {
-        if (root.view == "ledger") {
+        if (root.view == "assist") {
+            assist-keys.focus();
+        } else if (root.view == "ledger") {
             idea-field.focus-input();
         } else if (root.view == "check") {
             run-check-button.focus();
@@ -683,7 +722,7 @@ export component AppWindow inherits WorkspaceShell {
     // a button, the panel a shortcut brought up, and a save.
     Announcement { text: root.announce; }
     Announcement {
-        text: !root.project-open ? "" : root.view == "desk" ? "Desk" : root.view == "checkpoints" ? "Checkpoints" : root.view == "kits" ? "Kits and publishing" : root.view == "canon" ? "Canon" : root.view == "returns" ? "Translator returns" : root.view == "ledger" ? "Ledger, " + root.ledger-summary : root.view == "check" ? "Continuity check, " + root.check-summary : root.view == "lines" ? "Story Lines, " + root.lines-summary : root.view == "settings" ? "Settings" : root.view == "voices" ? "Voice phases, " + root.voice-rows.length : root.view == "map" ? "Map, " + root.plan-rows.length + (root.plan-rows.length == 1 ? " plan node" : " plan nodes") : root.view == "notebook" ? "Notebook, " + root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes") : root.view == "action" ? root.action-title : "";
+        text: !root.project-open ? "" : root.view == "desk" ? "Desk" : root.view == "checkpoints" ? "Checkpoints" : root.view == "kits" ? "Kits and publishing" : root.view == "canon" ? "Canon" : root.view == "returns" ? "Translator returns" : root.view == "ledger" ? "Ledger, " + root.ledger-summary : root.view == "check" ? "Continuity check, " + root.check-summary : root.view == "lines" ? "Story Lines, " + root.lines-summary : root.view == "settings" ? "Settings" : root.view == "voices" ? "Voice phases, " + root.voice-rows.length : root.view == "map" ? "Map, " + root.plan-rows.length + (root.plan-rows.length == 1 ? " plan node" : " plan nodes") : root.view == "notebook" ? "Notebook, " + root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes") : root.view == "assist" ? "Assist" : root.view == "action" ? root.action-title : "";
     }
     Announcement {
         // A successful save is said by its toast; a failed one has no toast.
@@ -1765,6 +1804,78 @@ export component AppWindow inherits WorkspaceShell {
                             Label { text: row.title; overflow: elide; accessible-role: none; }
                             Label { text: row.where + (row.notes == "" ? "" : " · " + row.notes); font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
                             if row.attention != "": Label { text: row.attention; font-size: 10px; color: Theme.color.warning; overflow: elide; accessible-role: none; }
+                        }
+                    }
+                }
+            }
+        }
+        // Assist: ask, critique, extract. Nothing is sent before it is
+        // previewed, and nothing a model returns reaches the manuscript.
+        VerticalLayout {
+            visible: root.view == "assist";
+            PaneTitle {
+                text: "Assist";
+                hint: "Ctrl+Shift+A · Ctrl+1 back to the Desk";
+            }
+            assist-keys := FocusScope { height: 0px; }
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    alignment: start;
+                    padding: 12px;
+                    spacing: 8px;
+                    Paragraph {
+                        text: "Ask a model about the canon, have it critique the scene on the Desk, or have it suggest facts from that scene. You see every item that would be sent, and to whom, before anything is sent. What comes back stays here until you keep it in the notebook or accept a suggested fact; it never reaches the manuscript.";
+                        font-size: 12px;
+                        color: Theme.color.text-muted;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Button { text: "Ask a question"; variant: root.assist-operation == "ask" ? ButtonVariant.primary : ButtonVariant.outline; clicked => { root.assist-operation = "ask"; } }
+                        Button { text: "Critique the scene"; variant: root.assist-operation == "critique" ? ButtonVariant.primary : ButtonVariant.outline; clicked => { root.assist-operation = "critique"; } }
+                        Button { text: "Suggest facts from the scene"; variant: root.assist-operation == "extract" ? ButtonVariant.primary : ButtonVariant.outline; clicked => { root.assist-operation = "extract"; } }
+                    }
+                    if root.assist-operation == "ask": HorizontalLayout {
+                        spacing: 8px;
+                        assist-question-field := TextField {
+                            horizontal-stretch: 1;
+                            label: "Question";
+                            placeholder: "What does the canon say about...";
+                            text <=> root.assist-question;
+                            accepted => { root.assist-preview(root.assist-operation, root.assist-question, root.assist-at); }
+                        }
+                        TextField { label: "As of (book.chapter.scene)"; text <=> root.assist-at; }
+                    }
+                    if root.assist-operation != "ask": Label { text: root.assist-scene-label; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        Button { text: "Preview what would be sent"; enabled: !root.assist-sending; clicked => { root.assist-preview(root.assist-operation, root.assist-question, root.assist-at); } }
+                        Button { text: "Send"; enabled: root.assist-previewed && !root.assist-sending; clicked => { root.assist-send(); } }
+                        if root.assist-sending: Button { text: "Cancel"; variant: ButtonVariant.outline; clicked => { root.assist-cancel(); } }
+                    }
+                    if root.assist-error != "": Paragraph { text: root.assist-error; font-size: 12px; color: Theme.color.danger; }
+                    if root.assist-next != "": Paragraph { text: root.assist-next; font-size: 12px; }
+                    if root.assist-previewed: VerticalLayout {
+                        spacing: 4px;
+                        Label { text: "Would be sent to " + root.assist-config; font-weight: 600; }
+                        for item in root.assist-items: Paragraph { text: item; font-size: 12px; }
+                        Label { text: root.assist-estimate; font-size: 12px; color: Theme.color.text-muted; }
+                        TextArea { label: "The messages, exactly"; text: root.assist-messages; read-only: true; rows: 8; }
+                    }
+                    if root.assist-sending: Label { text: "Waiting for the model. You can keep writing; Cancel stops it."; color: Theme.color.text-muted; }
+                    if root.assist-answered: VerticalLayout {
+                        spacing: 6px;
+                        TextArea { label: "What came back (scratch: edit it before keeping)"; text <=> root.assist-response; rows: 8; }
+                        HorizontalLayout {
+                            alignment: end;
+                            Button { text: root.assist-kept ? "Kept in the notebook" : "Keep in the notebook"; enabled: !root.assist-kept && root.assist-response != "" && root.assist-can-keep; clicked => { root.assist-keep(root.assist-response); } }
+                        }
+                        for suggestion in root.assist-suggestions: HorizontalLayout {
+                            spacing: 8px;
+                            Paragraph { horizontal-stretch: 1; text: suggestion.text; font-size: 12px; }
+                            Button { text: suggestion.accepted ? "Accepted" : "Accept as proposed"; enabled: suggestion.acceptable && !suggestion.accepted; clicked => { root.assist-accept(suggestion.index); } }
                         }
                     }
                 }

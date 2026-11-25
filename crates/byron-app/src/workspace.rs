@@ -90,6 +90,9 @@ pub struct Desk {
 pub struct Workspace {
     studio: StudioState,
     journal: DraftJournalState,
+    /// The machine's model settings, for the assistance actions.
+    provider: Option<crate::provider::ProviderState>,
+    assist: Assist,
     snapshot: Option<ProjectSnapshot>,
     desk: Desk,
     checkpoints: Checkpoints,
@@ -519,6 +522,46 @@ pub struct Ledger {
     pub error: Option<crate::actions::ActionError>,
 }
 
+/// The Assist panel: one request at a time, previewed before it is sent.
+#[derive(Debug, Clone, Default)]
+pub struct Assist {
+    /// "ask", "critique" or "extract".
+    pub operation: String,
+    /// The action's arguments as previewed.
+    pub args: serde_json::Value,
+    /// What the dry run returned: `preview` holds the items, the messages,
+    /// the provider and the approval.
+    pub preview: Option<serde_json::Value>,
+    /// The request id while a request is on its way.
+    pub sending: Option<String>,
+    /// What the send returned: `text`, and for an extraction `suggestions`.
+    pub response: Option<serde_json::Value>,
+    /// Indexes of the suggestions accepted into canon.
+    pub accepted: Vec<usize>,
+    /// Whether the response was kept in the notebook.
+    pub kept: bool,
+    pub error: Option<crate::actions::ActionError>,
+}
+
+/// A previewed request to send away from the window's thread.
+pub struct AssistJob {
+    pub project: std::path::PathBuf,
+    pub action: String,
+    pub args: serde_json::Value,
+    pub provider: crate::provider::ProviderState,
+}
+
+impl AssistJob {
+    /// Send it, through the same registry action an agent calls, with a
+    /// session of its own on the same project. Blocks until the model
+    /// answers or the request is cancelled.
+    pub fn run(self) -> Result<serde_json::Value, crate::actions::ActionError> {
+        let session = crate::actions::AgentSession::open(&self.project, byron_core::Scope::Author)?
+            .with_provider(&self.provider);
+        crate::actions::call(&session, &self.action, &self.args)
+    }
+}
+
 /// One row of the Ledger, as `thread_list` returns it.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct LedgerThread {
@@ -767,7 +810,191 @@ impl Workspace {
             here: Here::default(),
             lines: StoryLines::default(),
             drafts_waiting: Vec::new(),
+            provider: None,
+            assist: Assist::default(),
         }
+    }
+
+    /// Give the workspace the machine's model settings, for the Assist
+    /// panel and the assistance actions in the palette.
+    pub fn set_provider(&mut self, provider: &crate::provider::ProviderState) {
+        self.provider = Some(crate::provider::ProviderState(std::sync::Arc::clone(
+            &provider.0,
+        )));
+    }
+
+    // ------------------------------------------------------------ assist
+
+    pub fn assist(&self) -> &Assist {
+        &self.assist
+    }
+
+    /// Build a request and show what it would send, to whom, without
+    /// sending it. `operation` is "ask", "critique" or "extract"; `args` are
+    /// that action's arguments.
+    pub fn assist_preview(
+        &mut self,
+        operation: &str,
+        args: serde_json::Value,
+    ) -> Result<(), crate::actions::ActionError> {
+        let name = format!("assist_{operation}");
+        let mut with_dry_run = args.clone();
+        with_dry_run["dry_run"] = serde_json::json!(true);
+        self.assist = Assist {
+            operation: operation.to_string(),
+            ..Assist::default()
+        };
+        match self.panel_action(&name, &with_dry_run) {
+            Ok(done) => {
+                self.assist.args = args;
+                // An ask with nothing established answers without a call.
+                if done["sent"] == serde_json::json!(false) && done["preview"].is_null() {
+                    self.assist.response = Some(done);
+                } else {
+                    self.assist.preview = Some(done);
+                }
+                Ok(())
+            }
+            Err(refused) => {
+                self.assist.error = Some(refused.clone());
+                Err(refused)
+            }
+        }
+    }
+
+    /// The previewed request, ready to send on another thread, so the
+    /// window stays live while the model answers. It is sent only with the
+    /// preview's approval; [`Workspace::assist_finished`] takes the result.
+    pub fn assist_send(&mut self) -> Result<AssistJob, crate::actions::ActionError> {
+        let refuse = |message: &str, next: &str| crate::actions::ActionError::new(message, next);
+        let Some(preview) = &self.assist.preview else {
+            return Err(refuse(
+                "Nothing has been previewed.",
+                "Preview the request first, then send it.",
+            ));
+        };
+        if self.assist.sending.is_some() {
+            return Err(refuse(
+                "A request is already on its way.",
+                "Wait for it, or cancel it.",
+            ));
+        }
+        let Some(path) = self.project_path().map(std::path::PathBuf::from) else {
+            return Err(refuse("No project is open.", "Open a project first."));
+        };
+        let Some(provider) = &self.provider else {
+            return Err(refuse(
+                "This window has no model settings.",
+                "Restart Byron; its model settings are read at start.",
+            ));
+        };
+        static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let key = format!(
+            "{}-{}",
+            std::process::id(),
+            SENT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        );
+        let mut args = self.assist.args.clone();
+        args["approval"] = preview["preview"]["approval"].clone();
+        args["request_key"] = serde_json::json!(key);
+        self.assist.sending = Some(format!("assist-key-{key}"));
+        self.assist.error = None;
+        Ok(AssistJob {
+            project: path,
+            action: format!("assist_{}", self.assist.operation),
+            args,
+            provider: crate::provider::ProviderState(std::sync::Arc::clone(&provider.0)),
+        })
+    }
+
+    /// The result of an [`AssistJob`], back on the window's thread.
+    pub fn assist_finished(
+        &mut self,
+        result: Result<serde_json::Value, crate::actions::ActionError>,
+    ) {
+        // A cancelled request's late answer is dropped.
+        if self.assist.sending.take().is_none() {
+            return;
+        }
+        match result {
+            Ok(done) => {
+                self.assist.response = Some(done);
+                self.assist.error = None;
+            }
+            Err(refused) => self.assist.error = Some(refused),
+        }
+    }
+
+    /// Show why a send did not start.
+    pub fn assist_finished_refusal(&mut self, refused: crate::actions::ActionError) {
+        self.assist.error = Some(refused);
+    }
+
+    /// Stop the request on its way. Its result, if any arrives, is dropped.
+    pub fn assist_cancel(&mut self) -> bool {
+        let Some(id) = self.assist.sending.take() else {
+            return false;
+        };
+        let cancelled = self
+            .provider
+            .as_ref()
+            .is_some_and(|provider| provider.0.cancel(&id));
+        self.assist.error = Some(crate::actions::ActionError::new(
+            "The request was cancelled.",
+            "Nothing was written. Preview and send again when you want an answer.",
+        ));
+        cancelled
+    }
+
+    /// Keep the response, as edited, in the notebook.
+    pub fn assist_keep(&mut self, text: &str) -> Result<(), crate::actions::ActionError> {
+        let Some(id) = self.assist_request_id() else {
+            return Err(crate::actions::ActionError::new(
+                "There is no response to keep.",
+                "Send a request first.",
+            ));
+        };
+        let result = self
+            .panel_action(
+                "assist_keep",
+                &serde_json::json!({ "request_id": id, "text": text }),
+            )
+            .map(|_| ());
+        self.assist.error = result.clone().err();
+        if result.is_ok() {
+            self.assist.kept = true;
+            self.refresh_notebook();
+        }
+        result
+    }
+
+    /// Record one extracted suggestion as a proposed fact.
+    pub fn assist_accept(&mut self, index: usize) -> Result<(), crate::actions::ActionError> {
+        let Some(id) = self.assist_request_id() else {
+            return Err(crate::actions::ActionError::new(
+                "There is no extraction to accept from.",
+                "Extract from a scene first.",
+            ));
+        };
+        let result = self
+            .panel_action(
+                "assist_accept",
+                &serde_json::json!({ "request_id": id, "index": index }),
+            )
+            .map(|_| ());
+        self.assist.error = result.clone().err();
+        if result.is_ok() && !self.assist.accepted.contains(&index) {
+            self.assist.accepted.push(index);
+        }
+        result
+    }
+
+    fn assist_request_id(&self) -> Option<String> {
+        self.assist
+            .response
+            .as_ref()
+            .and_then(|r| r["request_id"].as_str())
+            .map(str::to_string)
     }
 
     // -------------------------------------------------- names and preview
@@ -1528,7 +1755,9 @@ impl Workspace {
                 )
             })?;
         }
-        let result = self.studio.author_action(spec.name, args);
+        let result = self
+            .studio
+            .author_action_with(spec.name, args, self.provider.as_ref());
         if changes {
             if let Ok(snapshot) = session::get_snapshot(&self.studio) {
                 self.hydrate(snapshot);
@@ -1641,8 +1870,25 @@ impl Workspace {
             });
             return Err(error);
         }
-        if dry_run && form.action.writes {
+        if dry_run && form.action.previews() {
             args.insert("dry_run".to_string(), serde_json::Value::Bool(true));
+        }
+        // A model request is sent only as it was previewed: Run after
+        // Preview carries that preview's approval, and is refused if what
+        // would be sent has changed since.
+        let wants_approval = !dry_run
+            && form.action.params.iter().any(|p| p.name == "approval")
+            && !args.contains_key("approval");
+        if wants_approval {
+            let previewed = self
+                .last_action
+                .as_ref()
+                .filter(|last| last.name == form.action.name)
+                .and_then(|last| last.result.as_ref().ok())
+                .and_then(|done| done["preview"]["approval"].as_str());
+            if let Some(approval) = previewed {
+                args.insert("approval".to_string(), serde_json::json!(approval));
+            }
         }
         self.run_action(form.action.name, &serde_json::Value::Object(args))
     }
