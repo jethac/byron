@@ -5,7 +5,7 @@ covers the Byron repo only. It is kept on `main`.
 
 Last updated: 2026-11-26 (React and Tauri removed; IME and NVDA reruns done).
 
-**State at 2026-11-26.** The React frontend (`src/`, 41 test files, 421
+**State at 2026-11-26.** Main is `46a79d2` (#130, merged with a merge commit; Windows gates and Linux CI green). The React frontend (`src/`, 41 test files, 421
 test cases) and the Tauri crate (`src-tauri/`, 69 tests) are deleted, with
 `package.json`, the Vite, ESLint and TypeScript configs, and the CI
 `frontend` job. Byron's only desktop is the Slint app in `app/`, and
@@ -28,6 +28,21 @@ and foreground guard): IME on the scene editor, Google 23/0 and Microsoft
 18/0; on a panel field (New note), 15/0 and 12/0. NVDA 62/0, including
 Story Lines and its own window; the foreground guard accepts the second
 window as it is (it checks the foreground process). Step fixes: #129.
+
+Gates on #130: Windows `cargo test --workspace --locked` 453 passed, 0
+failed, 2 ignored; workspace and app clippy clean; the app builds; the
+self-test passes 38 of 38 journeys, 56 of 56 steps. Linux CI (stadia-testbed,
+xvfb): `rust` and `app` green, including the moved `keychain_persistence`
+(3 of 3) and `provider_service` (36 of 36) suites. Main has no
+`package.json`, no `.ts` or `.tsx` file, no `src-tauri`, and no Tauri or
+`tools-frontend-stack` entry in either `Cargo.lock`. `journeys.mjs` marks
+the React app removed on every Byron row (writing `f66c002`).
+
+- **Not carried over:** model assistance (ask, critique, extract, accepting
+  suggestions). Its service is still in `byron_app::provider`, and its
+  tests run there, but no Slint screen exists for it. 41 frontend tests
+  covered it. No Ship journey needs it. Also not carried over: editing a
+  thread's entities from the Ledger.
 
 **State at 2026-11-25, end of the fourth agent's run.** Main is `d0fe2ae`
 (#126 Story Lines, two screens, launch memory, X-04 Byron test; #127 older
