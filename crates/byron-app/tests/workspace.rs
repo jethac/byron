@@ -2263,3 +2263,105 @@ fn the_map_plans_top_down_and_the_desk_shows_the_covering_nodes() {
     assert!(act_row.summary.is_empty() && act_row.threads.is_empty());
     assert!(f.ws.plan().error.is_none());
 }
+
+/// B-35, B-34, B-14, B-15 in the workspace: the check panel lists what
+/// `continuity_check` finds, errors first and the same on a re-run; voice
+/// phases save through `voice_phase_save`; the Desk's sidebar and early
+/// names follow the draft as it is typed.
+#[test]
+fn the_check_voices_and_the_desk_sidebar_run_through_the_actions() {
+    use byron_app::workspace::PhaseInput;
+    let mut f = fixture();
+    // A character the reader meets as "the stranger" and learns as Ilse in
+    // scene 1.1.2.
+    let ilse =
+        f.ws.save_entity(None, byron_studio::EntityKind::Character, "Ilse", "")
+            .unwrap();
+    for (name, from) in [("the stranger", "1.1.1"), ("Ilse", "1.1.2")] {
+        f.ws.run_action(
+            "canon_record_alias",
+            &serde_json::json!({"entity": ilse, "name": name, "known_from": from}),
+        )
+        .unwrap();
+    }
+
+    // B-15: typing her name at 1.1.1 is early, at once and unsaved.
+    f.ws.edit("Saved one. Ilse waits.");
+    let early = f.ws.here().early.clone();
+    assert_eq!(early.len(), 1);
+    assert_eq!(
+        &f.ws.desk().draft[early[0].byte_start..early[0].byte_end],
+        "Ilse"
+    );
+    assert!(early[0].reason.contains("until 1.1.2"));
+    f.ws.edit("Saved one. The stranger waits.");
+    assert!(f.ws.here().early.is_empty());
+
+    // B-14: saved, the sidebar knows who is here and as whom.
+    f.ws.edit("Saved one. the stranger waits.");
+    assert!(f.ws.save());
+    let here = f.ws.here().clone();
+    assert_eq!(here.at, "1.1.1");
+    let row = here.entities.iter().find(|e| e.id == ilse).unwrap();
+    assert!(row.met);
+    assert_eq!(row.known_as, ["the stranger"]);
+
+    // B-35: the early name in saved prose is a finding, stable on a re-run.
+    f.ws.edit("Saved one. Ilse waits.");
+    assert!(f.ws.save());
+    f.ws.run_check().unwrap();
+    let first: Vec<_> =
+        f.ws.checks()
+            .findings
+            .iter()
+            .map(|x| x.id.clone())
+            .collect();
+    let early_reveal =
+        f.ws.checks()
+            .findings
+            .iter()
+            .find(|x| x.rule == "early_reveal")
+            .unwrap()
+            .clone();
+    assert_eq!(early_reveal.severity, "error");
+    assert!(early_reveal
+        .evidence
+        .iter()
+        .any(|e| e.starts_with("passage in One")));
+    f.ws.run_check().unwrap();
+    let second: Vec<_> =
+        f.ws.checks()
+            .findings
+            .iter()
+            .map(|x| x.id.clone())
+            .collect();
+    assert_eq!(first, second);
+
+    // B-34: a voice phase with a span and a card.
+    f.ws.refresh_voices();
+    assert!(f.ws.voices().phases.is_empty());
+    f.ws.save_voice_phase(&PhaseInput {
+        entity: ilse.clone(),
+        label: "as the stranger".into(),
+        from: "1.1.1".into(),
+        until: "1.1.2".into(),
+        personality: "Clipped.".into(),
+        ..PhaseInput::default()
+    })
+    .unwrap();
+    let phase = f.ws.voices().phases[0].clone();
+    assert_eq!(phase.until.as_deref(), Some("1.1.2"));
+    assert_eq!(phase.card_text("personality"), "Clipped.");
+    assert_eq!(phase.card_text("name"), "Ilse");
+    let refused =
+        f.ws.save_voice_phase(&PhaseInput {
+            entity: ilse,
+            label: "backwards".into(),
+            from: "1.1.2".into(),
+            until: "1.1.1".into(),
+            ..PhaseInput::default()
+        })
+        .unwrap_err();
+    assert_eq!(f.ws.voices().error, Some(refused));
+    assert_eq!(f.ws.voices().phases.len(), 1);
+}

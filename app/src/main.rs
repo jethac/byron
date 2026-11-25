@@ -28,8 +28,8 @@ use std::time::Duration;
 
 use byron_app::recovery::DraftJournalState;
 use byron_app::workspace::{
-    CloseChoice, CloseTarget, FactInput, KitBound, PlanInput, PlanLink, PlanNodeRow, SaveState,
-    Workspace,
+    CloseChoice, CloseTarget, FactInput, KitBound, PhaseInput, PlanInput, PlanLink, PlanNodeRow,
+    SaveState, Workspace,
 };
 use byron_studio::{DivergenceKind, EntityKind, Fact, FactObject, Provenance};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -48,6 +48,8 @@ pub struct App {
     pub workspace: RefCell<Workspace>,
     pub toasts: ToastManager,
     journal_timer: Timer,
+    /// Machine settings (B-47): providers, their keys and role bindings.
+    pub settings: RefCell<byron_app::settings::Settings>,
     commands: Rc<Commands>,
     /// Whether the published commands were computed with a project open.
     commands_for_open: std::cell::Cell<bool>,
@@ -196,6 +198,9 @@ impl App {
         self.sync_markers(&ws);
         self.sync_names(&ws);
         self.sync_plan(&ws);
+        self.sync_checks(&ws);
+        self.sync_voices(&ws);
+        self.sync_settings();
         let notes: Vec<SharedString> = ws
             .notebook()
             .notes
@@ -291,9 +296,13 @@ impl App {
             "load_bearing" => "Load-bearing",
             _ => "Note",
         };
-        let marks: Vec<EditorMark> = markers
+        // Markers point into the saved text, so they show only while the
+        // draft is saved; early names point into the draft itself.
+        let clean = ws.desk().save_state == SaveState::Clean;
+        let mut marks: Vec<EditorMark> = markers
             .marks
             .iter()
+            .filter(|_| clean)
             .map(|mark| EditorMark {
                 start: mark.start as i32,
                 end: mark.end as i32,
@@ -312,7 +321,61 @@ impl App {
                 ..Default::default()
             })
             .collect();
+        let here = ws.here();
+        marks.extend(here.early.iter().map(|name| EditorMark {
+            start: name.byte_start as i32,
+            end: name.byte_end as i32,
+            style: MarkStyle::Squiggle,
+            label: format!("Early name: {}", name.reason).into(),
+            target: SharedString::default(),
+            interactive: false,
+            ..Default::default()
+        }));
         w.set_scene_marks(ModelRc::new(VecModel::from(marks)));
+        let early: Vec<SharedString> = here
+            .early
+            .iter()
+            .map(|name| name.reason.as_str().into())
+            .collect();
+        w.set_early_names(ModelRc::new(VecModel::from(early)));
+        w.set_here_at(here.at.as_str().into());
+        let rows: Vec<HereRow> = here
+            .entities
+            .iter()
+            .map(|e| {
+                let mut known = if e.met {
+                    format!("Known as {}", e.known_as.join(" · "))
+                } else {
+                    "Not met by the reader yet".to_string()
+                };
+                if e.met && e.known_as.is_empty() {
+                    known = "Met, by no name yet".to_string();
+                }
+                if !e.no_longer_known_as.is_empty() {
+                    known.push_str(&format!("; no longer {}", e.no_longer_known_as.join(", ")));
+                }
+                HereRow {
+                    name: e.name.as_str().into(),
+                    known: known.into(),
+                    facts: e
+                        .true_here
+                        .iter()
+                        .map(|f| format!("True here: {f}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .into(),
+                    voice: e.voice.as_deref().unwrap_or_default().into(),
+                    later: e
+                        .later
+                        .iter()
+                        .map(|f| format!("Later, at {}: {}", f.revealed_at, f.statement))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                        .into(),
+                }
+            })
+            .collect();
+        w.set_here_rows(ModelRc::new(VecModel::from(rows)));
         let waiting: Vec<WaitingMarkerRow> = markers
             .waiting
             .iter()
@@ -560,6 +623,191 @@ impl App {
             })
             .collect();
         w.set_plan_context(ModelRc::new(VecModel::from(context)));
+    }
+
+    /// The continuity check's findings, in words.
+    fn sync_checks(&self, ws: &Workspace) {
+        let w = &self.window;
+        let checks = ws.checks();
+        let rows: Vec<FindingView> = checks
+            .findings
+            .iter()
+            .map(|f| FindingView {
+                id: f.id.as_str().into(),
+                severity: match f.severity.as_str() {
+                    "error" => "Error",
+                    "warning" => "Warning",
+                    _ => "Note",
+                }
+                .into(),
+                heading: match &f.position {
+                    Some(at) => format!("{} at {at}", f.rule.replace('_', " ")),
+                    None => f.rule.replace('_', " "),
+                }
+                .into(),
+                message: f.message.as_str().into(),
+                evidence: f.evidence.join("; ").into(),
+                fix: f.fix.as_deref().unwrap_or_default().into(),
+            })
+            .collect();
+        let count = |name: &str| {
+            checks
+                .findings
+                .iter()
+                .filter(|f| f.severity == name)
+                .count()
+        };
+        let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+        w.set_check_summary(
+            format!(
+                "{} · {} · {}",
+                plural(count("error"), "error"),
+                plural(count("warning"), "warning"),
+                plural(count("info"), "note")
+            )
+            .into(),
+        );
+        w.set_check_ran(checks.ran);
+        w.set_findings(ModelRc::new(VecModel::from(rows)));
+        w.set_check_error(
+            checks
+                .error
+                .as_ref()
+                .map(|e| format!("{} {}", e.message, e.next))
+                .unwrap_or_default()
+                .into(),
+        );
+    }
+
+    /// Show a panel. The palette, when it ran the command, gives the focus
+    /// back to what had it as it closes; the panel takes it just after.
+    fn show_view(&self, view: &str) {
+        self.window.set_view(view.into());
+        Timer::single_shot(Duration::ZERO, || {
+            with_app(|app| app.window.invoke_focus_view());
+        });
+    }
+
+    /// The settings screen, from the settings model.
+    fn sync_settings(&self) {
+        let w = &self.window;
+        let settings = self.settings.borrow();
+        let rows: Vec<ProviderRow> = settings
+            .providers
+            .iter()
+            .map(|p| ProviderRow {
+                name: p.name.as_str().into(),
+                detail: format!(
+                    "{} at {} · {}",
+                    p.model,
+                    p.base_url,
+                    match (&p.key_ref, p.key_stored) {
+                        (None, _) => "needs no key".to_string(),
+                        (Some(name), true) => format!("key {name} stored"),
+                        (Some(name), false) => format!("key {name} not stored yet"),
+                    }
+                )
+                .into(),
+            })
+            .collect();
+        w.set_provider_rows(ModelRc::new(VecModel::from(rows)));
+        let options: Vec<SelectOption> = settings
+            .providers
+            .iter()
+            .map(|p| SelectOption {
+                value: p.name.as_str().into(),
+                label: p.name.as_str().into(),
+                enabled: true,
+            })
+            .collect();
+        for (get, set) in [
+            (
+                AppWindow::get_key_provider as fn(&AppWindow) -> SharedString,
+                AppWindow::set_key_provider as fn(&AppWindow, SharedString),
+            ),
+            (AppWindow::get_bind_provider, AppWindow::set_bind_provider),
+        ] {
+            if !options.iter().any(|o| o.value == get(w)) {
+                set(
+                    w,
+                    options.first().map(|o| o.value.clone()).unwrap_or_default(),
+                );
+            }
+        }
+        w.set_provider_options(ModelRc::new(VecModel::from(options)));
+        let lines: Vec<SharedString> = settings
+            .bindings
+            .iter()
+            .map(|b| {
+                format!(
+                    "{}: {} ({}), up to {} tokens",
+                    b.role, b.provider, b.model, b.budget_tokens
+                )
+                .into()
+            })
+            .collect();
+        w.set_binding_lines(ModelRc::new(VecModel::from(lines)));
+        w.set_settings_error(settings.error.as_deref().unwrap_or_default().into());
+    }
+
+    /// Run a settings change, then say what happened. Never echoes a key.
+    fn settings_done(&self, done: &str, result: Result<(), String>) {
+        self.sync();
+        match result {
+            Ok(()) => self.window.set_announce(done.into()),
+            Err(error) => self.window.set_announce(error.into()),
+        }
+    }
+
+    /// Voice phases, in words.
+    fn sync_voices(&self, ws: &Workspace) {
+        let w = &self.window;
+        let voices = ws.voices();
+        let names: Vec<SelectOption> = w.get_entity_options().iter().collect();
+        let rows: Vec<VoiceRow> = voices
+            .phases
+            .iter()
+            .map(|phase| {
+                // The picker's label tells namesakes apart.
+                let who = names
+                    .iter()
+                    .find(|o| o.value == phase.entity.as_str())
+                    .map(|o| o.label.to_string())
+                    .or_else(|| phase.entity_name.clone())
+                    .unwrap_or_else(|| phase.entity.clone());
+                let span = match &phase.until {
+                    Some(until) => format!("{} to {until}", phase.from),
+                    None => format!("from {}, current", phase.from),
+                };
+                let mut detail = span;
+                let personality = phase.card_text("personality");
+                if !personality.is_empty() {
+                    detail.push_str(&format!(" · {personality}"));
+                }
+                if phase.examples_from_prose {
+                    detail.push_str(" · examples from the manuscript");
+                }
+                VoiceRow {
+                    id: phase.id.as_str().into(),
+                    title: format!("{who} · {}", phase.label).into(),
+                    detail: detail.into(),
+                }
+            })
+            .collect();
+        w.set_voice_rows(ModelRc::new(VecModel::from(rows)));
+        w.set_voice_error(
+            voices
+                .error
+                .as_ref()
+                .map(|e| format!("{} {}", e.message, e.next))
+                .unwrap_or_default()
+                .into(),
+        );
+        if w.get_voice_entity().is_empty()
+            && let Some(first) = names.first()
+        {
+            w.set_voice_entity(first.value.clone());
+        }
     }
 
     /// Run the Map's save, then say what happened.
@@ -1222,7 +1470,7 @@ fn commands() -> Rc<Commands> {
             "Go",
             |app| {
                 app.act(|ws| ws.refresh_checkpoints());
-                app.window.set_view("checkpoints".into());
+                app.show_view("checkpoints");
             },
         ),
         action(
@@ -1230,14 +1478,14 @@ fn commands() -> Rc<Commands> {
             "Show Kits and publishing",
             Some("Ctrl 3"),
             "Go",
-            |app| app.window.set_view("kits".into()),
+            |app| app.show_view("kits"),
         ),
         action(
             "go.canon",
             "Show Canon and the divergence review",
             Some("Ctrl 4"),
             "Go",
-            |app| app.window.set_view("canon".into()),
+            |app| app.show_view("canon"),
         ),
         action(
             "go.returns",
@@ -1246,7 +1494,7 @@ fn commands() -> Rc<Commands> {
             "Go",
             |app| {
                 app.act(|ws| ws.refresh_translator_notes());
-                app.window.set_view("returns".into());
+                app.show_view("returns");
             },
         ),
         action(
@@ -1256,8 +1504,30 @@ fn commands() -> Rc<Commands> {
             "Go",
             |app| {
                 app.act(|ws| ws.refresh_notebook());
-                app.window.set_view("notebook".into());
+                app.show_view("notebook");
             },
+        ),
+        action(
+            "go.settings",
+            "Show settings: theme, providers and keys",
+            None,
+            "Go",
+            |app| {
+                app.settings.borrow_mut().refresh();
+                app.sync();
+                app.show_view("settings");
+            },
+        ),
+        action("go.voices", "Show voice phases", None, "Go", |app| {
+            app.act(|ws| ws.refresh_voices());
+            app.show_view("voices");
+        }),
+        action(
+            "go.check",
+            "Show the check's findings",
+            Some("Ctrl 9"),
+            "Go",
+            |app| app.show_view("check"),
         ),
         action(
             "go.map",
@@ -1266,7 +1536,7 @@ fn commands() -> Rc<Commands> {
             "Go",
             |app| {
                 app.act(|ws| ws.refresh_plan());
-                app.window.set_view("map".into());
+                app.show_view("map");
             },
         ),
         action(
@@ -1276,7 +1546,7 @@ fn commands() -> Rc<Commands> {
             "Go",
             |app| {
                 app.act(|ws| ws.refresh_ledger());
-                app.window.set_view("ledger".into());
+                app.show_view("ledger");
             },
         ),
     ];
@@ -1329,6 +1599,9 @@ fn commands() -> Rc<Commands> {
                     MenuItem::of("go.ledger"),
                     MenuItem::of("go.notebook"),
                     MenuItem::of("go.map"),
+                    MenuItem::of("go.check"),
+                    MenuItem::of("go.voices"),
+                    MenuItem::of("go.settings"),
                     MenuItem::of("go.editor"),
                 ],
             ),
@@ -1520,6 +1793,139 @@ fn wire(app: &Rc<App>) {
         })
     });
 
+    w.on_choose_theme(|name| {
+        with_app(|app| {
+            app.window.set_theme(if name == "dark" {
+                ThemeName::Dark
+            } else {
+                ThemeName::Light
+            });
+            app.window.set_announce(format!("{name} theme").into());
+        })
+    });
+    w.on_save_provider(|| {
+        with_app(|app| {
+            let w = &app.window;
+            let result = app.settings.borrow_mut().save_provider(
+                &w.get_provider_name(),
+                &w.get_provider_url(),
+                &w.get_provider_model(),
+                &w.get_provider_key_name(),
+            );
+            if result.is_ok() {
+                w.set_key_provider(w.get_provider_name());
+                w.set_provider_name(SharedString::default());
+                w.set_provider_model(SharedString::default());
+                w.set_provider_key_name(SharedString::default());
+            }
+            app.settings_done("Provider saved", result);
+        })
+    });
+    w.on_remove_provider(|name| {
+        with_app(|app| {
+            let result = app.settings.borrow_mut().remove_provider(&name);
+            app.settings_done("Provider removed", result);
+        })
+    });
+    w.on_store_key(|| {
+        with_app(|app| {
+            let w = &app.window;
+            let value = w.get_key_value();
+            // The field is emptied whatever happens: a key is not left on
+            // the screen.
+            w.set_key_value(SharedString::default());
+            let result = app
+                .settings
+                .borrow_mut()
+                .set_key(&w.get_key_provider(), &value);
+            app.settings_done("Key stored in the keychain", result);
+        })
+    });
+    w.on_bind_role_to_provider(|| {
+        with_app(|app| {
+            let w = &app.window;
+            let result = app.settings.borrow_mut().bind_role(
+                &w.get_bind_role(),
+                &w.get_bind_provider(),
+                &w.get_bind_budget(),
+            );
+            app.settings_done("Role bound", result);
+        })
+    });
+    w.on_unbind_role(|role| {
+        with_app(|app| {
+            let result = app.settings.borrow_mut().unbind_role(&role);
+            app.settings_done("Role unbound", result);
+        })
+    });
+    w.on_save_voice_phase(|| {
+        with_app(|app| {
+            let w = &app.window;
+            let id = w.get_voice_id();
+            let input = PhaseInput {
+                id: (!id.is_empty()).then(|| id.to_string()),
+                entity: w.get_voice_entity().to_string(),
+                label: w.get_voice_label().to_string(),
+                from: w.get_voice_from().to_string(),
+                until: w.get_voice_until().to_string(),
+                description: w.get_voice_description().to_string(),
+                personality: w.get_voice_personality().to_string(),
+                scenario: w.get_voice_scenario().to_string(),
+                mes_example: w.get_voice_example().to_string(),
+                examples_from_prose: w.get_voice_from_prose(),
+            };
+            let result = app.workspace.borrow_mut().save_voice_phase(&input);
+            app.sync();
+            match result {
+                Ok(_) => {
+                    clear_voice_form(&app.window);
+                    let count = app.workspace.borrow().voices().phases.len();
+                    app.window
+                        .set_announce(format!("Voice phase saved. {count} in all").into());
+                }
+                Err(refused) => app
+                    .window
+                    .set_announce(format!("{} {}", refused.message, refused.next).into()),
+            }
+        })
+    });
+    w.on_new_voice_phase(|| with_app(|app| clear_voice_form(&app.window)));
+    w.on_edit_voice_phase(|id| {
+        with_app(|app| {
+            let ws = app.workspace.borrow();
+            let Some(phase) = ws
+                .voices()
+                .phases
+                .iter()
+                .find(|p| p.id.as_str() == id.as_str())
+            else {
+                return;
+            };
+            let w = &app.window;
+            w.set_voice_id(id.clone());
+            w.set_voice_entity(phase.entity.as_str().into());
+            w.set_voice_label(phase.label.as_str().into());
+            w.set_voice_from(phase.from.as_str().into());
+            w.set_voice_until(phase.until.as_deref().unwrap_or_default().into());
+            w.set_voice_description(phase.card_text("description").into());
+            w.set_voice_personality(phase.card_text("personality").into());
+            w.set_voice_scenario(phase.card_text("scenario").into());
+            w.set_voice_example(phase.card_text("mes_example").into());
+            w.set_voice_from_prose(phase.examples_from_prose);
+            w.set_announce(format!("Editing {}", phase.label).into());
+        })
+    });
+    w.on_run_check(|| {
+        with_app(|app| {
+            let result = app.workspace.borrow_mut().run_check();
+            app.sync();
+            let words = match result {
+                Ok(()) => format!("Checked. {}", app.window.get_check_summary()),
+                Err(refused) => format!("{} {}", refused.message, refused.next),
+            };
+            app.window.set_announce(words.into());
+        })
+    });
     w.on_save_plan_node(|| {
         with_app(|app| {
             let w = &app.window;
@@ -2069,6 +2475,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (None, None) => DraftJournalState::open_default(),
     };
 
+    // Settings live with the machine. The self-test and the input checks
+    // keep theirs in a scratch folder with keys in memory, so they never
+    // read or write the author's providers or the system keychain.
+    let scratch_settings = selftest_dir
+        .as_ref()
+        .map(|dir| std::path::Path::new(dir).join("settings"))
+        .or_else(|| {
+            journal_dir
+                .as_ref()
+                .map(|dir| std::path::Path::new(dir).join("settings"))
+        });
+    let provider = match scratch_settings {
+        Some(dir) => byron_app::provider::ProviderState::with_key_store(
+            dir,
+            byron_app::settings::MemoryKeys::shared(),
+        ),
+        None => byron_app::provider::ProviderState::new(settings_dir()),
+    };
+    let settings = byron_app::settings::Settings::new(provider);
+
     let window = AppWindow::new()?;
     window.install_runtime();
     let toasts = tools_frontend_slint::install_toasts(&window);
@@ -2077,11 +2503,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         ThemeName::Light
     });
+    window.set_theme_choice(if dark { "dark" } else { "light" }.into());
     let app = Rc::new(App {
         window,
         workspace: RefCell::new(Workspace::new(journal)),
         toasts,
         journal_timer: Timer::default(),
+        settings: RefCell::new(settings),
         commands: commands(),
         commands_for_open: std::cell::Cell::new(false),
     });
@@ -2173,6 +2601,36 @@ fn set_plan_links(w: &AppWindow, kind: &str, links: Vec<SelectOption>) {
         "establish" => w.set_plan_establish(model),
         _ => w.set_plan_plant(model),
     }
+}
+
+/// Where Byron keeps its machine settings: the folder the Tauri build used
+/// (`com.jethac.byron` under the platform's config folder).
+fn settings_dir() -> std::path::PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(std::path::PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME")
+            .map(|home| std::path::PathBuf::from(home).join("Library/Application Support"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config"))
+            })
+    };
+    base.unwrap_or_else(std::env::temp_dir)
+        .join("com.jethac.byron")
+}
+
+fn clear_voice_form(w: &AppWindow) {
+    w.set_voice_id(SharedString::default());
+    w.set_voice_label(SharedString::default());
+    w.set_voice_until(SharedString::default());
+    w.set_voice_description(SharedString::default());
+    w.set_voice_personality(SharedString::default());
+    w.set_voice_scenario(SharedString::default());
+    w.set_voice_example(SharedString::default());
+    w.set_voice_from_prose(false);
 }
 
 fn clear_plan_form(w: &AppWindow) {

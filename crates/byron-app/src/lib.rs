@@ -20,8 +20,10 @@
 
 pub mod actions;
 mod actions_checks;
+mod actions_here;
 mod actions_markers;
 mod actions_notebook;
+mod actions_phases;
 mod actions_plan;
 mod actions_project;
 mod actions_threads;
@@ -31,5 +33,6 @@ pub mod provider;
 pub mod recovery;
 pub mod runtime;
 pub mod session;
+pub mod settings;
 pub mod translator_returns;
 pub mod workspace;

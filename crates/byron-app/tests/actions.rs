@@ -165,6 +165,7 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
             ("thread_list", json!({})),
             ("note_list", json!({})),
             ("plan_list", json!({})),
+            ("voice_phase_list", json!({})),
             ("plan_context", json!({"at": "1.1.1"})),
             ("plan_context", json!({"at": format!("1.{n}.1")})),
         ] {
@@ -2260,4 +2261,183 @@ fn the_plan_has_spans_summaries_and_links_and_covers_the_desk() {
     );
     let (refused, is_error) = tool(&reader, "plan_save", json!({"label": "x", "from": "1.1.1"}));
     assert!(is_error && refused["next"].as_str().unwrap().contains("author"));
+}
+
+// ---- B-34: voice phases -----------------------------------------------------
+
+#[test]
+fn a_voice_phase_has_a_span_and_a_card_and_a_reader_sees_only_its_own() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    let phase = json!({
+        "entity": "ent_heroine",
+        "label": "as the stranger",
+        "from": "1.1.1",
+        "until": "1.5.1",
+        "description": "Guarded, clipped.",
+        "personality": "wary",
+        "mes_example": "<START>\n{{char}}: Who asks?",
+        "system_prompt": "AUTHOR-ONLY voice direction",
+        "request_key": "stranger-voice",
+    });
+    let mut dry = phase.clone();
+    dry["dry_run"] = json!(true);
+    let previewed = author_tool(&session, "voice_phase_save", dry);
+    assert_eq!(previewed["changed"], json!(true));
+    let list = |s: &AgentSession| author_tool(s, "voice_phase_list", json!({}))["phases"].clone();
+    assert_eq!(list(&session), json!([]), "a dry run kept the phase");
+    let saved = author_tool(&session, "voice_phase_save", phase.clone());
+    let id = saved["phase"]["id"].as_str().unwrap().to_string();
+    assert_eq!(saved["phase"]["card"]["name"], "Truename Vance");
+    assert_eq!(saved["phase"]["card"]["personality"], "wary");
+    assert_eq!(saved["phase"]["until"], "1.5.1");
+    assert_eq!(
+        author_tool(&session, "voice_phase_save", phase)["changed"],
+        json!(false)
+    );
+
+    // A second phase from the reveal, open-ended.
+    author_tool(
+        &session,
+        "voice_phase_save",
+        json!({"entity": "ent_heroine", "label": "as herself", "from": "1.5.1", "description": "Warm, at last.", "examples_from_prose": true}),
+    );
+    assert_eq!(list(&session).as_array().unwrap().len(), 2);
+
+    // An edit keeps what is not sent; an empty field leaves the card.
+    let edited = author_tool(
+        &session,
+        "voice_phase_save",
+        json!({"id": id, "personality": "", "scenario": "a harbour town"}),
+    );
+    let card = &edited["phase"]["card"];
+    assert!(card.get("personality").is_none());
+    assert_eq!(card["scenario"], "a harbour town");
+    assert_eq!(card["description"], "Guarded, clipped.");
+
+    for (arguments, next) in [
+        (json!({"label": "x", "from": "1.1.1"}), "entity"),
+        (json!({"entity": "ent_heroine", "from": "1.1.1"}), "label"),
+        (json!({"entity": "ent_heroine", "label": "x"}), "from"),
+        (
+            json!({"entity": "nobody", "label": "x", "from": "1.1.1"}),
+            "canon_at",
+        ),
+        (json!({"id": "phase_none"}), "voice_phase_list"),
+        (
+            json!({"entity": "ent_heroine", "label": "x", "from": "1.3.1", "until": "1.2.1"}),
+            "Fix",
+        ),
+    ] {
+        let (refused, is_error) = tool(&session, "voice_phase_save", arguments.clone());
+        assert!(
+            is_error && refused["next"].as_str().unwrap().contains(next),
+            "{arguments}: {refused}"
+        );
+    }
+
+    // A reader at chapter 3 sees the first phase, by the name it knows,
+    // without the author's direction, and not the phase from the reveal.
+    let reader = reader(&path, 3);
+    let (seen, is_error) = tool(&reader, "voice_phase_list", json!({}));
+    assert!(!is_error, "{seen}");
+    let text = seen.to_string();
+    assert_eq!(seen["phases"].as_array().unwrap().len(), 1, "{seen}");
+    assert!(
+        !text.contains("AUTHOR-ONLY") && !text.contains("as herself"),
+        "{seen}"
+    );
+    assert!(!text.contains("Truename"), "the real name leaked: {seen}");
+    assert!(seen["phases"][0]["entity_name"].is_string(), "{seen}");
+    let (refused, is_error) = tool(
+        &reader,
+        "voice_phase_save",
+        json!({"entity": "ent_heroine", "label": "x", "from": "1.1.1"}),
+    );
+    assert!(is_error && refused["next"].as_str().unwrap().contains("author"));
+}
+
+// ---- B-14, B-15: the Desk's sidebar and early names -------------------------
+
+#[test]
+fn the_desk_knows_who_is_here_and_which_names_come_too_early() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    let text = "Alias-02 met Truename Vance, then Alias-03 and Alias-03 again.";
+
+    // B-15: every early mention, with the chapter that reveals the name.
+    let found = author_tool(
+        &session,
+        "prose_early_names",
+        json!({"at": "1.2.1", "text": text}),
+    );
+    let names: Vec<(String, Value, String)> = found["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            let (s, e) = (
+                n["byte_start"].as_u64().unwrap() as usize,
+                n["byte_end"].as_u64().unwrap() as usize,
+            );
+            (
+                text[s..e].to_string(),
+                n["known_from"].clone(),
+                n["reason"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names
+            .iter()
+            .map(|(t, k, _)| (t.as_str(), k.clone()))
+            .collect::<Vec<_>>(),
+        [
+            ("Truename Vance", json!("1.5.1")),
+            ("Alias-03", json!("1.3.1")),
+            ("Alias-03", json!("1.3.1")),
+        ]
+    );
+    assert!(names[0].2.contains("until 1.5.1"), "{}", names[0].2);
+    // At the reveal it is not early any more.
+    let later = author_tool(
+        &session,
+        "prose_early_names",
+        json!({"at": "1.5.1", "text": "Truename Vance."}),
+    );
+    assert_eq!(later["count"], 0);
+
+    // B-14: the heroine, as the reader knows her at 1.2.1.
+    let here = author_tool(&session, "canon_here", json!({"at": "1.2.1", "text": text}));
+    let rows = here["entities"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{here}");
+    let heroine = &rows[0];
+    assert_eq!(heroine["met"], true);
+    assert_eq!(heroine["known_as"], json!(["Alias-02", "Alias-01"]));
+    let true_here = heroine["true_here"].to_string();
+    assert!(true_here.contains("secret-01") && true_here.contains("secret-02"));
+    assert!(
+        !true_here.contains("secret-03"),
+        "a later fact is true here: {true_here}"
+    );
+    let later_facts = heroine["later"].as_array().unwrap();
+    assert_eq!(later_facts.len(), (CHAPTERS - 2) as usize);
+    assert_eq!(later_facts[0]["revealed_at"], "1.3.1");
+    // Prose that mentions nobody has nobody beside it.
+    let empty = author_tool(
+        &session,
+        "canon_here",
+        json!({"at": "1.2.1", "text": "Rain."}),
+    );
+    assert_eq!(empty["entities"], json!([]));
+
+    // Both read the author's canon: a reader's session is refused.
+    let reader = reader(&path, 2);
+    for name in ["canon_here", "prose_early_names"] {
+        let (refused, is_error) = tool(&reader, name, json!({"at": "1.1.1", "text": text}));
+        assert!(
+            is_error && refused["next"].as_str().unwrap().contains("author"),
+            "{name}: {refused}"
+        );
+    }
 }

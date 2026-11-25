@@ -23,8 +23,10 @@
 use std::path::Path;
 
 use crate::actions_checks as c;
+use crate::actions_here as h;
 use crate::actions_markers as m;
 use crate::actions_notebook as n;
+use crate::actions_phases as vp;
 use crate::actions_plan as pl;
 use crate::actions_project as p;
 use crate::actions_threads as t;
@@ -1209,6 +1211,67 @@ static REGISTRY: &[ActionSpec] = &[
         writes: true,
         aliases: &[],
         run: pl::plan_save,
+    },
+    ActionSpec {
+        name: "voice_phase_list",
+        title: "Voice phases",
+        journey: "B-34",
+        description: "How each character sounds over a stretch of the story: every voice phase the scope can see, with its span and its SillyTavern card. A reader or translator gets the name it has been told, never the author's, and never the author's system prompt.",
+        params: &[
+            ParamSpec { name: "entity", kind: ParamKind::String, required: false, help: "Only this character's phases: an id, or a name the scope knows." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: vp::voice_phase_list,
+    },
+    ActionSpec {
+        name: "voice_phase_save",
+        title: "Define a voice phase",
+        journey: "B-34",
+        description: "Add a voice phase for a character, or change one by id: its label, span and card fields. Arguments left out keep what the phase has; an empty card field removes it. Other card keys, from an imported card, are kept. Without id or request_key, the same label for the same character is the same phase.",
+        params: &[
+            ParamSpec { name: "entity", kind: ParamKind::String, required: false, help: "The character: an id, or a name only one entity has. Required for a new phase." },
+            ParamSpec { name: "label", kind: ParamKind::String, required: false, help: "\"before the exile\", \"as Duke\". Required for a new phase." },
+            ParamSpec { name: "from", kind: ParamKind::String, required: false, help: "Where this voice starts (book.chapter.scene). Required for a new phase." },
+            ParamSpec { name: "until", kind: ParamKind::String, required: false, help: "Where it stops, not included. An empty string means it is the current voice." },
+            ParamSpec { name: "description", kind: ParamKind::String, required: false, help: "Card: who they are in this phase." },
+            ParamSpec { name: "personality", kind: ParamKind::String, required: false, help: "Card: how they speak and behave." },
+            ParamSpec { name: "scenario", kind: ParamKind::String, required: false, help: "Card: where they are in the story." },
+            ParamSpec { name: "mes_example", kind: ParamKind::String, required: false, help: "Card: example dialogue, in SillyTavern's <START> form." },
+            ParamSpec { name: "system_prompt", kind: ParamKind::String, required: false, help: "Card: the author's direction for a model. Never leaves an Author scope." },
+            ParamSpec { name: "examples_from_prose", kind: ParamKind::Boolean, required: false, help: "Fill the example dialogue from the manuscript inside the phase, within each kit's scope." },
+            ParamSpec { name: "id", kind: ParamKind::String, required: false, help: "Id of an existing phase to change." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Any string of your own for this request. Sending it again with the same key finds the phase it created." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: vp::voice_phase_save,
+    },
+    ActionSpec {
+        name: "canon_here",
+        title: "Canon where I am writing",
+        journey: "B-14",
+        description: "For a position and its prose: each entity the prose mentions, as the reader knows it there (names, facts true and told, the voice phase), with what the reader learns about it later kept apart. Author only, because of the later facts.",
+        params: &[
+            ParamSpec { name: "at", kind: ParamKind::String, required: true, help: "The position, usually the scene's (book.chapter.scene)." },
+            ParamSpec { name: "text", kind: ParamKind::String, required: false, help: "The prose to look at, saved or not. Without it, the saved scene at `at`." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: h::canon_here,
+    },
+    ActionSpec {
+        name: "prose_early_names",
+        title: "Names used before the reader learns them",
+        journey: "B-15",
+        description: "Every place in prose at a position where a name appears before the reader learns it, with the reason in a line. The same rule as the continuity check's early_reveal, over every mention and over unsaved text. Offsets are UTF-8 bytes. Author only.",
+        params: &[
+            ParamSpec { name: "at", kind: ParamKind::String, required: true, help: "The prose's position (book.chapter.scene)." },
+            ParamSpec { name: "text", kind: ParamKind::String, required: false, help: "The prose, saved or not. Without it, the saved scene at `at`." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: h::prose_early_names,
     },
     ActionSpec {
         name: "plan_context",

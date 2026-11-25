@@ -131,12 +131,27 @@ Microsoft's; NVDA steps 27 passed, 0 failed.
   its summary or links. Self-test 32 of 32 journeys, 47 of 47 steps. Not
   built: deleting or reordering nodes in the panel (`order` is in the
   action only); the Map has no tree drawing, only an indented list.
-- Next, in this order: the checker panel (B-35, Ctrl+9; scratch work for it
-  and for voice phases B-34 was drafted alongside), voice phases (B-34),
-  canon sidebar and early-name underline (B-14, B-15), settings (B-47),
-  docking (B-49, `tools_frontend_slint::windows::WindowHost`, see
-  jethaForge `crates/tools-frontend-slint/README.md` from line 201), Story
-  Lines (B-33, jethaForge `ThreadMap`, main `6ffe0ed`).
+- #124 merged (B-32, B-17), green on Linux CI (run 45523739934: 32 of 32
+  journeys, 47 of 47 steps).
+- Then, on branch `checks/queue-and-voices`: the check panel (B-35,
+  Ctrl+9: findings by severity, evidence in words, stable ids); voice
+  phases (B-34: `voice_phase_list`, `voice_phase_save`, a panel from the
+  palette); the Desk sidebar (B-14: `canon_here`) and early-name
+  underlines as the author types (B-15: `prose_early_names`, built on
+  `byron_core::checker::early_names`); settings (B-47: theme, providers,
+  keys in the keychain, role bindings; `byron_app::settings`, not
+  registry actions on purpose). Self-test 36 of 36 journeys, 52 of 52 steps on Windows.
+  Not built: rule toggles and "Apply fix" on findings; card import and
+  per-line example choice for voice phases; caret-level (not scene-level)
+  sidebar and the alias-match "Link" offer; a fix menu on early names.
+- Next: docking (B-49: re-pin jethaForge to `58b0caf` or later, use
+  `tools_frontend_slint::windows::WindowHost::detach_to` with
+  `monitors()` and `point_on_other_monitor` from jethaForge PR #83), Story
+  Lines (B-33: jethaForge `ThreadMap`; a `story_lines` action is drafted),
+  then the older panels onto actions (Desk, Checkpoints, Kits, Returns),
+  then IME and NVDA reruns. The journey list's `slint`/`test` fields live
+  in `B:\dev\web\writing\data\journeys.mjs`; update them when a
+  journey passes on Linux CI (push to that repo's main redeploys the site).
 
 - **Main** is ahead of everything else; there is no long-lived branch.
   Merged so far: #103 (steps 0 and 4), #105 to #111 (the Slint port, the
