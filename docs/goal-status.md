@@ -21,7 +21,7 @@ Last updated: 2026-11-26 (Wave 2 Slint UI/UX design-system overhaul on `ui/desig
     - **Voice Phases** with SillyTavern Card V2/V3 JSON/PNG import/export; **Assist** (`Ask | Critique | Suggest facts | Continue | Rewrite`) with per-item preview exclusion (`exclude_items`, B-38) and scratch pad; **Kits, Publishing & Interchange** with native `PathField` pickers, scope/bound live preview, `Never in a kit` callout, Kit Diff `DiffBlock`, Scrivener/DOCX/Fountain/yWriter/Plottr/Manuskript/Lorebook import, and **Obsidian Vault (#7)** scope-aware Export & Import; **Checkpoints** timeline + `DiffBlock`; **Settings** with visual Dark/Light theme preview cards, OS Keychain indicator, and per-role bindings.
 - **Verification:**
   - Added deterministic `--screenshots <out-dir>` visual verification harness (isolated synthetic "The Drowned Bell" project; never touches real user data) and visually verified 20 screenshots across Dark, Light, and 1024×700 layouts.
-  - Expanded `--selftest` to **68 steps across 46 journeys** (added B-09 Dashboard, B-11 New chapter, B-36 Unified Queue + live checker rules, and Obsidian reader vault export).
+  - Expanded `--selftest` to **69 steps across 46 journeys** (added B-09 Dashboard, B-11 New chapter, B-36 Unified Queue + live checker rules, Obsidian reader vault export, B-38 `exclude_items` & B-39 Rewrite preview).
 
 **State at 2026-11-26, Wave 1 (core/actions PR #2 & PR #3):**
 - **UX-flow & checker "Later" journeys (`feat/core-ux-checker`):**

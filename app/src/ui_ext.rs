@@ -567,6 +567,17 @@ fn sync_canon_extended(app: &App, ws: &Workspace, snapshot: &byron_studio::Proje
         .collect();
     w.set_entity_cards(ModelRc::new(VecModel::from(entity_cards)));
 
+    // Card import destination options (default: create new character from card)
+    let mut card_targets = vec![crate::SelectOption {
+        value: "__new__".into(),
+        label: "Create new character from card".into(),
+        enabled: true,
+    }];
+    for opt in w.get_entity_options().iter() {
+        card_targets.push(opt);
+    }
+    w.set_card_target_options(ModelRc::new(VecModel::from(card_targets)));
+
     // Enrich FactRow with provenance_badge & confidence
     let enriched_facts: Vec<crate::FactRow> = snapshot
         .facts
@@ -877,20 +888,76 @@ fn sync_queue_and_rules(app: &App, ws: &Workspace) {
     w.set_checker_rules(ModelRc::new(VecModel::from(rules)));
 }
 
+/// Build exact arguments for an Assist preview/re-preview call (shared by
+/// `on_assist_preview` and `on_assist_toggle_exclude` so Rewrite selection,
+/// instruction, and `exclude_items` stay strictly in sync).
+pub fn build_assist_args(
+    app: &App,
+    operation: &str,
+    question: &str,
+    at: &str,
+    excluded_ids: &[String],
+) -> serde_json::Value {
+    let mut args = match operation {
+        "ask" => serde_json::json!({ "question": question, "at": at }),
+        "continue" => {
+            let scene = app
+                .workspace
+                .borrow()
+                .desk()
+                .active_scene
+                .clone()
+                .unwrap_or_default();
+            serde_json::json!({ "scene": scene, "instruction": question })
+        }
+        "rewrite" => {
+            let scene = app
+                .workspace
+                .borrow()
+                .desk()
+                .active_scene
+                .clone()
+                .unwrap_or_default();
+            let selection = app.window.get_assist_selection();
+            serde_json::json!({
+                "scene": scene,
+                "selection": selection.as_str(),
+                "instruction": question,
+            })
+        }
+        _ => {
+            let scene = app
+                .workspace
+                .borrow()
+                .desk()
+                .active_scene
+                .clone()
+                .unwrap_or_default();
+            serde_json::json!({ "scene": scene })
+        }
+    };
+    if !excluded_ids.is_empty() {
+        args["exclude_items"] = serde_json::json!(excluded_ids.join(","));
+    }
+    args
+}
+
 fn sync_assist_extended(app: &App, ws: &Workspace) {
     let w = &app.window;
     let excluded = app.assist_excluded.borrow();
-    let mut rows = Vec::new();
+    let mut active_rows = Vec::new();
     if let Some(preview) = ws.assist().preview.as_ref().map(|p| &p["preview"])
         && let Some(items) = preview["items"].as_array()
     {
         for (i, item) in items.iter().enumerate() {
+            let id = item["id"].as_str().unwrap_or_default().to_string();
             let chars = item["characters"].as_u64().unwrap_or(0) as i32;
             let tokens = item["estimated_tokens"]
                 .as_u64()
                 .map(|t| t as i32)
                 .unwrap_or_else(|| (chars / 4).max(1));
-            rows.push(AssistItemRow {
+            active_rows.push(AssistItemRow {
+                id: id.as_str().into(),
                 index: i as i32,
                 label: item["label"].as_str().unwrap_or_default().into(),
                 characters: chars,
@@ -902,10 +969,30 @@ fn sync_assist_extended(app: &App, ws: &Workspace) {
                     .take(120)
                     .collect::<String>()
                     .into(),
-                excluded: excluded.contains(&i),
+                removable: item["removable"].as_bool().unwrap_or(true),
+                excluded: false,
             });
         }
     }
+    // Keep the initial full item snapshot so excluded items stay visible
+    // (dimmed, with a `+` button to re-include) even after the backend drops
+    // them from `preview.items` and `messages`.
+    let mut snapshot = app.assist_all_items.borrow_mut();
+    if excluded.is_empty() || snapshot.is_empty() {
+        *snapshot = active_rows.clone();
+    }
+    let rows: Vec<AssistItemRow> = if snapshot.is_empty() {
+        active_rows
+    } else {
+        snapshot
+            .iter()
+            .map(|item| {
+                let mut row = item.clone();
+                row.excluded = excluded.iter().any(|id| id == row.id.as_str());
+                row
+            })
+            .collect()
+    };
     w.set_assist_item_rows(ModelRc::new(VecModel::from(rows)));
 }
 
@@ -1605,7 +1692,10 @@ pub fn wire_extended(app: &Rc<App>) {
             match res {
                 Ok(val) => {
                     app.act(|ws| ws.refresh_plan());
-                    if let Some(sid) = val["scene"]["id"].as_str() {
+                    if let Some(sid) = val["scene"]
+                        .as_str()
+                        .or_else(|| val["scene"]["id"].as_str())
+                    {
                         app.select_scene(sid);
                     }
                     app.show_view("desk");
@@ -2232,9 +2322,20 @@ pub fn wire_extended(app: &Rc<App>) {
     });
     w.on_import_voice_card(|path, entity, from| {
         with_app(|app| {
-            let mut args = serde_json::json!({ "path": path.trim() });
+            let trimmed = path.trim();
+            let mut args = serde_json::json!({ "path": trimmed });
             if !entity.is_empty() {
                 args["entity"] = serde_json::json!(entity.as_str());
+                // Distinct label per imported card file so two cards imported
+                // for the same character at the same start do not collide on
+                // the default label and overwrite each other.
+                if let Some(stem) = std::path::Path::new(trimmed)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    args["label"] = serde_json::json!(stem);
+                }
             }
             if !from.is_empty() {
                 args["from"] = serde_json::json!(from.as_str());
@@ -2268,37 +2369,31 @@ pub fn wire_extended(app: &Rc<App>) {
         })
     });
 
-    // Assist per-item exclude toggle (B-38)
-    w.on_assist_toggle_exclude(|index| {
+    // Assist per-item exclude toggle (B-38) — passes stable item IDs as a
+    // comma-separated string so `apply_exclusions` drops them from both preview
+    // and the approved request payload sent to the model.
+    w.on_assist_toggle_exclude(|item_id| {
         with_app(|app| {
-            let idx = index.max(0) as usize;
+            let id = item_id.to_string();
+            if id.is_empty() {
+                return;
+            }
             {
                 let mut ex = app.assist_excluded.borrow_mut();
-                if let Some(pos) = ex.iter().position(|&x| x == idx) {
+                if let Some(pos) = ex.iter().position(|x| x == &id) {
                     ex.remove(pos);
                 } else {
-                    ex.push(idx);
+                    ex.push(id);
                 }
             }
             let op = app.window.get_assist_operation();
             let q = app.window.get_assist_question();
             let at = app.window.get_assist_at();
-            let excl: Vec<usize> = app.assist_excluded.borrow().clone();
-            let mut args = match op.as_str() {
-                "ask" => serde_json::json!({ "question": q.as_str(), "at": at.as_str() }),
-                _ => {
-                    let scene = app
-                        .workspace
-                        .borrow()
-                        .desk()
-                        .active_scene
-                        .clone()
-                        .unwrap_or_default();
-                    serde_json::json!({ "scene": scene, "instruction": q.as_str() })
-                }
-            };
-            args["exclude_items"] = serde_json::json!(excl);
-            let _ = app.workspace.borrow_mut().assist_preview(&op, args);
+            let excl: Vec<String> = app.assist_excluded.borrow().clone();
+            let args = build_assist_args(app, &op, &q, &at, &excl);
+            if let Err(err) = app.workspace.borrow_mut().assist_preview(&op, args) {
+                toast_err(app, format!("{} {}", err.message, err.next));
+            }
             app.sync();
         })
     });

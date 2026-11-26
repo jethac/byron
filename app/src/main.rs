@@ -70,8 +70,10 @@ pub struct App {
     commands_for_open: std::cell::Cell<bool>,
     /// Caret byte offset in the Desk editor for B-14 caret-level canon.
     pub caret_offset: std::cell::Cell<usize>,
-    /// Indices excluded from the Assist context preview (B-38).
-    pub assist_excluded: RefCell<Vec<usize>>,
+    /// Item IDs excluded from the Assist context preview (B-38).
+    pub assist_excluded: RefCell<Vec<String>>,
+    /// Snapshot of all preview items (including excluded ones so they can be re-included).
+    pub assist_all_items: RefCell<Vec<AssistItemRow>>,
     /// Story Lines filter toggles.
     pub lines_show_planned: std::cell::Cell<bool>,
     pub lines_show_offstage: std::cell::Cell<bool>,
@@ -767,7 +769,17 @@ impl App {
     }
 
     /// Ask from where the Desk is, unless the author has typed a point.
+    /// Also pre-fill the Rewrite selection field if the Desk editor has a selection.
     pub fn prefill_assist(&self) {
+        let a = self.window.get_editor_anchor_offset().max(0) as usize;
+        let c = self.window.get_editor_cursor_offset().max(0) as usize;
+        let (s, e) = (a.min(c), a.max(c));
+        if e > s {
+            let draft = self.workspace.borrow().desk().draft.clone();
+            if e <= draft.len() && draft.is_char_boundary(s) && draft.is_char_boundary(e) {
+                self.window.set_assist_selection(draft[s..e].into());
+            }
+        }
         if self.window.get_assist_at() != "" {
             return;
         }
@@ -2770,29 +2782,8 @@ fn wire(app: &Rc<App>) {
     w.on_assist_preview(|operation, question, at| {
         with_app(|app| {
             app.assist_excluded.borrow_mut().clear();
-            let args = match operation.as_str() {
-                "ask" => serde_json::json!({ "question": question.as_str(), "at": at.as_str() }),
-                "continue" | "rewrite" => {
-                    let scene = app
-                        .workspace
-                        .borrow()
-                        .desk()
-                        .active_scene
-                        .clone()
-                        .unwrap_or_default();
-                    serde_json::json!({ "scene": scene, "instruction": question.as_str() })
-                }
-                _ => {
-                    let scene = app
-                        .workspace
-                        .borrow()
-                        .desk()
-                        .active_scene
-                        .clone()
-                        .unwrap_or_default();
-                    serde_json::json!({ "scene": scene })
-                }
-            };
+            app.assist_all_items.borrow_mut().clear();
+            let args = ui_ext::build_assist_args(app, &operation, &question, &at, &[]);
             let result = app.workspace.borrow_mut().assist_preview(&operation, args);
             app.sync();
             let announce = match result {
@@ -3475,6 +3466,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         commands_for_open: std::cell::Cell::new(false),
         caret_offset: std::cell::Cell::new(0),
         assist_excluded: RefCell::new(Vec::new()),
+        assist_all_items: RefCell::new(Vec::new()),
         lines_show_planned: std::cell::Cell::new(true),
         lines_show_offstage: std::cell::Cell::new(true),
     });

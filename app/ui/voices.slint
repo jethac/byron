@@ -11,6 +11,7 @@ import { VoiceRow } from "types.slint";
 export component VoicesView inherits VerticalLayout {
     in property <[VoiceRow]> voice-rows;
     in property <[SelectOption]> entity-options;
+    in property <[SelectOption]> card-target-options;
     in property <string> voice-error;
     in-out property <string> voice-id;
     in-out property <string> voice-entity;
@@ -24,6 +25,8 @@ export component VoicesView inherits VerticalLayout {
     in-out property <bool> voice-from-prose;
 
     in-out property <string> card-import-path;
+    in-out property <string> card-import-target: "__new__";
+    in-out property <string> card-import-from: "1.1.1";
     in-out property <string> card-export-path;
     in-out property <bool> show-card-drawer: false;
     in property <string> card-message;
@@ -72,19 +75,39 @@ export component VoicesView inherits VerticalLayout {
                 spacing: 8px;
                 cross-axis-alignment: end;
                 PathField {
-                    horizontal-stretch: 1;
+                    horizontal-stretch: 2;
                     size: ControlSize.sm;
                     label: "Import SillyTavern Character Card (V2/V3 JSON or PNG)";
                     placeholder: "character-card.png or .json";
                     text <=> root.card-import-path;
                     browse-clicked => { root.browse-card-import(); }
                 }
+                Select {
+                    horizontal-stretch: 1;
+                    size: ControlSize.sm;
+                    label: "Import destination";
+                    value <=> root.card-import-target;
+                    options: root.card-target-options;
+                }
+                TextField {
+                    width: 110px;
+                    size: ControlSize.sm;
+                    label: "Starts at";
+                    placeholder: "1.1.1";
+                    text <=> root.card-import-from;
+                }
                 Button {
                     text: "Import card";
                     variant: ButtonVariant.primary;
                     size: ControlSize.sm;
                     enabled: root.card-import-path != "";
-                    clicked => { root.import-voice-card(root.card-import-path, root.voice-entity, root.voice-from); }
+                    clicked => {
+                        root.import-voice-card(
+                            root.card-import-path,
+                            root.card-import-target == "__new__" ? "" : root.card-import-target,
+                            root.card-import-from
+                        );
+                    }
                 }
             }
             if root.voice-id != "": HorizontalLayout {

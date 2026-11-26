@@ -12,6 +12,7 @@ import { AssistSuggestion, AssistItemRow } from "types.slint";
 export component AssistView inherits VerticalLayout {
     in-out property <string> assist-operation: "ask"; // "ask" | "critique" | "extract" | "continue" | "rewrite"
     in-out property <string> assist-question;
+    in-out property <string> assist-selection;
     in-out property <string> assist-at;
     in property <string> assist-scene-label;
     in property <bool> assist-previewed;
@@ -34,7 +35,7 @@ export component AssistView inherits VerticalLayout {
     private property <bool> show-exact-messages: false;
 
     callback assist-preview(operation: string, question: string, at: string);
-    callback assist-toggle-exclude(index: int);
+    callback assist-toggle-exclude(id: string);
     callback assist-send();
     callback assist-cancel();
     callback assist-keep(text: string);
@@ -122,8 +123,14 @@ export component AssistView inherits VerticalLayout {
                                     compact: true;
                                     body: root.assist-scene-label;
                                 }
+                                if root.assist-operation == "rewrite": TextArea {
+                                    label: "Selected passage from saved scene (required)";
+                                    placeholder: "Paste or select the exact passage from the saved scene to rewrite…";
+                                    preferred-height: 76px;
+                                    text <=> root.assist-selection;
+                                }
                                 if root.assist-operation == "continue" || root.assist-operation == "rewrite" || root.assist-operation == "critique": TextField {
-                                    label: root.assist-operation == "rewrite" ? "Rewrite direction (optional)"
+                                    label: root.assist-operation == "rewrite" ? "Rewrite instruction (required)"
                                         : root.assist-operation == "continue" ? "Direction for continuation (optional)"
                                         : "Focus for critique (optional)";
                                     size: ControlSize.sm;
@@ -209,10 +216,10 @@ export component AssistView inherits VerticalLayout {
                                             Label { text: item.preview; font-size: 10px; color: Theme.color.text-muted; overflow: elide; }
                                         }
                                         Badge { text: item.tokens + " tok"; mono: true; tone: BadgeTone.neutral; compact: true; }
-                                        IconButton {
+                                        if item.removable: IconButton {
                                             icon: item.excluded ? Icons.plus : Icons.close;
                                             label: item.excluded ? "Re-include " + item.label : "Exclude " + item.label;
-                                            clicked => { root.assist-toggle-exclude(item.index); }
+                                            clicked => { root.assist-toggle-exclude(item.id); }
                                         }
                                     }
                                 }

@@ -192,11 +192,13 @@ export struct AssistSuggestion {
 
 /// One item in the Assist itemized context preview (B-38).
 export struct AssistItemRow {
+    id: string,
     index: int,
     label: string,
     characters: int,
     tokens: int,
     preview: string,
+    removable: bool,
     excluded: bool,
 }
 

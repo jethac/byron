@@ -208,6 +208,8 @@ export component AppWindow inherits WorkspaceShell {
     in property <[SelectOption]> marker-thread-options;
     in property <[SelectOption]> marker-fact-options;
     out property <bool> editor-has-selection: desk-view.editor-has-selection;
+    out property <int> editor-anchor-offset: desk-view.editor-anchor-offset;
+    out property <int> editor-cursor-offset: desk-view.editor-cursor-offset;
     callback mark-selection(anchor: int, cursor: int, kind: string, note: string);
     callback reattach-marker(proposal: string, anchor: int, cursor: int);
     callback reject-marker(proposal: string);
@@ -257,6 +259,7 @@ export component AppWindow inherits WorkspaceShell {
     // ---- assist
     in-out property <string> assist-operation: "ask";
     in-out property <string> assist-question;
+    in-out property <string> assist-selection;
     in-out property <string> assist-at;
     in property <string> assist-scene-label;
     in property <bool> assist-previewed;
@@ -275,7 +278,7 @@ export component AppWindow inherits WorkspaceShell {
     in property <string> assist-error;
     in property <string> assist-next;
     callback assist-preview(operation: string, question: string, at: string);
-    callback assist-toggle-exclude(index: int);
+    callback assist-toggle-exclude(id: string);
     callback assist-send();
     callback assist-cancel();
     callback assist-keep(text: string);
@@ -415,6 +418,9 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> voice-example;
     in-out property <bool> voice-from-prose;
     in-out property <string> card-import-path;
+    in-out property <string> card-import-target: "__new__";
+    in-out property <string> card-import-from: "1.1.1";
+    in property <[SelectOption]> card-target-options;
     in-out property <string> card-export-path;
     in property <string> card-message;
     callback save-voice-phase();
@@ -983,6 +989,7 @@ export component AppWindow inherits WorkspaceShell {
             height: 100%;
             voice-rows: root.voice-rows;
             entity-options: root.entity-options;
+            card-target-options: root.card-target-options;
             voice-error: root.voice-error;
             voice-id <=> root.voice-id;
             voice-entity <=> root.voice-entity;
@@ -995,6 +1002,8 @@ export component AppWindow inherits WorkspaceShell {
             voice-example <=> root.voice-example;
             voice-from-prose <=> root.voice-from-prose;
             card-import-path <=> root.card-import-path;
+            card-import-target <=> root.card-import-target;
+            card-import-from <=> root.card-import-from;
             card-export-path <=> root.card-export-path;
             card-message: root.card-message;
 
@@ -1013,6 +1022,7 @@ export component AppWindow inherits WorkspaceShell {
             height: 100%;
             assist-operation <=> root.assist-operation;
             assist-question <=> root.assist-question;
+            assist-selection <=> root.assist-selection;
             assist-at <=> root.assist-at;
             assist-scene-label: root.assist-scene-label;
             assist-previewed: root.assist-previewed;
@@ -1032,7 +1042,7 @@ export component AppWindow inherits WorkspaceShell {
             assist-next: root.assist-next;
 
             assist-preview(op, q, at) => { root.assist-preview(op, q, at); }
-            assist-toggle-exclude(idx) => { root.assist-toggle-exclude(idx); }
+            assist-toggle-exclude(id) => { root.assist-toggle-exclude(id); }
             assist-send => { root.assist-send(); }
             assist-cancel => { root.assist-cancel(); }
             assist-keep(t) => { root.assist-keep(t); }

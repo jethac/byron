@@ -200,6 +200,7 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-11"], // 66 New chapter creates next chapter scene and opens it on the Desk
     &["B-36", "B-35"], // 67 Unified Queue surfaces items and toggles checker rules live
     &["B-42", "B-46"], // 68 Kits Obsidian Vault exports a scoped reader vault cleanly
+    &["B-38", "B-39"], // 69 Assist exclude_items drops excluded items & Rewrite previews cleanly
 ];
 
 /// One line per journey, for the report and the docs.
@@ -3991,6 +3992,7 @@ const STEPS: &[Step] = &[
         |app, _| {
             let w = &app.window;
             let before = w.get_scenes().row_count();
+            let before_active = w.get_active_scene();
             w.invoke_new_chapter();
             let after = w.get_scenes().row_count();
             check(
@@ -4000,6 +4002,13 @@ const STEPS: &[Step] = &[
             check(
                 w.get_view() == "desk",
                 format!("new chapter left view at {}", w.get_view()),
+            )?;
+            check(
+                w.get_active_scene() != before_active && !w.get_active_scene().is_empty(),
+                format!(
+                    "new chapter did not open its new scene (still {:?})",
+                    w.get_active_scene()
+                ),
             )?;
             Ok(format!(
                 "{} ({}) opened; {} scenes total",
@@ -4063,6 +4072,82 @@ const STEPS: &[Step] = &[
                 "reader obsidian vault exported private notebook",
             )?;
             Ok(format!("vault exported to {}", vault.display()))
+        },
+    ),
+    (
+        "Assist: excluding a removable preview item omits it from messages; Rewrite previews with selection",
+        |app, _| {
+            let w = &app.window;
+            // Open a scene with saved prose ("Bridge") for Rewrite + Ask exclusion checks.
+            let bridge = scene_id(app, "Bridge")?;
+            w.invoke_select_scene(bridge);
+            let saved = app.workspace.borrow().desk().saved_text.clone();
+            let excerpt: String = saved.chars().take(12).collect();
+            check(!excerpt.is_empty(), "Bridge scene has no saved text")?;
+
+            // 1. B-38: Exclude a removable item in Ask preview and verify it disappears from messages.
+            w.set_view("assist".into());
+            w.set_assist_operation("ask".into());
+            w.set_assist_question("What is Mira's rank?".into());
+            w.set_assist_at("1.4.1".into());
+            w.invoke_assist_preview("ask".into(), "What is Mira's rank?".into(), "1.4.1".into());
+            check(
+                w.get_assist_previewed(),
+                format!("ask preview failed: {}", w.get_assist_error()),
+            )?;
+            let before_msgs = w.get_assist_messages().to_string();
+            let removable = w
+                .get_assist_item_rows()
+                .iter()
+                .find(|r| r.removable && !r.excluded)
+                .ok_or("no removable preview item found")?;
+            let removed_id = removable.id.clone();
+            let removed_preview = removable.preview.to_string();
+            w.invoke_assist_toggle_exclude(removed_id.clone());
+            let after_msgs = w.get_assist_messages().to_string();
+            check(
+                after_msgs.len() < before_msgs.len(),
+                format!(
+                    "excluding {} did not shrink messages ({} -> {})",
+                    removed_id,
+                    before_msgs.len(),
+                    after_msgs.len()
+                ),
+            )?;
+            check(
+                !removed_preview.is_empty() && !after_msgs.contains(&removed_preview),
+                format!("excluded item {} still present in messages", removed_id),
+            )?;
+            // Re-include restores it.
+            w.invoke_assist_toggle_exclude(removed_id.clone());
+            check(
+                w.get_assist_messages().len() == before_msgs.len(),
+                "re-including excluded item did not restore messages",
+            )?;
+
+            // 2. B-39: Rewrite preview sends `selection` + `instruction` and succeeds.
+            w.set_assist_operation("rewrite".into());
+            w.set_assist_selection(excerpt.as_str().into());
+            w.set_assist_question("Tighten the rhythm".into());
+            w.invoke_assist_preview("rewrite".into(), "Tighten the rhythm".into(), "".into());
+            check(
+                w.get_assist_previewed(),
+                format!(
+                    "rewrite preview failed: {} {}",
+                    w.get_assist_error(),
+                    w.get_assist_next()
+                ),
+            )?;
+            check(
+                w.get_assist_messages().contains(&excerpt),
+                "rewrite preview messages missing selected passage",
+            )?;
+            Ok(format!(
+                "excluded {} ({} -> {} chars) & rewrite previewed",
+                removed_id,
+                before_msgs.len(),
+                after_msgs.len()
+            ))
         },
     ),
 ];
