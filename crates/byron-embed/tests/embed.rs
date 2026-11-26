@@ -173,20 +173,26 @@ fn embed_f16_storage_roundtrips() {
     assert_eq!(&e.0[..512], e.prefix(256));
 }
 
-/// Fallback wrapped in a fixed sleep — slow enough to prove the editor isn't
-/// waiting on it, fast enough for a test.
-struct SlowEmbedder {
+/// Fallback that blocks inside its first embed until the test releases a gate —
+/// deterministically proves the editor can write concurrently while the worker
+/// is mid-embed, without any wall-clock timing flakiness on slow CI disks.
+struct GatedEmbedder {
     inner: HashedTokenEmbedder,
-    delay: Duration,
+    started: Arc<std::sync::atomic::AtomicBool>,
+    release: Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl ChunkEmbedder for SlowEmbedder {
+impl ChunkEmbedder for GatedEmbedder {
     fn name(&self) -> &str {
-        "slow-fallback"
+        "gated-fallback"
     }
 
     fn embed_document(&self, title: Option<&str>, text: &str) -> byron_embed::Result<Vec<f32>> {
-        std::thread::sleep(self.delay);
+        self.started
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        while !self.release.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         self.inner.embed_document(title, text)
     }
 
@@ -197,6 +203,8 @@ impl ChunkEmbedder for SlowEmbedder {
 
 #[test]
 fn queue_drains_in_background_without_blocking() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     let tmp = tempfile::tempdir().unwrap();
     let db = tmp.path().join("canon.db");
     let editor = Store::open(&db).unwrap();
@@ -205,21 +213,32 @@ fn queue_drains_in_background_without_blocking() {
     add_bare_chunk(&editor, &s, Position::para_pos(1, 1, 1, 2), "para two");
     assert_eq!(editor.pending_embed_count().unwrap(), 2);
 
-    // Each embed takes 400ms — the pair needs >=800ms on the worker.
+    let started = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
     let worker = EmbedWorker::spawn(
         &db,
-        Arc::new(SlowEmbedder {
+        Arc::new(GatedEmbedder {
             inner: HashedTokenEmbedder::new(),
-            delay: Duration::from_millis(400),
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
         }),
         4,
         Duration::from_millis(10),
     )
     .unwrap();
 
-    // The editor connection keeps writing while the worker is mid-embed:
-    // 20 inserts must finish well under one slow embed.
-    let t0 = Instant::now();
+    // Wait until the worker is actively mid-embed on the first chunk.
+    let start_deadline = Instant::now() + Duration::from_secs(10);
+    while !started.load(Ordering::SeqCst) {
+        assert!(
+            Instant::now() < start_deadline,
+            "embed worker never started"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // While the worker is held mid-embed, the editor connection keeps writing
+    // 20 new chunks on the same database without blocking on the worker.
     for i in 0..20u32 {
         add_bare_chunk(
             &editor,
@@ -228,20 +247,17 @@ fn queue_drains_in_background_without_blocking() {
             &format!("editor keeps typing {i}"),
         );
     }
-    let editor_elapsed = t0.elapsed();
-    assert!(
-        editor_elapsed < Duration::from_millis(300),
-        "editor blocked on embed queue: {editor_elapsed:?}"
-    );
+    assert_eq!(editor.pending_embed_count().unwrap(), 22);
 
-    // The queue drains on its own.
+    // Release the worker and confirm all 22 chunks drain in the background.
+    release.store(true, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if editor.pending_embed_count().unwrap() == 0 {
             break;
         }
         assert!(Instant::now() < deadline, "embed queue never drained");
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(20));
     }
     worker.shutdown();
 }
