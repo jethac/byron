@@ -80,12 +80,14 @@ impl XmlElement {
     }
 }
 
+const MAX_XML_DEPTH: usize = 256;
+
 /// Parse an XML document string into its root [`XmlElement`].
 pub(crate) fn parse_xml(input: &str) -> Result<XmlElement> {
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let mut parser = Parser { s: input, pos: 0 };
     parser.skip_prolog()?;
-    parser.parse_element()
+    parser.parse_element(0)
 }
 
 struct Parser<'a> {
@@ -143,7 +145,10 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn parse_element(&mut self) -> Result<XmlElement> {
+    fn parse_element(&mut self, depth: usize) -> Result<XmlElement> {
+        if depth > MAX_XML_DEPTH {
+            bail!("XML nesting exceeds maximum depth ({MAX_XML_DEPTH})");
+        }
         if !self.rest().starts_with('<') {
             bail!("expected `<` at byte {}", self.pos);
         }
@@ -218,7 +223,7 @@ impl<'a> Parser<'a> {
                     .ok_or_else(|| anyhow::anyhow!("unterminated XML PI"))?;
                 self.pos += end + 2;
             } else if r.starts_with('<') {
-                children.push(XmlChild::Element(self.parse_element()?));
+                children.push(XmlChild::Element(self.parse_element(depth + 1)?));
             } else {
                 let next_lt = r.find('<').unwrap_or(r.len());
                 let raw = &r[..next_lt];

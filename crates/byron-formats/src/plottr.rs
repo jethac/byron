@@ -80,6 +80,9 @@ pub fn import_plottr_value(store: &Store, val: &Value, source: &str) -> Result<P
     let Some(obj) = val.as_object() else {
         bail!("Plottr .pltr file must be a JSON object");
     };
+    // Namespace imported IDs by a canonical payload fingerprint independent of
+    // filename so distinct `outline.pltr` files never collide or overwrite threads.
+    let project_fp = derived_id("fp", &canonical_json(val));
 
     // Parse beats (either top-level array `beats` or nested `beats.1` / `beats.{bookId}` map).
     let mut beats = parse_beats(obj.get("beats"));
@@ -112,7 +115,7 @@ pub fn import_plottr_value(store: &Store, val: &Value, source: &str) -> Result<P
                 let notes = extract_plottr_text(m.get("notes"));
                 let eid = EntityId::from_string(derived_id(
                     "ent",
-                    &format!("pltr\u{1f}{source}\u{1f}{key}\u{1f}{raw_id}\u{1f}{name}"),
+                    &format!("pltr\u{1f}{project_fp}\u{1f}{key}\u{1f}{raw_id}\u{1f}{name}"),
                 ));
                 entities.push(Entity {
                     id: eid.clone(),
@@ -124,7 +127,7 @@ pub fn import_plottr_value(store: &Store, val: &Value, source: &str) -> Result<P
                     facts.push(Fact {
                         id: FactId::from_string(derived_id(
                             "fact",
-                            &format!("pltr_desc\u{1f}{source}\u{1f}{eid}"),
+                            &format!("pltr_desc\u{1f}{project_fp}\u{1f}{eid}"),
                         )),
                         subject: eid,
                         predicate: "description".to_string(),
@@ -170,7 +173,7 @@ pub fn import_plottr_value(store: &Store, val: &Value, source: &str) -> Result<P
         let ch = chapter_cursor;
         let nid = NodeId::from_string(derived_id(
             "node",
-            &format!("pltr_beat\u{1f}{source}\u{1f}{}\u{1f}{idx}", beat.id),
+            &format!("pltr_beat\u{1f}{project_fp}\u{1f}{}\u{1f}{idx}", beat.id),
         ));
         beat_to_chapter.insert(beat.id.clone(), (ch, nid.clone()));
         plan_nodes.push(PlanNode {
@@ -199,7 +202,7 @@ pub fn import_plottr_value(store: &Store, val: &Value, source: &str) -> Result<P
     for line in &lines {
         let tid = ThreadId::from_string(derived_id(
             "thr",
-            &format!("pltr_line\u{1f}{source}\u{1f}{}", line.id),
+            &format!("pltr_line\u{1f}{project_fp}\u{1f}{}", line.id),
         ));
         line_to_thread.insert(line.id.clone(), tid.clone());
         let earliest_ch = cards
@@ -245,7 +248,7 @@ pub fn import_plottr_value(store: &Store, val: &Value, source: &str) -> Result<P
                         chapter_cursor += 1;
                         let nid = NodeId::from_string(derived_id(
                             "node",
-                            &format!("pltr_beat_fallback\u{1f}{source}\u{1f}{}", card.beat_id),
+                            &format!("pltr_beat_fallback\u{1f}{project_fp}\u{1f}{}", card.beat_id),
                         ));
                         plan_nodes.push(PlanNode {
                             id: nid.clone(),
@@ -285,7 +288,7 @@ pub fn import_plottr_value(store: &Store, val: &Value, source: &str) -> Result<P
             .collect();
         let card_node_id = NodeId::from_string(derived_id(
             "node",
-            &format!("pltr_card\u{1f}{source}\u{1f}{}\u{1f}{idx}", card.id),
+            &format!("pltr_card\u{1f}{project_fp}\u{1f}{}\u{1f}{idx}", card.id),
         ));
         plan_nodes.push(PlanNode {
             id: card_node_id,
@@ -304,7 +307,7 @@ pub fn import_plottr_value(store: &Store, val: &Value, source: &str) -> Result<P
         scenes.push(Scene {
             id: SceneId::from_string(derived_id(
                 "sc",
-                &format!("pltr_scene\u{1f}{source}\u{1f}{}\u{1f}{idx}", card.id),
+                &format!("pltr_scene\u{1f}{project_fp}\u{1f}{}\u{1f}{idx}", card.id),
             )),
             position: pos,
             title: card.title.clone(),
@@ -324,8 +327,20 @@ pub fn import_plottr_value(store: &Store, val: &Value, source: &str) -> Result<P
 
     store
         .atomic(|s| {
+            let existing_threads: HashSet<String> = s
+                .threads(&Scope::Author, true)?
+                .into_iter()
+                .map(|t| t.id.0)
+                .collect();
+            let existing_nodes: HashSet<String> = s
+                .nodes(&Scope::Author, None)?
+                .into_iter()
+                .map(|n| n.id.0)
+                .collect();
             for ent in &entities {
-                s.upsert_entity(ent)?;
+                if s.entity(&ent.id, &Scope::Author)?.is_none() {
+                    s.upsert_entity(ent)?;
+                }
             }
             for fact in &facts {
                 if s.fact(&fact.id, &Scope::Author)?.is_none() {
@@ -333,10 +348,14 @@ pub fn import_plottr_value(store: &Store, val: &Value, source: &str) -> Result<P
                 }
             }
             for thr in &threads {
-                s.upsert_thread(thr)?;
+                if !existing_threads.contains(&thr.id.0) {
+                    s.upsert_thread(thr)?;
+                }
             }
             for node in &plan_nodes {
-                s.insert_node(node)?;
+                if !existing_nodes.contains(&node.id.0) {
+                    s.insert_node(node)?;
+                }
             }
             for sc in &scenes {
                 s.upsert_scene(sc)?;
@@ -407,72 +426,95 @@ pub fn render_plottr_json(store: &Store, title: &str) -> Result<Value> {
                 "bookId": n.span.0.book,
             }));
         }
-    } else {
-        for sc in &scenes {
-            if let std::collections::btree_map::Entry::Vacant(e) =
-                beat_id_by_chapter.entry(sc.position.chapter)
-            {
-                let bid = beats_json.len() + 1;
-                e.insert(bid);
-                beats_json.push(json!({
-                    "id": bid,
-                    "title": format!("Chapter {}", sc.position.chapter),
-                    "position": bid - 1,
-                    "bookId": sc.position.book,
-                }));
-            }
+    }
+    // Ensure every manuscript chapter also has a beat so standalone scenes are never dropped.
+    for sc in &scenes {
+        if let std::collections::btree_map::Entry::Vacant(e) =
+            beat_id_by_chapter.entry(sc.position.chapter)
+        {
+            let bid = beats_json.len() + 1;
+            e.insert(bid);
+            beats_json.push(json!({
+                "id": bid,
+                "title": format!("Chapter {}", sc.position.chapter),
+                "position": bid - 1,
+                "bookId": sc.position.book,
+            }));
         }
     }
 
-    // Cards from child PlanNodes (or scenes if no child PlanNodes exist).
+    // Cards from child PlanNodes merged with matching manuscript scenes, PLUS
+    // every remaining standalone manuscript scene so no prose is ever dropped.
     let mut child_nodes: Vec<&PlanNode> = nodes.iter().filter(|n| n.parent.is_some()).collect();
     child_nodes.sort_by(|a, b| {
         (a.span.0, a.order, a.id.as_str()).cmp(&(b.span.0, b.order, b.id.as_str()))
     });
 
+    let scene_by_pos: HashMap<Position, &Scene> =
+        scenes.iter().map(|sc| (sc.position, sc)).collect();
+    let mut emitted_scenes: HashSet<String> = HashSet::new();
     let mut cards_json = Vec::new();
-    if !child_nodes.is_empty() {
-        for (i, n) in child_nodes.iter().enumerate() {
-            let beat_id = n
-                .parent
-                .as_ref()
-                .and_then(|p| beat_id_by_node.get(p.as_str()).copied())
-                .or_else(|| beat_id_by_chapter.get(&n.span.0.chapter).copied())
-                .unwrap_or(1);
-            let line_id = n
-                .threads
-                .first()
-                .and_then(|t| line_id_map.get(t.as_str()).copied())
-                .unwrap_or(1);
-            let desc = if !n.summary.is_empty() {
-                n.summary.clone()
-            } else {
-                n.synopsis.clone().unwrap_or_default()
-            };
-            cards_json.push(json!({
-                "id": i + 1,
-                "title": n.label,
-                "description": desc,
-                "beatId": beat_id,
-                "lineId": line_id,
-                "positionInBeat": n.order,
-            }));
+    let mut next_card_id = 1usize;
+
+    for n in &child_nodes {
+        let beat_id = n
+            .parent
+            .as_ref()
+            .and_then(|p| beat_id_by_node.get(p.as_str()).copied())
+            .or_else(|| beat_id_by_chapter.get(&n.span.0.chapter).copied())
+            .unwrap_or(1);
+        let line_id = n
+            .threads
+            .first()
+            .and_then(|t| line_id_map.get(t.as_str()).copied())
+            .unwrap_or(1);
+        let matched_scene = scene_by_pos
+            .get(&n.span.0)
+            .copied()
+            .filter(|sc| emitted_scenes.insert(sc.id.0.clone()));
+        let desc = match matched_scene {
+            Some(sc) if !sc.text.trim().is_empty() => sc.text.clone(),
+            _ => {
+                if !n.summary.is_empty() {
+                    n.summary.clone()
+                } else {
+                    n.synopsis.clone().unwrap_or_default()
+                }
+            }
+        };
+        let title = if !n.label.is_empty() {
+            n.label.clone()
+        } else {
+            matched_scene.map(|sc| sc.title.clone()).unwrap_or_default()
+        };
+        cards_json.push(json!({
+            "id": next_card_id,
+            "title": title,
+            "description": desc,
+            "beatId": beat_id,
+            "lineId": line_id,
+            "positionInBeat": n.order,
+        }));
+        next_card_id += 1;
+    }
+
+    for sc in &scenes {
+        if emitted_scenes.contains(&sc.id.0) {
+            continue;
         }
-    } else {
-        for (i, sc) in scenes.iter().enumerate() {
-            let beat_id = beat_id_by_chapter
-                .get(&sc.position.chapter)
-                .copied()
-                .unwrap_or(1);
-            cards_json.push(json!({
-                "id": i + 1,
-                "title": sc.title,
-                "description": sc.text,
-                "beatId": beat_id,
-                "lineId": 1,
-                "positionInBeat": sc.position.scene.saturating_sub(1),
-            }));
-        }
+        let beat_id = beat_id_by_chapter
+            .get(&sc.position.chapter)
+            .copied()
+            .unwrap_or(1);
+        cards_json.push(json!({
+            "id": next_card_id,
+            "title": sc.title,
+            "description": sc.text,
+            "beatId": beat_id,
+            "lineId": 1,
+            "positionInBeat": sc.position.scene.saturating_sub(1),
+        }));
+        next_card_id += 1;
     }
 
     let first_desc = |eid: &EntityId| -> String {
@@ -686,6 +728,44 @@ fn val_id(v: Option<&Value>) -> String {
         Some(Value::Number(n)) => n.to_string(),
         _ => String::new(),
     }
+}
+
+fn canonical_json(v: &Value) -> String {
+    fn write_canon(v: &Value, out: &mut String) {
+        match v {
+            Value::Null => out.push_str("null"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Number(n) => out.push_str(&n.to_string()),
+            Value::String(s) => out.push_str(&serde_json::to_string(s).unwrap_or_default()),
+            Value::Array(arr) => {
+                out.push('[');
+                for (i, item) in arr.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_canon(item, out);
+                }
+                out.push(']');
+            }
+            Value::Object(map) => {
+                out.push('{');
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::to_string(k).unwrap_or_default());
+                    out.push(':');
+                    write_canon(&map[*k], out);
+                }
+                out.push('}');
+            }
+        }
+    }
+    let mut out = String::new();
+    write_canon(v, &mut out);
+    out
 }
 
 fn derived_id(prefix: &str, seed: &str) -> String {

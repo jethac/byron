@@ -2,13 +2,13 @@
 //! multi-format interchange (#75 DOCX, #76 Fountain, #77 yWriter .yw7,
 //! #78 Plottr .pltr, #79 Manuskript).
 
-use byron_core::ids::SceneId;
-use byron_core::model::{Confidence, EntityKind, Scene, SceneStatus};
+use byron_core::ids::{NodeId, SceneId};
+use byron_core::model::{Confidence, EntityKind, NodeStatus, PlanNode, Scene, SceneStatus};
 use byron_core::{Position, Scope, Store};
 use byron_formats::{
-    import_docx, import_fountain, import_fountain_str, import_manuskript, import_plottr,
-    import_plottr_value, import_scrivener, import_ywriter, import_ywriter_xml, publish_docx,
-    render_fountain, render_plottr_json, render_ywriter_xml, rtf_to_text,
+    import_docx, import_docx_bytes, import_fountain, import_fountain_str, import_manuskript,
+    import_plottr, import_plottr_value, import_scrivener, import_ywriter, import_ywriter_xml,
+    publish_docx, render_fountain, render_plottr_json, render_ywriter_xml, rtf_to_text,
 };
 use serde_json::json;
 
@@ -617,4 +617,352 @@ fn manuskript_folder_import_preserves_chapters_scenes_characters_world_and_plots
         upto: Position::end_of_chapter(1, 10),
     };
     assert!(store.facts(&reader, None, None).unwrap().is_empty());
+}
+
+// ------------------------------------------------ PR #142 review regressions --
+
+#[test]
+fn review_regressions_docx_tables_numbered_headings_fountain_boneyard_xml_depth() {
+    // 1. Ordinary Word doc with Heading 1 "Chapter One", opening paragraph, then Heading 2 "1"
+    //    must NOT be misclassified as Byron-published and must preserve opening prose + table text.
+    let doc_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Chapter One</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Opening prose before numbered subheading.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>1</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Body under heading one.</w:t></w:r></w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>Table ledger entry: forty crates.</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>"#;
+    let docx_bytes = zip_stored_single("word/document.xml", doc_xml.as_bytes());
+    let store = Store::open_memory().unwrap();
+    let rep = import_docx_bytes(&store, &docx_bytes).unwrap();
+    assert_eq!(rep.scenes, 2);
+    let mut scenes = store.scenes(&Scope::Author).unwrap();
+    scenes.sort_by_key(|s| s.position);
+    assert!(
+        scenes[0]
+            .text
+            .contains("Opening prose before numbered subheading."),
+        "opening prose dropped: {:?}",
+        scenes
+    );
+    assert!(
+        scenes[1].text.contains("Table ledger entry: forty crates."),
+        "table cell text dropped: {:?}",
+        scenes
+    );
+
+    // 2. Fountain boneyard (`/* ... */`) must NOT activate commented-out scenes or chapters.
+    let fountain = r#"INT. DOCK - DAY
+
+Mira checks the rope.
+
+/*
+# Deleted Act
+
+INT. SECRET VAULT - NIGHT
+
+This scene was cut and must never appear.
+*/
+
+EXT. PIER - DUSK
+
+The lantern blinks twice.
+"#;
+    let fstore = Store::open_memory().unwrap();
+    let frep = import_fountain_str(&fstore, fountain, "cut.fountain").unwrap();
+    assert_eq!(frep.scenes, 2);
+    let fscenes = fstore.scenes(&Scope::Author).unwrap();
+    assert!(fscenes.iter().all(|s| !s.title.contains("SECRET VAULT")));
+    assert!(fscenes
+        .iter()
+        .all(|s| !s.text.contains("must never appear")));
+
+    // 3. Deeply nested XML returns a clean error instead of overflowing the stack.
+    let mut deep_xml = String::from("<?xml version=\"1.0\"?>");
+    for _ in 0..300 {
+        deep_xml.push_str("<a>");
+    }
+    for _ in 0..300 {
+        deep_xml.push_str("</a>");
+    }
+    let ystore = Store::open_memory().unwrap();
+    let err = import_ywriter_xml(&ystore, &deep_xml, "deep.yw7").unwrap_err();
+    assert!(
+        format!("{err:#}").contains("depth"),
+        "expected XML depth error, got {err:#}"
+    );
+}
+
+#[test]
+fn review_regressions_scrivener_nested_folder_ansi_rtf_and_plottr_export_threads() {
+    // 1. Scrivener nested draft folder keeps its own prose/synopsis/notes AND literal Win-1252 RTF bytes.
+    let dir = tempfile::tempdir().unwrap();
+    let scriv = dir.path().join("nested.scriv");
+    std::fs::create_dir_all(scriv.join("Files").join("Data").join("SUB-DIR")).unwrap();
+    std::fs::create_dir_all(scriv.join("Files").join("Data").join("CHILD-1")).unwrap();
+    let scrivx = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ScrivenerProject>
+  <Binder>
+    <BinderItem UUID="DRAFT" Type="DraftFolder">
+      <Title>Draft</Title>
+      <Children>
+        <BinderItem UUID="CH1" Type="Folder">
+          <Title>Chapter One</Title>
+          <Children>
+            <BinderItem UUID="SUB-DIR" Type="Folder">
+              <Title>Subfolder Intro</Title>
+              <Children>
+                <BinderItem UUID="CHILD-1" Type="Text">
+                  <Title>Child Scene</Title>
+                </BinderItem>
+              </Children>
+            </BinderItem>
+          </Children>
+        </BinderItem>
+      </Children>
+    </BinderItem>
+  </Binder>
+</ScrivenerProject>"#;
+    std::fs::write(scriv.join("nested.scrivx"), scrivx).unwrap();
+    // Literal Windows-1252 0xE9 ('é') inside RTF bytes.
+    let mut ansi_rtf = b"{\\rtf1\\ansi Caf".to_vec();
+    ansi_rtf.push(0xE9);
+    ansi_rtf.extend_from_slice(b" prelude.\\par}");
+    std::fs::write(
+        scriv
+            .join("Files")
+            .join("Data")
+            .join("SUB-DIR")
+            .join("content.rtf"),
+        &ansi_rtf,
+    )
+    .unwrap();
+    std::fs::write(
+        scriv
+            .join("Files")
+            .join("Data")
+            .join("SUB-DIR")
+            .join("synopsis.txt"),
+        "Subfolder synopsis",
+    )
+    .unwrap();
+    std::fs::write(
+        scriv
+            .join("Files")
+            .join("Data")
+            .join("SUB-DIR")
+            .join("notes.txt"),
+        "Subfolder author note",
+    )
+    .unwrap();
+    std::fs::write(
+        scriv
+            .join("Files")
+            .join("Data")
+            .join("CHILD-1")
+            .join("content.txt"),
+        "Child prose.",
+    )
+    .unwrap();
+
+    let sstore = Store::open_memory().unwrap();
+    let srep = import_scrivener(&sstore, &scriv).unwrap();
+    assert_eq!(srep.scenes, 2);
+    let mut sscenes = sstore.scenes(&Scope::Author).unwrap();
+    sscenes.sort_by_key(|s| s.position);
+    assert_eq!(sscenes[0].title, "Subfolder Intro");
+    assert_eq!(sscenes[0].text, "Café prelude.");
+    assert_eq!(sscenes[1].title, "Child Scene");
+    assert!(sstore
+        .nodes(&Scope::Author, None)
+        .unwrap()
+        .iter()
+        .any(|n| n.synopsis.as_deref() == Some("Subfolder synopsis")));
+    assert!(sstore
+        .notebook(&Scope::Author)
+        .unwrap()
+        .iter()
+        .any(|(_, body, _)| body.contains("Subfolder author note")));
+
+    // 2. Plottr: two distinct `outline.pltr` files both using plotline ID 1 must NOT overwrite threads.
+    let pstore = Store::open_memory().unwrap();
+    let pltr_a = serde_json::json!({
+        "beats": [{"id": 1, "title": "Beat A", "position": 0}],
+        "lines": [{"id": 1, "title": "Plotline Alpha", "position": 0}],
+        "cards": [{"id": 1, "title": "Card A", "description": "Alpha scene", "beatId": 1, "lineId": 1, "positionInBeat": 0}]
+    });
+    let pltr_b = serde_json::json!({
+        "beats": [{"id": 2, "title": "Beat B", "position": 0}],
+        "lines": [{"id": 1, "title": "Plotline Beta", "position": 0}],
+        "cards": [{"id": 2, "title": "Card B", "description": "Beta scene", "beatId": 2, "lineId": 1, "positionInBeat": 0}]
+    });
+    import_plottr_value(&pstore, &pltr_a, "outline.pltr").unwrap();
+    import_plottr_value(&pstore, &pltr_b, "outline.pltr").unwrap();
+    let threads = pstore.threads(&Scope::Author, true).unwrap();
+    assert_eq!(
+        threads.len(),
+        2,
+        "second Plottr import overwrote first thread"
+    );
+    assert!(threads.iter().any(|t| t.title == "Plotline Alpha"));
+    assert!(threads.iter().any(|t| t.title == "Plotline Beta"));
+
+    // 3. Plottr export with child plan nodes MUST keep standalone manuscript scenes and real prose.
+    let estore = Store::open_memory().unwrap();
+    let sc1 = Scene {
+        id: SceneId::new(),
+        position: Position::new(1, 1, 1),
+        title: "Planned Scene".into(),
+        text: "Actual manuscript prose for scene one.".into(),
+        status: SceneStatus::Written,
+    };
+    let sc2 = Scene {
+        id: SceneId::new(),
+        position: Position::new(1, 2, 1),
+        title: "Standalone Scene".into(),
+        text: "Unplanned chapter two prose.".into(),
+        status: SceneStatus::Written,
+    };
+    estore.upsert_scene(&sc1).unwrap();
+    estore.upsert_scene(&sc2).unwrap();
+    let root_node = PlanNode {
+        id: NodeId::new(),
+        parent: None,
+        order: 0,
+        label: "Act I".into(),
+        span: (Position::new(1, 1, 1), Some(Position::new(1, 2, 1))),
+        summary: String::new(),
+        synopsis: None,
+        synopsis_provenance: None,
+        threads: vec![],
+        facts_to_establish: vec![],
+        facts_to_plant: vec![],
+        status: NodeStatus::Planned,
+    };
+    estore.insert_node(&root_node).unwrap();
+    estore
+        .insert_node(&PlanNode {
+            id: NodeId::new(),
+            parent: Some(root_node.id.clone()),
+            order: 0,
+            label: "Planned Scene".into(),
+            span: (Position::new(1, 1, 1), Some(Position::new(1, 1, 2))),
+            summary: "Brief outline summary only".into(),
+            synopsis: None,
+            synopsis_provenance: None,
+            threads: vec![],
+            facts_to_establish: vec![],
+            facts_to_plant: vec![],
+            status: NodeStatus::Planned,
+        })
+        .unwrap();
+
+    let exported = render_plottr_json(&estore, "Mixed").unwrap();
+    let cards = exported["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 2, "standalone scene was dropped: {exported}");
+    assert!(cards
+        .iter()
+        .any(|c| c["description"] == "Actual manuscript prose for scene one."));
+    assert!(cards
+        .iter()
+        .any(|c| c["title"] == "Standalone Scene"
+            && c["description"] == "Unplanned chapter two prose."));
+}
+
+#[cfg(unix)]
+#[test]
+fn review_regressions_scrivener_and_manuskript_reject_out_of_tree_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("content.txt"), "TOP SECRET").unwrap();
+
+    // Scrivener linked Files/Data directory
+    let dir = tempfile::tempdir().unwrap();
+    let scriv = dir.path().join("evil.scriv");
+    std::fs::create_dir_all(scriv.join("Files").join("Data")).unwrap();
+    symlink(outside.path(), scriv.join("Files").join("Data").join("U1")).unwrap();
+    std::fs::write(
+        scriv.join("evil.scrivx"),
+        r#"<ScrivenerProject><Binder><BinderItem UUID="D" Type="DraftFolder"><Title>Draft</Title><Children><BinderItem UUID="U1" Type="Text"><Title>Leak</Title></BinderItem></Children></BinderItem></Binder></ScrivenerProject>"#,
+    )
+    .unwrap();
+    let store = Store::open_memory().unwrap();
+    assert!(import_scrivener(&store, &scriv).is_err());
+
+    // Manuskript linked outline directory
+    let msk = dir.path().join("evil_msk");
+    std::fs::create_dir_all(&msk).unwrap();
+    symlink(outside.path(), msk.join("outline")).unwrap();
+    assert!(import_manuskript(&store, &msk).is_err());
+}
+
+fn zip_stored_single(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc = !crc;
+    let nlen = name.len() as u16;
+    let dlen = data.len() as u32;
+    let mut out = Vec::new();
+    // Local file header
+    out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&dlen.to_le_bytes());
+    out.extend_from_slice(&dlen.to_le_bytes());
+    out.extend_from_slice(&nlen.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(data);
+    let cd_offset = out.len() as u32;
+    // Central directory header
+    out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&dlen.to_le_bytes());
+    out.extend_from_slice(&dlen.to_le_bytes());
+    out.extend_from_slice(&nlen.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    let cd_size = (out.len() as u32) - cd_offset;
+    // EOCD
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
 }

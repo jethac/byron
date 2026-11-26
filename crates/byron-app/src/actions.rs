@@ -33,6 +33,7 @@ use crate::actions_phases as vp;
 use crate::actions_plan as pl;
 use crate::actions_project as p;
 use crate::actions_threads as t;
+use crate::actions_workflow as wf;
 
 use byron_formats::wire::WireFact;
 use byron_studio::{
@@ -621,19 +622,35 @@ fn canon_record_fact(
         existing.is_some_and(|f| serde_json::to_value(f).ok() == serde_json::to_value(&fact).ok());
     let changed = !same;
     let wire = serde_json::to_value(WireFact::from_model(&fact)).unwrap_or(Value::Null);
+    let mut stale_report = byron_core::stale::StaleReport::default();
     if !dry_run && changed {
+        let is_retcon = existing.is_some();
+        let edited = fact.clone();
         session.project.upsert_fact(fact).map_err(|e| {
             ActionError::new(
                 format!("The fact was not saved: {e:#}"),
                 "Nothing was changed. Fix what the message names and call again.",
             )
         })?;
+        if is_retcon {
+            if let Ok(rep) = byron_core::stale::flag_stale_for_fact_edit(
+                session.project.store(),
+                &edited,
+                "Retcon edit",
+            ) {
+                stale_report = rep;
+            }
+        }
     }
     Ok(json!({
         "dry_run": dry_run,
         "changed": changed,
         "created": existing.is_none(),
         "fact": wire,
+        "flagged_stale": {
+            "facts": stale_report.flagged_facts.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
+            "chunks": stale_report.flagged_chunks.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+        },
     }))
 }
 
@@ -1204,7 +1221,7 @@ static REGISTRY: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "checker_rules",
-        title: "List continuity checker rules",
+        title: "List checker rules",
         journey: "B-35",
         description: "List every continuity checker rule with its enabled/disabled state. Author sessions only.",
         params: &[],
@@ -1227,7 +1244,7 @@ static REGISTRY: &[ActionSpec] = &[
     },
     ActionSpec {
         name: "checker_apply_fix",
-        title: "Apply a safe fix for a continuity finding",
+        title: "Apply a safe finding fix",
         journey: "B-35",
         description: "Apply a safe, explicit fix for a finding from continuity_check (e.g. replace an early name or mark a conflicting fact disputed). Never runs automatically. Author sessions only.",
         params: &[
@@ -1976,6 +1993,141 @@ static REGISTRY: &[ActionSpec] = &[
         writes: true,
         aliases: &[],
         run: ic::obsidian_import,
+    },
+    ActionSpec {
+        name: "series_overview",
+        title: "Series overview",
+        journey: "B-09",
+        description: "Dashboard summary of the open series: writing position, word counts, queue counts, overdue threads, waiting markers, pending returns, stale flags, and last checkpoint. Strictly scoped.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: wf::series_overview,
+    },
+    ActionSpec {
+        name: "chapter_new",
+        title: "Start a new chapter",
+        journey: "B-11",
+        description: "Create the next chapter's planned leaf node and first scene atomically in one action. Author only.",
+        params: &[
+            ParamSpec { name: "book", kind: ParamKind::Integer, required: false, help: "Book number, from 1 (default 1)." },
+            ParamSpec { name: "chapter", kind: ParamKind::Integer, required: false, help: "Explicit chapter number; defaults to next free chapter." },
+            ParamSpec { name: "title", kind: ParamKind::String, required: false, help: "Chapter label on the plan tree." },
+            ParamSpec { name: "scene_title", kind: ParamKind::String, required: false, help: "Title of the first scene." },
+            ParamSpec { name: "summary", kind: ParamKind::String, required: false, help: "Optional author plan summary." },
+            ParamSpec { name: "parent", kind: ParamKind::String, required: false, help: "Optional parent plan node id." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Idempotency key for safe retries." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: wf::chapter_new,
+    },
+    ActionSpec {
+        name: "chapter_finish",
+        title: "Finish a chapter",
+        journey: "B-19",
+        description: "Run chapter-scoped continuity checks, surface waiting markers and extraction readiness, and produce a checkpoint prompt summary. Author only.",
+        params: &[
+            ParamSpec { name: "chapter", kind: ParamKind::Integer, required: true, help: "Chapter number to finish." },
+            ParamSpec { name: "book", kind: ParamKind::Integer, required: false, help: "Book number (default 1)." },
+            ParamSpec { name: "include_extract_preview", kind: ParamKind::Boolean, required: false, help: "Include dry-run extraction previews per scene when a model is bound." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: wf::chapter_finish,
+    },
+    ActionSpec {
+        name: "queue_list",
+        title: "Unified triage queue",
+        journey: "B-36",
+        description: "Unified view over proposed extractions, continuity findings, waiting markers, translator return notes, and stale-fact review flags. Non-Author sessions receive an empty list.",
+        params: &[
+            ParamSpec { name: "kind", kind: ParamKind::String, required: false, help: "Filter by kind: all (default), extraction, continuity, marker_reanchor, translator_return, or stale_review." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: wf::queue_list,
+    },
+    ActionSpec {
+        name: "queue_act",
+        title: "Act on a triage queue item",
+        journey: "B-36",
+        description: "Resolve, accept, assert, reject, dismiss, or apply a safe fix to one item from queue_list. Author only.",
+        params: &[
+            ParamSpec { name: "kind", kind: ParamKind::String, required: true, help: "Item kind from queue_list." },
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Item id from queue_list." },
+            ParamSpec { name: "action", kind: ParamKind::String, required: true, help: "Action to take: assert, reject, resolve, dismiss, or apply_fix." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: wf::queue_act,
+    },
+    ActionSpec {
+        name: "backfill_plan",
+        title: "Plan canon backfill from import",
+        journey: "B-25",
+        description: "Plan a budgeted chapter-by-chapter canon backfill walk starting from chapter 1, reporting token estimates, progress, and batches. Author only.",
+        params: &[
+            ParamSpec { name: "budget_tokens", kind: ParamKind::Integer, required: false, help: "Token budget per batch (default 4000)." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: wf::backfill_plan,
+    },
+    ActionSpec {
+        name: "backfill_step",
+        title: "Run next canon backfill step",
+        journey: "B-25",
+        description: "Process the next chapter(s) in a canon backfill walk, surfacing unlinked alias candidates and optional dry-run extraction previews, and advancing progress. Author only.",
+        params: &[
+            ParamSpec { name: "book", kind: ParamKind::Integer, required: false, help: "Book number (default 1)." },
+            ParamSpec { name: "start_chapter", kind: ParamKind::Integer, required: false, help: "Start from this chapter instead of the next uncompleted chapter." },
+            ParamSpec { name: "max_chapters", kind: ParamKind::Integer, required: false, help: "How many chapters to process in this step (default 1)." },
+            ParamSpec { name: "use_model", kind: ParamKind::Boolean, required: false, help: "Also build dry-run extraction previews per scene." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: wf::backfill_step,
+    },
+    ActionSpec {
+        name: "plan_expand",
+        title: "Expand a plan node into child beats",
+        journey: "B-32",
+        description: "Split a plan node's span into nested, non-overlapping child plan nodes. Preview with dry_run first; never mutates without explicit acceptance. Author only.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Parent plan node id from plan_list." },
+            ParamSpec { name: "parts", kind: ParamKind::Integer, required: false, help: "Number of child beats to create (default 3, 2..=12)." },
+            ParamSpec { name: "labels", kind: ParamKind::String, required: false, help: "Optional comma-separated labels for the child nodes." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: wf::plan_expand,
+    },
+    ActionSpec {
+        name: "plan_collapse",
+        title: "Collapse child plan nodes into parent",
+        journey: "B-32",
+        description: "Fold a plan node's direct children (summaries, threads, facts) into the parent and remove the collapsed children atomically. Author only.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Parent plan node id from plan_list." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: wf::plan_collapse,
+    },
+    ActionSpec {
+        name: "plan_synopsise",
+        title: "Generate a reader-safe synopsis for a plan node",
+        journey: "B-32",
+        description: "Build a reveal-gated, reader-safe synopsis for a plan node so unrevealed names are genericised before saving. Author only.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Plan node id from plan_list." },
+            ParamSpec { name: "text", kind: ParamKind::String, required: false, help: "Optional draft text to reveal-gate; defaults to the node's summary." },
+            ParamSpec { name: "as_of", kind: ParamKind::String, required: false, help: "Position to gate reveals against; defaults to the node's span start." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: wf::plan_synopsise,
     },
 ];
 
