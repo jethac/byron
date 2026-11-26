@@ -29,6 +29,7 @@ mod actions_phases;
 mod actions_plan;
 mod actions_project;
 mod actions_threads;
+mod actions_workflow;
 pub mod mcp;
 pub mod prefs;
 pub mod provider;

@@ -532,7 +532,7 @@ pub fn export_series(store: &Store, scope: &Scope, path: &Path) -> Result<()> {
 
     // ---- derived kit artifacts (scoped records only) ----
     write_glossary(path, &entities, &aliases, &canonical_out)?;
-    write_register(path, &aliases)?;
+    write_register(path, store, scope, &aliases)?;
     write_lorebook(path, &entities, &aliases, &facts, &canonical_out)?;
 
     // ---- byron.json (manifest; genericisation lexicon rides along) ----
@@ -617,15 +617,38 @@ fn write_glossary(
         .with_context(|| format!("writing {}", path.join("glossary.tbx").display()))
 }
 
-fn write_register(path: &Path, aliases: &[byron_core::model::Alias]) -> Result<()> {
+fn write_register(
+    path: &Path,
+    store: &Store,
+    scope: &Scope,
+    aliases: &[byron_core::model::Alias],
+) -> Result<()> {
     let mut by_entity: BTreeMap<&str, Vec<&byron_core::model::Alias>> = BTreeMap::new();
     for a in aliases {
         by_entity.entry(a.entity.as_str()).or_default().push(a);
     }
+    let derived = byron_core::register::derive_register_rules(store, scope)?;
+    let mut rel_by_entity: BTreeMap<&str, Vec<&byron_core::register::RegisterRule>> =
+        BTreeMap::new();
+    for rule in &derived {
+        if rule.source_fact.is_some() {
+            rel_by_entity
+                .entry(rule.entity.as_str())
+                .or_default()
+                .push(rule);
+        }
+    }
+    let all_entities: std::collections::BTreeSet<&str> = by_entity
+        .keys()
+        .copied()
+        .chain(rel_by_entity.keys().copied())
+        .collect();
     let mut out: Vec<serde_json::Value> = Vec::new();
-    for (eid, list) in by_entity {
-        let mut terms: Vec<serde_json::Value> = list
-            .iter()
+    for eid in all_entities {
+        let mut terms: Vec<serde_json::Value> = by_entity
+            .get(eid)
+            .into_iter()
+            .flat_map(|list| list.iter())
             .map(|a| {
                 json!({
                     "name": a.name,
@@ -635,7 +658,25 @@ fn write_register(path: &Path, aliases: &[byron_core::model::Alias]) -> Result<(
             })
             .collect();
         terms.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        out.push(json!({"entity": eid, "terms": terms}));
+        let relationship_rules: Vec<serde_json::Value> = rel_by_entity
+            .get(eid)
+            .into_iter()
+            .flat_map(|list| list.iter())
+            .map(|r| {
+                json!({
+                    "register": r.register,
+                    "addressee": r.addressee.as_ref().map(|e| e.as_str()),
+                    "from": pos_to_string(&r.from),
+                    "until": r.until.as_ref().map(pos_to_string),
+                    "source_fact": r.source_fact.as_ref().map(|f| f.as_str()),
+                })
+            })
+            .collect();
+        let mut entry = json!({"entity": eid, "terms": terms});
+        if !relationship_rules.is_empty() {
+            entry["relationship_rules"] = json!(relationship_rules);
+        }
+        out.push(entry);
     }
     let yaml = serde_yaml::to_string(&out)?;
     fs::write(path.join("register.yaml"), yaml)

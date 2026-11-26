@@ -13,11 +13,13 @@ pub mod ids;
 pub mod invariant;
 pub mod model;
 pub mod position;
+pub mod register;
 pub mod repo;
 pub mod retrieve;
 pub mod reveal;
 pub mod schema;
 pub mod scope;
+pub mod stale;
 pub mod store;
 pub mod testkit;
 
