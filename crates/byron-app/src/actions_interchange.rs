@@ -11,11 +11,12 @@ use std::path::{Path, PathBuf};
 use byron_core::ids::{EntityId, NodeId, PhaseId};
 use byron_core::{Position, Scope};
 use byron_formats::{
-    apply_story_template, export_card_json_bytes, export_card_png_bytes, export_phase_card,
-    import_card_file, import_docx, import_fountain, import_lorebook_file, import_manuskript,
-    import_plottr, import_scrivener, import_ywriter, list_story_templates, render_fountain,
-    render_plottr_json, render_ywriter_xml, CardImportOptions, CardVersion, LorebookImportOptions,
-    TemplateApplyOptions,
+    apply_story_template, export_card_json_bytes, export_card_png_bytes, export_obsidian,
+    export_phase_card, import_card_file, import_docx, import_fountain, import_lorebook_file,
+    import_manuskript, import_obsidian, import_plottr, import_scrivener, import_ywriter,
+    list_story_templates, render_fountain, render_obsidian_vault, render_plottr_json,
+    render_ywriter_xml, CardImportOptions, CardVersion, LorebookImportOptions,
+    ObsidianImportOptions, TemplateApplyOptions,
 };
 use serde_json::{json, Map, Value};
 
@@ -777,6 +778,166 @@ pub(crate) fn manuskript_import(
     )?);
     run_append_import(session, dry_run, "The Manuskript import", |store| {
         let r = import_manuskript(store, &path)?;
+        Ok(serde_json::to_value(r)?)
+    })
+}
+
+// --------------------------------------------------- Obsidian Interop ------
+
+fn resolve_obsidian_scope(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+) -> Result<Scope, ActionError> {
+    if !session.scope().is_author() {
+        return Ok(session.scope().clone());
+    }
+    let scope_name = text(args, "scope").unwrap_or("author");
+    let chapter = args.get("through_chapter").and_then(Value::as_u64);
+    let upto_arg = text(args, "upto");
+
+    match scope_name {
+        "author" => {
+            if chapter.is_some() || upto_arg.is_some() {
+                return Err(ActionError::new(
+                    "`through_chapter` and `upto` are only used with `reader` or `translator` scope.",
+                    "Set `scope` to `reader` or `translator`, or omit the bound for an Author vault.",
+                ));
+            }
+            Ok(Scope::Author)
+        }
+        "reader" | "translator" => {
+            let upto = match (chapter, upto_arg) {
+                (Some(0), _) => {
+                    return Err(ActionError::new(
+                        "Chapter numbers start at 1.",
+                        "Pass `through_chapter` >= 1, or `upto` as book.chapter.scene.",
+                    ))
+                }
+                (Some(ch), None) => Position::end_of_chapter(1, ch as u32),
+                (None, Some(u)) => parse_position("upto", u)?,
+                (Some(_), Some(_)) => {
+                    return Err(ActionError::new(
+                        "Give `through_chapter` or `upto`, not both.",
+                        "Pass either `through_chapter` or `upto`.",
+                    ))
+                }
+                (None, None) => {
+                    return Err(ActionError::new(
+                        "A reader or translator Obsidian vault needs a bound.",
+                        "Pass `through_chapter` (e.g. 5) or `upto` (e.g. 1.5.1).",
+                    ))
+                }
+            };
+            if scope_name == "reader" {
+                Ok(Scope::Reader { upto })
+            } else {
+                Ok(Scope::Translator {
+                    upto,
+                    redact: Default::default(),
+                })
+            }
+        }
+        other => Err(ActionError::new(
+            format!("`scope` is `{other}`."),
+            "Use `author`, `reader`, or `translator`.",
+        )),
+    }
+}
+
+fn dir_bytes_tree(dir: &Path) -> std::io::Result<std::collections::BTreeMap<String, Vec<u8>>> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        out: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    ) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let p = entry?.path();
+            if p.is_dir() {
+                walk(root, &p, out)?;
+            } else {
+                let rel = p
+                    .strip_prefix(root)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.insert(rel, std::fs::read(&p)?);
+            }
+        }
+        Ok(())
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(dir, dir, &mut out)?;
+    Ok(out)
+}
+
+pub(crate) fn obsidian_export(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Exporting an Obsidian vault")?;
+    let scope = resolve_obsidian_scope(session, args)?;
+    let snap = session.project.snapshot().map_err(store_error)?;
+    let title = text(args, "title").unwrap_or(&snap.project.title);
+    let store = session.project.store();
+
+    let (rendered, report) = render_obsidian_vault(store, &scope, title)
+        .map_err(|e| failed("The Obsidian vault could not be rendered", e))?;
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "changed": true,
+            "would_export": report,
+        }));
+    }
+
+    let out = PathBuf::from(need_path(
+        args,
+        "out",
+        "destination folder for the Obsidian vault (must not exist yet)",
+    )?);
+    if out.exists() {
+        let expected: std::collections::BTreeMap<String, Vec<u8>> = rendered
+            .into_iter()
+            .map(|(k, v)| (k, v.into_bytes()))
+            .collect();
+        if out.is_dir() && dir_bytes_tree(&out).ok().is_some_and(|cur| cur == expected) {
+            return Ok(json!({
+                "dry_run": false,
+                "changed": false,
+                "exported": report,
+                "path": out.display().to_string(),
+            }));
+        }
+        return Err(ActionError::new(
+            format!("{} already holds something else.", out.display()),
+            "Choose a folder that does not exist yet. Byron never overwrites an exported vault.",
+        ));
+    }
+
+    let report = export_obsidian(store, &scope, &out, title)
+        .map_err(|e| failed("The Obsidian vault was not written", e))?;
+    Ok(json!({
+        "dry_run": false,
+        "changed": true,
+        "exported": report,
+        "path": out.display().to_string(),
+    }))
+}
+
+pub(crate) fn obsidian_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing an Obsidian vault")?;
+    let path = PathBuf::from(need_path(args, "path", "path to an Obsidian vault folder")?);
+    let opts = ObsidianImportOptions {
+        source: text(args, "source").map(str::to_string),
+        request_key: text(args, "request_key").map(str::to_string),
+    };
+    run_import_atomic(session, dry_run, "The Obsidian vault import", |store| {
+        let r = import_obsidian(store, &path, &opts)?;
         Ok(serde_json::to_value(r)?)
     })
 }

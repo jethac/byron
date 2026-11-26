@@ -1947,6 +1947,36 @@ static REGISTRY: &[ActionSpec] = &[
         aliases: &[],
         run: ic::manuskript_import,
     },
+    ActionSpec {
+        name: "obsidian_export",
+        title: "Export an Obsidian vault",
+        journey: "B-06",
+        description: "Export a browsable Obsidian vault (.md notes with YAML frontmatter and [[wikilinks]]). Strictly respects scope: author gets full canon/scenes/plan/threads/notebook; reader/translator at a bound gets zero future facts, zero unrevealed names, and zero private notes. Author sessions only.",
+        params: &[
+            ParamSpec { name: "out", kind: ParamKind::String, required: false, help: "Destination vault folder; must not exist yet. Not needed for a dry run." },
+            ParamSpec { name: "scope", kind: ParamKind::String, required: false, help: "author (default), reader, or translator." },
+            ParamSpec { name: "through_chapter", kind: ParamKind::Integer, required: false, help: "Last chapter visible when scope is reader or translator." },
+            ParamSpec { name: "upto", kind: ParamKind::String, required: false, help: "Exact position bound (book.chapter.scene) when scope is reader or translator." },
+            ParamSpec { name: "title", kind: ParamKind::String, required: false, help: "Vault index title (defaults to the project title)." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: ic::obsidian_export,
+    },
+    ActionSpec {
+        name: "obsidian_import",
+        title: "Import an Obsidian vault",
+        journey: "B-06",
+        description: "Import an Obsidian vault folder (.md notes with YAML frontmatter, [[wikilinks]], aliases, and #tags) into scenes, entities, aliases, Proposed facts (never auto-asserted), threads, plan nodes, and notebook notes. Author sessions only.",
+        params: &[
+            ParamSpec { name: "path", kind: ParamKind::String, required: true, help: "Path to the Obsidian vault directory." },
+            ParamSpec { name: "source", kind: ParamKind::String, required: false, help: "Provenance source label (defaults to folder name)." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Stable key so retrying the same import maps to the same ids." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: ic::obsidian_import,
+    },
 ];
 
 /// Every action, in the order they are listed to people and agents.
