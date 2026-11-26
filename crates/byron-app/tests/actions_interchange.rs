@@ -512,3 +512,155 @@ fn multi_format_import_and_export_actions_support_dry_run_idempotency_and_roundt
         "expected imported research note in note_list: {notes_res}"
     );
 }
+
+#[test]
+fn obsidian_export_and_import_actions_support_scope_dry_run_and_idempotency() {
+    let dir = tempfile::tempdir().unwrap();
+    let proj_path = dir.path().join("obs.byron");
+    StudioProject::create(&proj_path, "Obsidian Test", "original").unwrap();
+
+    let author = AgentSession::open(&proj_path, Scope::Author).unwrap();
+    let reader = AgentSession::open(
+        &proj_path,
+        Scope::Reader {
+            upto: Position::end_of_chapter(1, 2),
+        },
+    )
+    .unwrap();
+
+    // Seed an entity with late reveal + a ch 1 scene + a ch 5 scene + a notebook note.
+    let (ent_res, _) = tool(
+        &author,
+        "canon_record_entity",
+        json!({ "name": "Secret True Name", "notes": "AUTHOR-ONLY note", "request_key": "e1" }),
+    );
+    let eid = ent_res["id"].as_str().unwrap().to_string();
+    let _ = tool(
+        &author,
+        "canon_record_alias",
+        json!({ "entity": eid, "name": "The Stranger", "known_from": "1.1.1" }),
+    );
+    let _ = tool(
+        &author,
+        "canon_record_fact",
+        json!({
+            "subject": eid,
+            "predicate": "allegiance",
+            "object": "LATE-SECRET",
+            "true_from": "1.1.1",
+            "revealed_at": "1.5.1",
+            "note": "AUTHOR-ONLY citation"
+        }),
+    );
+    let _ = tool(
+        &author,
+        "scene_add",
+        json!({ "title": "Opening", "chapter": 1, "scene": 1 }),
+    );
+    let _ = tool(
+        &author,
+        "scene_save",
+        json!({ "scene": "1.1.1", "text": "The Stranger arrived at dawn." }),
+    );
+    let _ = tool(
+        &author,
+        "scene_add",
+        json!({ "title": "Reveal", "chapter": 5, "scene": 1 }),
+    );
+    let _ = tool(
+        &author,
+        "scene_save",
+        json!({ "scene": "1.5.1", "text": "FUTURE-CH5 Secret True Name spoke." }),
+    );
+    let _ = tool(
+        &author,
+        "note_add",
+        json!({ "body": "AUTHOR-ONLY scratchpad" }),
+    );
+
+    // Reader cannot write an export or import.
+    let (_, is_err) = tool(&reader, "obsidian_export", json!({ "dry_run": true }));
+    assert!(is_err);
+    let (_, is_err) = tool(
+        &reader,
+        "obsidian_import",
+        json!({ "path": dir.path().to_str().unwrap() }),
+    );
+    assert!(is_err);
+
+    // Author exports a Reader(ch 2) vault -> dry run, then write, then idempotent repeat.
+    let scoped_out = dir.path().join("vault_reader");
+    let (dry, is_err) = tool(
+        &author,
+        "obsidian_export",
+        json!({ "scope": "reader", "through_chapter": 2, "dry_run": true }),
+    );
+    assert!(!is_err, "{dry}");
+    assert_eq!(dry["would_export"]["scenes"], 1);
+    assert_eq!(dry["would_export"]["notebook"], 0);
+    assert!(!scoped_out.exists());
+
+    let (exp, is_err) = tool(
+        &author,
+        "obsidian_export",
+        json!({
+            "scope": "reader",
+            "through_chapter": 2,
+            "out": scoped_out.to_str().unwrap()
+        }),
+    );
+    assert!(!is_err, "{exp}");
+    assert_eq!(exp["changed"], true);
+
+    let (exp_again, is_err) = tool(
+        &author,
+        "obsidian_export",
+        json!({
+            "scope": "reader",
+            "through_chapter": 2,
+            "out": scoped_out.to_str().unwrap()
+        }),
+    );
+    assert!(!is_err, "{exp_again}");
+    assert_eq!(exp_again["changed"], false);
+
+    // Export full Author vault and import into a second project via `obsidian_import`.
+    let author_out = dir.path().join("vault_author");
+    let (aexp, is_err) = tool(
+        &author,
+        "obsidian_export",
+        json!({ "out": author_out.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{aexp}");
+    assert_eq!(aexp["changed"], true);
+
+    let proj2 = dir.path().join("obs_reimport.byron");
+    StudioProject::create(&proj2, "Reimported", "original").unwrap();
+    let author2 = AgentSession::open(&proj2, Scope::Author).unwrap();
+    let (imp_dry, is_err) = tool(
+        &author2,
+        "obsidian_import",
+        json!({ "path": author_out.to_str().unwrap(), "dry_run": true, "request_key": "obs-1" }),
+    );
+    assert!(!is_err, "{imp_dry}");
+    assert_eq!(imp_dry["dry_run"], true);
+    assert_eq!(imp_dry["changed"], true);
+
+    let (imp, is_err) = tool(
+        &author2,
+        "obsidian_import",
+        json!({ "path": author_out.to_str().unwrap(), "request_key": "obs-1" }),
+    );
+    assert!(!is_err, "{imp}");
+    assert_eq!(imp["changed"], true);
+    assert_eq!(imp["imported"]["scenes"], 2);
+    assert_eq!(imp["imported"]["entities"], 1);
+
+    let (imp_again, is_err) = tool(
+        &author2,
+        "obsidian_import",
+        json!({ "path": author_out.to_str().unwrap(), "request_key": "obs-1" }),
+    );
+    assert!(!is_err, "{imp_again}");
+    assert_eq!(imp_again["changed"], false);
+}

@@ -19,6 +19,7 @@ pub mod leaktest;
 pub mod manifest;
 pub mod manuskript;
 pub mod markdown;
+pub mod obsidian;
 pub mod plottr;
 pub mod project;
 pub mod publish;
@@ -50,6 +51,10 @@ pub use manifest::{
 };
 pub use manuskript::{import_manuskript, ManuskriptImportReport};
 pub use markdown::{import_markdown, publish_markdown};
+pub use obsidian::{
+    export_obsidian, import_obsidian, render_obsidian_vault, ObsidianExportReport,
+    ObsidianImportOptions, ObsidianImportReport,
+};
 pub use plottr::{import_plottr, import_plottr_value, render_plottr_json, PlottrImportReport};
 pub use project::{
     canon_db_path, create_project, open_project, validate_kind, Project, PROJECT_KINDS,
