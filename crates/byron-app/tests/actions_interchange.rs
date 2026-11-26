@@ -274,3 +274,189 @@ fn plan_templates_and_plan_apply_template_work_end_to_end() {
         .contains("unknown story template"));
     assert!(bad["next"].as_str().unwrap().contains("plan_templates"));
 }
+
+#[test]
+fn multi_format_import_and_export_actions_support_dry_run_idempotency_and_roundtrips() {
+    let dir = tempfile::tempdir().unwrap();
+    let proj_path = dir.path().join("formats.byron");
+    StudioProject::create(&proj_path, "Multi Format", "original").unwrap();
+
+    let author = AgentSession::open(&proj_path, Scope::Author).unwrap();
+    let reader = AgentSession::open(
+        &proj_path,
+        Scope::Reader {
+            upto: Position::end_of_chapter(1, 5),
+        },
+    )
+    .unwrap();
+
+    // 1. Fountain import -> export -> idempotent repeat
+    let f_in = dir.path().join("script.fountain");
+    std::fs::write(
+        &f_in,
+        "Title: Test Script\n\nINT. DOCKS - NIGHT\n\nMIRA\nWatch the lantern.\n",
+    )
+    .unwrap();
+
+    // Reader cannot import.
+    let (refused, is_err) = tool(
+        &reader,
+        "fountain_import",
+        json!({ "path": f_in.to_str().unwrap() }),
+    );
+    assert!(is_err);
+    assert!(refused["error"]
+        .as_str()
+        .unwrap()
+        .contains("Author session"));
+
+    // Dry run does not mutate project.
+    let (dry, is_err) = tool(
+        &author,
+        "fountain_import",
+        json!({ "path": f_in.to_str().unwrap(), "dry_run": true }),
+    );
+    assert!(!is_err, "{dry}");
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["changed"], true);
+
+    let (imp, is_err) = tool(
+        &author,
+        "fountain_import",
+        json!({ "path": f_in.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{imp}");
+    assert_eq!(imp["changed"], true);
+    assert_eq!(imp["imported"]["scenes"], 1);
+
+    // Repeating same import reports already_imported / changed: false.
+    let (dup, is_err) = tool(
+        &author,
+        "fountain_import",
+        json!({ "path": f_in.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{dup}");
+    assert_eq!(dup["changed"], false);
+    assert_eq!(dup["already_imported"], true);
+
+    // Fountain export + idempotent repeat
+    let f_out = dir.path().join("exported.fountain");
+    let (exp, is_err) = tool(
+        &author,
+        "fountain_export",
+        json!({ "out": f_out.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{exp}");
+    assert_eq!(exp["changed"], true);
+    let (exp2, is_err) = tool(
+        &author,
+        "fountain_export",
+        json!({ "out": f_out.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{exp2}");
+    assert_eq!(exp2["changed"], false);
+
+    // 2. Publish DOCX -> import DOCX into a second project via `docx_import`
+    let pub_dir = dir.path().join("docx_pub");
+    let (pub_res, is_err) = tool(
+        &author,
+        "publish",
+        json!({ "format": "docx", "out": pub_dir.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{pub_res}");
+
+    let proj2 = dir.path().join("docx_reimport.byron");
+    StudioProject::create(&proj2, "DOCX Target", "original").unwrap();
+    let author2 = AgentSession::open(&proj2, Scope::Author).unwrap();
+    let (docx_res, is_err) = tool(
+        &author2,
+        "docx_import",
+        json!({ "path": pub_dir.join("manuscript.docx").to_str().unwrap() }),
+    );
+    assert!(!is_err, "{docx_res}");
+    assert_eq!(docx_res["changed"], true);
+    assert_eq!(docx_res["imported"]["scenes"], 1);
+
+    // 3. yWriter export -> re-import into a third project
+    let yw_out = dir.path().join("out.yw7");
+    let (yw_exp, is_err) = tool(
+        &author,
+        "ywriter_export",
+        json!({ "out": yw_out.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{yw_exp}");
+    assert_eq!(yw_exp["changed"], true);
+    let proj3 = dir.path().join("yw_target.byron");
+    StudioProject::create(&proj3, "YW Target", "original").unwrap();
+    let author3 = AgentSession::open(&proj3, Scope::Author).unwrap();
+    let (yw_imp, is_err) = tool(
+        &author3,
+        "ywriter_import",
+        json!({ "path": yw_out.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{yw_imp}");
+    assert_eq!(yw_imp["changed"], true);
+    assert_eq!(yw_imp["imported"]["scenes"], 1);
+
+    // 4. Plottr export -> re-import into a fourth project
+    let pltr_out = dir.path().join("out.pltr");
+    let (pltr_exp, is_err) = tool(
+        &author,
+        "plottr_export",
+        json!({ "out": pltr_out.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{pltr_exp}");
+    assert_eq!(pltr_exp["changed"], true);
+    let proj4 = dir.path().join("pltr_target.byron");
+    StudioProject::create(&proj4, "PLTR Target", "original").unwrap();
+    let author4 = AgentSession::open(&proj4, Scope::Author).unwrap();
+    let (pltr_imp, is_err) = tool(
+        &author4,
+        "plottr_import",
+        json!({ "path": pltr_out.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{pltr_imp}");
+    assert_eq!(pltr_imp["changed"], true);
+
+    // 5. Scrivener & Manuskript action import
+    let scriv = dir.path().join("mini.scriv");
+    std::fs::create_dir_all(scriv.join("Files").join("Data").join("U1")).unwrap();
+    std::fs::write(
+        scriv.join("mini.scrivx"),
+        r#"<ScrivenerProject><Binder><BinderItem UUID="D" Type="DraftFolder"><Title>Draft</Title><Children><BinderItem UUID="U1" Type="Text"><Title>Scene One</Title></BinderItem></Children></BinderItem></Binder></ScrivenerProject>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        scriv
+            .join("Files")
+            .join("Data")
+            .join("U1")
+            .join("content.txt"),
+        "Scrivener prose.",
+    )
+    .unwrap();
+    let (scriv_imp, is_err) = tool(
+        &author4,
+        "scrivener_import",
+        json!({ "path": scriv.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{scriv_imp}");
+    assert_eq!(scriv_imp["changed"], true);
+    assert_eq!(scriv_imp["imported"]["scenes"], 1);
+
+    let msk = dir.path().join("mini_msk");
+    std::fs::create_dir_all(msk.join("outline").join("0-Ch1")).unwrap();
+    std::fs::write(
+        msk.join("outline").join("0-Ch1").join("0-Sc1.md"),
+        "title: Msk Scene\n\nManuskript prose.",
+    )
+    .unwrap();
+    let (msk_imp, is_err) = tool(
+        &author4,
+        "manuskript_import",
+        json!({ "path": msk.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{msk_imp}");
+    assert_eq!(msk_imp["changed"], true);
+    assert_eq!(msk_imp["imported"]["scenes"], 1);
+}

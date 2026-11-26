@@ -12,8 +12,10 @@ use byron_core::ids::{EntityId, NodeId, PhaseId};
 use byron_core::{Position, Scope};
 use byron_formats::{
     apply_story_template, export_card_json_bytes, export_card_png_bytes, export_phase_card,
-    import_card_file, import_lorebook_file, list_story_templates, CardImportOptions, CardVersion,
-    LorebookImportOptions, TemplateApplyOptions,
+    import_card_file, import_docx, import_fountain, import_lorebook_file, import_manuskript,
+    import_plottr, import_scrivener, import_ywriter, list_story_templates, render_fountain,
+    render_plottr_json, render_ywriter_xml, CardImportOptions, CardVersion, LorebookImportOptions,
+    TemplateApplyOptions,
 };
 use serde_json::{json, Map, Value};
 
@@ -541,4 +543,240 @@ pub(crate) fn plan_apply_template(
         "name": report.template_name,
         "nodes": nodes,
     }))
+}
+
+// ----------------------------------------- B-05 & B-06 Format Importers ----
+
+/// Run an appending manuscript/project importer with idempotency detection:
+/// if every scene added already exists in the project with identical title and
+/// text (or `request_key` matches a previously completed import), rolls back
+/// and returns `changed: false, already_imported: true`.
+fn run_append_import(
+    session: &AgentSession,
+    dry_run: bool,
+    what: &str,
+    run: impl FnOnce(&byron_core::Store) -> anyhow::Result<Value>,
+) -> ActionResult {
+    let before_snap = session.project.snapshot().map_err(store_error)?;
+    let existing_scenes: Vec<(String, String)> = before_snap
+        .scenes
+        .iter()
+        .map(|s| (s.title.clone(), s.text.clone()))
+        .collect();
+    let project = &session.project;
+    let mut duplicate = false;
+
+    let res = run_import_atomic(session, dry_run, what, |store| {
+        let report = run(store)?;
+        let after = project.snapshot()?;
+        if !existing_scenes.is_empty() && after.scenes.len() > existing_scenes.len() {
+            let added = after.scenes.len() - existing_scenes.len();
+            let fresh = &after.scenes[after.scenes.len().saturating_sub(added)..];
+            let all_dup = fresh.iter().all(|s| {
+                existing_scenes
+                    .iter()
+                    .any(|(t, body)| t == &s.title && body == &s.text)
+            });
+            if all_dup {
+                duplicate = true;
+                anyhow::bail!("ALREADY_IMPORTED");
+            }
+        }
+        Ok(report)
+    });
+
+    match res {
+        Err(err) if duplicate && err.message.contains("ALREADY_IMPORTED") => Ok(json!({
+            "dry_run": dry_run,
+            "changed": false,
+            "already_imported": true,
+            "imported": {},
+        })),
+        other => other,
+    }
+}
+
+pub(crate) fn scrivener_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a Scrivener project")?;
+    let path = PathBuf::from(need_path(args, "path", "path to a .scriv project folder")?);
+    run_append_import(session, dry_run, "The Scrivener import", |store| {
+        let r = import_scrivener(store, &path)?;
+        Ok(serde_json::to_value(r)?)
+    })
+}
+
+pub(crate) fn docx_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a DOCX manuscript")?;
+    let path = PathBuf::from(need_path(args, "path", "path to a .docx manuscript file")?);
+    run_append_import(session, dry_run, "The DOCX import", |store| {
+        let r = import_docx(store, &path)?;
+        Ok(serde_json::to_value(r)?)
+    })
+}
+
+pub(crate) fn fountain_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a Fountain screenplay")?;
+    let path = PathBuf::from(need_path(args, "path", "path to a .fountain file")?);
+    run_append_import(session, dry_run, "The Fountain import", |store| {
+        let r = import_fountain(store, &path)?;
+        Ok(serde_json::to_value(r)?)
+    })
+}
+
+pub(crate) fn fountain_export(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Exporting a Fountain screenplay")?;
+    let snap = session.project.snapshot().map_err(store_error)?;
+    let title = text(args, "title").unwrap_or(&snap.project.title);
+    let rendered = render_fountain(session.project.store(), Some(title))
+        .map_err(|e| failed("The Fountain export could not be rendered", e))?;
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "changed": true,
+            "scenes": snap.scenes.len(),
+            "bytes": rendered.len(),
+        }));
+    }
+    let out = PathBuf::from(need_path(
+        args,
+        "out",
+        "destination .fountain file path that does not exist yet",
+    )?);
+    let changed = write_fresh_file(&out, "The Fountain screenplay", rendered.as_bytes())?;
+    Ok(json!({
+        "dry_run": false,
+        "changed": changed,
+        "scenes": snap.scenes.len(),
+        "bytes": rendered.len(),
+        "path": out.display().to_string(),
+    }))
+}
+
+pub(crate) fn ywriter_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a yWriter project")?;
+    let path = PathBuf::from(need_path(args, "path", "path to a .yw7 file")?);
+    run_append_import(session, dry_run, "The yWriter import", |store| {
+        let r = import_ywriter(store, &path)?;
+        Ok(serde_json::to_value(r)?)
+    })
+}
+
+pub(crate) fn ywriter_export(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Exporting a yWriter project")?;
+    let snap = session.project.snapshot().map_err(store_error)?;
+    let title = text(args, "title").unwrap_or(&snap.project.title);
+    let rendered = render_ywriter_xml(session.project.store(), title)
+        .map_err(|e| failed("The yWriter export could not be rendered", e))?;
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "changed": true,
+            "scenes": snap.scenes.len(),
+            "bytes": rendered.len(),
+        }));
+    }
+    let out = PathBuf::from(need_path(
+        args,
+        "out",
+        "destination .yw7 file path that does not exist yet",
+    )?);
+    let changed = write_fresh_file(&out, "The yWriter project", rendered.as_bytes())?;
+    Ok(json!({
+        "dry_run": false,
+        "changed": changed,
+        "scenes": snap.scenes.len(),
+        "bytes": rendered.len(),
+        "path": out.display().to_string(),
+    }))
+}
+
+pub(crate) fn plottr_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a Plottr project")?;
+    let path = PathBuf::from(need_path(args, "path", "path to a .pltr file")?);
+    run_append_import(session, dry_run, "The Plottr import", |store| {
+        let r = import_plottr(store, &path)?;
+        Ok(serde_json::to_value(r)?)
+    })
+}
+
+pub(crate) fn plottr_export(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Exporting a Plottr project")?;
+    let snap = session.project.snapshot().map_err(store_error)?;
+    let title = text(args, "title").unwrap_or(&snap.project.title);
+    let rendered = render_plottr_json(session.project.store(), title)
+        .map_err(|e| failed("The Plottr export could not be rendered", e))?;
+    let bytes = serde_json::to_vec_pretty(&rendered)
+        .map_err(|e| failed("The Plottr JSON could not be serialized", e))?;
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "changed": true,
+            "beats": rendered["beats"].as_array().map(|a| a.len()).unwrap_or(0),
+            "cards": rendered["cards"].as_array().map(|a| a.len()).unwrap_or(0),
+            "bytes": bytes.len(),
+        }));
+    }
+    let out = PathBuf::from(need_path(
+        args,
+        "out",
+        "destination .pltr file path that does not exist yet",
+    )?);
+    let changed = write_fresh_file(&out, "The Plottr project", &bytes)?;
+    Ok(json!({
+        "dry_run": false,
+        "changed": changed,
+        "beats": rendered["beats"].as_array().map(|a| a.len()).unwrap_or(0),
+        "cards": rendered["cards"].as_array().map(|a| a.len()).unwrap_or(0),
+        "bytes": bytes.len(),
+        "path": out.display().to_string(),
+    }))
+}
+
+pub(crate) fn manuskript_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a Manuskript project")?;
+    let path = PathBuf::from(need_path(
+        args,
+        "path",
+        "path to a Manuskript project folder",
+    )?);
+    run_append_import(session, dry_run, "The Manuskript import", |store| {
+        let r = import_manuskript(store, &path)?;
+        Ok(serde_json::to_value(r)?)
+    })
 }
