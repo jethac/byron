@@ -169,6 +169,7 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
             ("story_lines", json!({})),
             ("plan_context", json!({"at": "1.1.1"})),
             ("plan_context", json!({"at": format!("1.{n}.1")})),
+            ("plan_templates", json!({})),
         ] {
             let (value, is_error) = tool(&session, name, arguments);
             assert!(!is_error, "{name} failed at N={n}: {value}");
