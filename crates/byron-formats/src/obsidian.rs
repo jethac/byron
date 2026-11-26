@@ -245,14 +245,66 @@ pub fn render_obsidian_vault(
 
         let ent_aliases: Vec<&Alias> = aliases.iter().filter(|a| a.entity == e.id).collect();
         let alias_names: Vec<String> = ent_aliases.iter().map(|a| a.name.clone()).collect();
-        let fm = serde_yaml::to_string(&json!({
-            "byron_type": "entity",
-            "byron_id": e.id.as_str(),
-            "kind": kind_str(e.kind),
-            "name": disp,
-            "aliases": alias_names,
-            "tags": ["byron", "entity", kind_str(e.kind)],
-        }))?;
+        let byron_aliases: Vec<Value> = ent_aliases
+            .iter()
+            .map(|a| {
+                json!({
+                    "id": a.id.as_str(),
+                    "name": a.name,
+                    "known_from": a.known_from.to_string(),
+                    "known_until": a.known_until.map(|p| p.to_string()),
+                    "register": a.register,
+                })
+            })
+            .collect();
+        let ent_facts: Vec<&Fact> = facts.iter().filter(|f| f.subject == e.id).collect();
+        let byron_facts: Vec<Value> = ent_facts
+            .iter()
+            .map(|f| {
+                let (obj_type, obj_val) = match &f.object {
+                    FactObject::Literal(l) => ("literal", l.clone()),
+                    FactObject::Entity(target) => {
+                        if display_names.contains_key(target.as_str()) {
+                            ("entity", target.as_str().to_string())
+                        } else {
+                            ("literal", target.as_str().to_string())
+                        }
+                    }
+                };
+                let mut fobj = serde_json::Map::new();
+                fobj.insert("id".into(), json!(f.id.as_str()));
+                fobj.insert("predicate".into(), json!(f.predicate));
+                fobj.insert("object_type".into(), json!(obj_type));
+                fobj.insert("object".into(), json!(obj_val));
+                fobj.insert("true_from".into(), json!(f.true_from.to_string()));
+                if let Some(u) = f.true_until {
+                    fobj.insert("true_until".into(), json!(u.to_string()));
+                }
+                fobj.insert("revealed_at".into(), json!(f.revealed_at.to_string()));
+                if let Some(w) = &f.when {
+                    fobj.insert("when".into(), json!(w.0));
+                }
+                if author && !f.note.trim().is_empty() {
+                    fobj.insert("note".into(), json!(f.note));
+                }
+                Value::Object(fobj)
+            })
+            .collect();
+
+        let mut fm_map = serde_json::Map::new();
+        fm_map.insert("byron_type".into(), json!("entity"));
+        fm_map.insert("byron_id".into(), json!(e.id.as_str()));
+        fm_map.insert("kind".into(), json!(kind_str(e.kind)));
+        fm_map.insert("name".into(), json!(disp));
+        fm_map.insert("aliases".into(), json!(alias_names));
+        if !byron_aliases.is_empty() {
+            fm_map.insert("byron_aliases".into(), Value::Array(byron_aliases));
+        }
+        if !byron_facts.is_empty() {
+            fm_map.insert("byron_facts".into(), Value::Array(byron_facts));
+        }
+        fm_map.insert("tags".into(), json!(["byron", "entity", kind_str(e.kind)]));
+        let fm = serde_yaml::to_string(&Value::Object(fm_map))?;
 
         let mut body = format!("---\n{fm}---\n\n# {disp}\n\n");
         if !ent_aliases.is_empty() {
@@ -270,7 +322,6 @@ pub fn render_obsidian_vault(
             body.push('\n');
         }
 
-        let ent_facts: Vec<&Fact> = facts.iter().filter(|f| f.subject == e.id).collect();
         if !ent_facts.is_empty() {
             body.push_str("## Canon Facts\n\n");
             for f in &ent_facts {
@@ -425,6 +476,12 @@ pub fn render_obsidian_vault(
         };
         thread_links_index.push(format!("- [[{tstem}|{tlabel}]] ({status_s})"));
 
+        let visible_thread_entities: Vec<&str> = t
+            .entities
+            .iter()
+            .map(|eid| eid.as_str())
+            .filter(|eid| display_names.contains_key(*eid))
+            .collect();
         let fm = serde_yaml::to_string(&json!({
             "byron_type": "thread",
             "byron_id": t.id.as_str(),
@@ -434,6 +491,7 @@ pub fn render_obsidian_vault(
             "paid_at": t.paid_at.map(|p| p.to_string()),
             "max_gap": t.max_gap,
             "load_bearing": t.load_bearing,
+            "entities": visible_thread_entities,
             "tags": ["byron", "thread", status_s],
         }))?;
         let mut body = format!("---\n{fm}---\n\n# {tlabel}\n\n");
@@ -471,17 +529,31 @@ pub fn render_obsidian_vault(
         };
         plan_links_index.push(format!("- [[{pstem}|{}]] ({})", n.label, n.span.0));
 
-        let fm = serde_yaml::to_string(&json!({
-            "byron_type": "plan",
-            "byron_id": n.id.as_str(),
-            "parent": n.parent.as_ref().map(|p| p.as_str()),
-            "order": n.order,
-            "label": n.label,
-            "from": n.span.0.to_string(),
-            "until": n.span.1.map(|u| u.to_string()),
-            "status": status_s,
-            "tags": ["byron", "plan"],
-        }))?;
+        let mut plan_fm = serde_json::Map::new();
+        plan_fm.insert("byron_type".into(), json!("plan"));
+        plan_fm.insert("byron_id".into(), json!(n.id.as_str()));
+        plan_fm.insert(
+            "parent".into(),
+            json!(n.parent.as_ref().map(|p| p.as_str())),
+        );
+        plan_fm.insert("order".into(), json!(n.order));
+        plan_fm.insert("label".into(), json!(n.label));
+        plan_fm.insert("from".into(), json!(n.span.0.to_string()));
+        plan_fm.insert("until".into(), json!(n.span.1.map(|u| u.to_string())));
+        plan_fm.insert("status".into(), json!(status_s));
+        if author && !n.threads.is_empty() {
+            let tids: Vec<&str> = n
+                .threads
+                .iter()
+                .map(|t| t.as_str())
+                .filter(|t| thread_note_names.contains_key(*t))
+                .collect();
+            if !tids.is_empty() {
+                plan_fm.insert("threads".into(), json!(tids));
+            }
+        }
+        plan_fm.insert("tags".into(), json!(["byron", "plan"]));
+        let fm = serde_yaml::to_string(&Value::Object(plan_fm))?;
         let mut body = format!("---\n{fm}---\n\n# {}\n\n", n.label);
         if let Some(pid) = &n.parent {
             if let Some(parent_stem) = plan_note_names.get(pid.as_str()) {
@@ -645,6 +717,7 @@ pub fn import_obsidian(
     let id_scope = opts.request_key.as_deref().unwrap_or(&vault_fp);
 
     let mut existing_scene_ids: HashSet<String> = HashSet::new();
+    let mut existing_scene_pos: HashMap<String, Position> = HashMap::new();
     let mut occupied_positions: HashMap<Position, String> = HashMap::new();
     let mut base_chapter: u32 = 0;
     for s in store.scenes(&Scope::Author)? {
@@ -652,6 +725,7 @@ pub fn import_obsidian(
             base_chapter = base_chapter.max(s.position.chapter);
         }
         existing_scene_ids.insert(s.id.0.clone());
+        existing_scene_pos.insert(s.id.0.clone(), s.position);
         occupied_positions.insert(s.position, s.id.0.clone());
     }
     let existing_notes: HashSet<String> = store
@@ -669,11 +743,22 @@ pub fn import_obsidian(
     let mut staged_notes: Vec<String> = Vec::new();
     let mut next_scene_no: u16 = 0;
     let mut used_pos: HashSet<Position> = HashSet::new();
+    let mut used_scene_ids: HashMap<String, String> = HashMap::new();
     let mut raw_entity_links: Vec<(EntityId, String, Vec<String>, Vec<String>)> = Vec::new();
+    let mut deferred_bullet_facts: Vec<(EntityId, String, String, String, String, usize)> =
+        Vec::new();
+    let mut deferred_thread_links: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut deferred_plan_links: Vec<(usize, Vec<String>)> = Vec::new();
     let mut name_to_entity_id: HashMap<String, EntityId> = HashMap::new();
+    let mut name_to_thread_id: HashMap<String, ThreadId> = HashMap::new();
 
     for e in store.entities(&Scope::Author, None)? {
         name_to_entity_id.insert(e.canonical.to_lowercase(), e.id);
+    }
+    for t in store.threads(&Scope::Author, true)? {
+        if !t.title.is_empty() {
+            name_to_thread_id.insert(t.title.to_lowercase(), t.id);
+        }
     }
 
     let at_start = Position::new(1, 1, 1);
@@ -716,28 +801,8 @@ pub fn import_obsidian(
                         .get("export_scope")
                         .and_then(Value::as_str)
                         .is_some_and(|s| !s.eq_ignore_ascii_case("author"));
-                if note_is_scoped {
-                    if let Some(bid) = fm.get("byron_id").and_then(Value::as_str) {
-                        if existing_scene_ids.contains(bid) {
-                            bail!(
-                                "Cannot replace existing author scene `{bid}` with scoped Obsidian scene ({rel})."
-                            );
-                        }
-                    }
-                }
-                let pos = match fm.get("position").and_then(Value::as_str) {
-                    Some(p) => Position::parse(p)
-                        .with_context(|| format!("bad position `{p}` in {rel}"))?,
-                    None => {
-                        next_scene_no += 1;
-                        Position::new(1, base_chapter + 1, next_scene_no)
-                    }
-                };
-                if note_is_scoped && occupied_positions.contains_key(&pos) {
-                    bail!(
-                        "Cannot replace existing author scene at position {pos} with scoped Obsidian scene ({rel})."
-                    );
-                }
+                // Resolve scene ID before position so retries of positionless scenes
+                // reuse their stored position instead of migrating to a new chapter.
                 let sid = match fm.get("byron_id").and_then(Value::as_str) {
                     Some(id) if !id.trim().is_empty() => SceneId::from_string(id.trim()),
                     _ => SceneId::from_string(derived_id(
@@ -745,6 +810,34 @@ pub fn import_obsidian(
                         &format!("obs_scene\u{1f}{id_scope}\u{1f}{rel}"),
                     )),
                 };
+                if let Some(first_rel) = used_scene_ids.insert(sid.0.clone(), rel.clone()) {
+                    bail!(
+                        "duplicate scene id `{}` in `{first_rel}` and `{rel}`",
+                        sid.as_str()
+                    );
+                }
+                if note_is_scoped && existing_scene_ids.contains(sid.as_str()) {
+                    bail!(
+                        "Cannot replace existing author scene `{}` with scoped Obsidian scene ({rel}).",
+                        sid.as_str()
+                    );
+                }
+                let pos = match fm.get("position").and_then(Value::as_str) {
+                    Some(p) => Position::parse(p)
+                        .with_context(|| format!("bad position `{p}` in {rel}"))?,
+                    None => match existing_scene_pos.get(sid.as_str()).copied() {
+                        Some(existing_pos) => existing_pos,
+                        None => {
+                            next_scene_no += 1;
+                            Position::new(1, base_chapter + 1, next_scene_no)
+                        }
+                    },
+                };
+                if note_is_scoped && occupied_positions.contains_key(&pos) {
+                    bail!(
+                        "Cannot replace existing author scene at position {pos} with scoped Obsidian scene ({rel})."
+                    );
+                }
                 if !used_pos.insert(pos) {
                     bail!("duplicate scene position {pos} in Obsidian vault ({rel})");
                 }
@@ -795,7 +888,13 @@ pub fn import_obsidian(
                 name_to_entity_id.insert(name.to_lowercase(), eid.clone());
                 name_to_entity_id.insert(file_stem.to_lowercase(), eid.clone());
 
-                let author_notes = extract_section(&body, "Author Notes").unwrap_or_default();
+                let author_notes = extract_section(&body, "Author Notes").unwrap_or_else(|| {
+                    if fm_type.is_none() {
+                        extract_human_prose(&body)
+                    } else {
+                        String::new()
+                    }
+                });
                 staged_entities.push(Entity {
                     id: eid.clone(),
                     kind,
@@ -803,14 +902,65 @@ pub fn import_obsidian(
                     notes: author_notes,
                 });
 
-                // Frontmatter aliases -> Alias records.
+                // Prefer structured `byron_aliases` (preserves id/dates/register);
+                // fall back to plain `aliases` list for human-authored notes.
+                let mut covered_alias_names: HashSet<String> = HashSet::new();
+                if let Some(arr) = fm.get("byron_aliases").and_then(Value::as_array) {
+                    for item in arr {
+                        let Some(obj) = item.as_object() else {
+                            continue;
+                        };
+                        let Some(al_name) = obj
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let aid = obj
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(AliasId::from_string)
+                            .unwrap_or_else(|| {
+                                AliasId::from_string(derived_id(
+                                    "al",
+                                    &format!("obs_al\u{1f}{}\u{1f}{al_name}", eid.as_str()),
+                                ))
+                            });
+                        let known_from = obj
+                            .get("known_from")
+                            .and_then(Value::as_str)
+                            .and_then(|s| Position::parse(s).ok())
+                            .unwrap_or(at_start);
+                        let known_until = obj
+                            .get("known_until")
+                            .and_then(Value::as_str)
+                            .and_then(|s| Position::parse(s).ok());
+                        let register = obj
+                            .get("register")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        covered_alias_names.insert(al_name.to_string());
+                        staged_aliases.push(Alias {
+                            id: aid,
+                            entity: eid.clone(),
+                            name: al_name.to_string(),
+                            known_from,
+                            known_until,
+                            register,
+                        });
+                    }
+                }
                 let default_from = fm
                     .get("known_from")
                     .and_then(Value::as_str)
                     .and_then(|s| Position::parse(s).ok())
                     .unwrap_or(at_start);
                 for al_name in &fm_aliases {
-                    if al_name.is_empty() {
+                    if al_name.is_empty() || covered_alias_names.contains(al_name) {
                         continue;
                     }
                     let aid = AliasId::from_string(derived_id(
@@ -827,42 +977,109 @@ pub fn import_obsidian(
                     });
                 }
 
-                // Parse bullet facts from body (`- **predicate**: value`) into Proposed facts.
-                for (fidx, (pred, val, clock_comment)) in
-                    parse_bullet_facts(&body).into_iter().enumerate()
-                {
-                    let (true_from, true_until, revealed_at, when, fid_hint) =
-                        parse_fact_clock_hint(&clock_comment, at_start);
-                    let fid = fid_hint.unwrap_or_else(|| {
-                        FactId::from_string(derived_id(
-                            "fact",
-                            &format!(
-                                "obs_fact\u{1f}{id_scope}\u{1f}{}\u{1f}{pred}\u{1f}{val}\u{1f}{fidx}",
-                                eid.as_str()
-                            ),
-                        ))
-                    });
-                    staged_facts.push(Fact {
-                        id: fid,
-                        subject: eid.clone(),
-                        predicate: pred,
-                        object: FactObject::Literal(val),
-                        true_from,
-                        true_until,
-                        revealed_at,
-                        known_by: Vec::new(),
-                        provenance: Provenance::Imported {
-                            source: format!("{source}:{rel}"),
-                        },
-                        // CRITICAL: never auto-assert imported facts!
-                        confidence: Confidence::Proposed,
-                        note: format!("Imported from Obsidian note `{rel}`"),
-                        when,
-                    });
+                // Prefer structured lossless `byron_facts` (handles entity targets and
+                // multiline strings + exact clocks); fall back to Markdown bullet parser
+                // for human-authored notes. Always Confidence::Proposed!
+                if let Some(arr) = fm.get("byron_facts").and_then(Value::as_array) {
+                    for (fidx, item) in arr.iter().enumerate() {
+                        let Some(obj) = item.as_object() else {
+                            continue;
+                        };
+                        let Some(pred) = obj
+                            .get("predicate")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        else {
+                            continue;
+                        };
+                        let Some(raw_obj) = obj.get("object").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let object = match obj.get("object_type").and_then(Value::as_str) {
+                            Some("entity") => FactObject::Entity(EntityId::from_string(raw_obj)),
+                            _ => FactObject::Literal(raw_obj.to_string()),
+                        };
+                        let fid = obj
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(FactId::from_string)
+                            .unwrap_or_else(|| {
+                                FactId::from_string(derived_id(
+                                    "fact",
+                                    &format!(
+                                        "obs_fact\u{1f}{id_scope}\u{1f}{}\u{1f}{pred}\u{1f}{raw_obj}\u{1f}{fidx}",
+                                        eid.as_str()
+                                    ),
+                                ))
+                            });
+                        let true_from = obj
+                            .get("true_from")
+                            .and_then(Value::as_str)
+                            .and_then(|s| Position::parse(s).ok())
+                            .unwrap_or(at_start);
+                        let true_until = obj
+                            .get("true_until")
+                            .and_then(Value::as_str)
+                            .and_then(|s| Position::parse(s).ok());
+                        let revealed_at = obj
+                            .get("revealed_at")
+                            .and_then(Value::as_str)
+                            .and_then(|s| Position::parse(s).ok())
+                            .unwrap_or(at_start);
+                        let when = obj
+                            .get("when")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(|s| StoryTime(s.to_string()));
+                        let note = obj
+                            .get("note")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("Imported from Obsidian note `{rel}`"));
+                        staged_facts.push(Fact {
+                            id: fid,
+                            subject: eid.clone(),
+                            predicate: pred.to_string(),
+                            object,
+                            true_from,
+                            true_until,
+                            revealed_at,
+                            known_by: Vec::new(),
+                            provenance: Provenance::Imported {
+                                source: format!("{source}:{rel}"),
+                            },
+                            // CRITICAL: never auto-assert imported facts!
+                            confidence: Confidence::Proposed,
+                            note,
+                            when,
+                        });
+                    }
+                } else {
+                    for (fidx, (pred, val, clock_comment)) in
+                        parse_bullet_facts(&body).into_iter().enumerate()
+                    {
+                        deferred_bullet_facts.push((
+                            eid.clone(),
+                            rel.clone(),
+                            pred,
+                            val,
+                            clock_comment,
+                            fidx,
+                        ));
+                    }
                 }
 
-                // Defer wikilinks & tags until all entities in the vault are indexed.
-                raw_entity_links.push((eid, rel.clone(), wikilinks, all_tags));
+                // For human-authored notes (not Byron-generated entity exports), turn
+                // wikilinks & custom `#tags` into Proposed facts once all entities are indexed.
+                let links_for_facts = if fm_type.as_deref() == Some("entity") {
+                    Vec::new()
+                } else {
+                    wikilinks
+                };
+                raw_entity_links.push((eid, rel.clone(), links_for_facts, all_tags));
             }
             NoteRole::Thread => {
                 let title = fm
@@ -880,6 +1097,9 @@ pub fn import_obsidian(
                         &format!("obs_thr\u{1f}{id_scope}\u{1f}{rel}\u{1f}{title}"),
                     )),
                 };
+                name_to_thread_id.insert(title.to_lowercase(), tid.clone());
+                name_to_thread_id.insert(file_stem.to_lowercase(), tid.clone());
+
                 let opened_at = fm
                     .get("opened_at")
                     .and_then(Value::as_str)
@@ -895,6 +1115,29 @@ pub fn import_obsidian(
                     _ if opened_at.is_some() => ThreadStatus::Open,
                     _ => ThreadStatus::Bunny,
                 };
+                let fm_entities: Vec<EntityId> = fm
+                    .get("entities")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(EntityId::from_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let notes = extract_section(&body, "Author Notes").unwrap_or_else(|| {
+                    if fm_type.is_none() {
+                        extract_human_prose(&body)
+                    } else {
+                        String::new()
+                    }
+                });
+                let t_idx = staged_threads.len();
+                if fm_entities.is_empty() && !wikilinks.is_empty() {
+                    deferred_thread_links.push((t_idx, wikilinks));
+                }
                 staged_threads.push(Thread {
                     id: tid,
                     title,
@@ -906,8 +1149,8 @@ pub fn import_obsidian(
                         .get("load_bearing")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
-                    entities: Vec::new(),
-                    notes: extract_section(&body, "Author Notes").unwrap_or_default(),
+                    entities: fm_entities,
+                    notes,
                 });
             }
             NoteRole::Plan => {
@@ -948,7 +1191,29 @@ pub fn import_obsidian(
                     _ => NodeStatus::Planned,
                 };
                 let synopsis = extract_section(&body, "Synopsis").filter(|s| !s.is_empty());
-                let summary = extract_section(&body, "Summary").unwrap_or_default();
+                let summary = extract_section(&body, "Summary").unwrap_or_else(|| {
+                    if fm_type.is_none() && synopsis.is_none() {
+                        extract_human_prose(&body)
+                    } else {
+                        String::new()
+                    }
+                });
+                let fm_threads: Vec<ThreadId> = fm
+                    .get("threads")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ThreadId::from_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let p_idx = staged_plans.len();
+                if fm_threads.is_empty() && !wikilinks.is_empty() {
+                    deferred_plan_links.push((p_idx, wikilinks));
+                }
                 staged_plans.push(PlanNode {
                     id: nid,
                     parent,
@@ -960,7 +1225,7 @@ pub fn import_obsidian(
                         source: format!("{source}:{rel}"),
                     }),
                     synopsis,
-                    threads: Vec::new(),
+                    threads: fm_threads,
                     facts_to_establish: Vec::new(),
                     facts_to_plant: Vec::new(),
                     status,
@@ -970,6 +1235,63 @@ pub fn import_obsidian(
                 let text = body.trim().to_string();
                 if !text.is_empty() && !existing_notes.contains(&text) {
                     staged_notes.push(text);
+                }
+            }
+        }
+    }
+
+    // Resolve human-authored Markdown bullet facts (resolving pure `[[Entity]]` targets).
+    for (eid, rel, pred, val, clock_comment, fidx) in deferred_bullet_facts {
+        let (true_from, true_until, revealed_at, when, fid_hint) =
+            parse_fact_clock_hint(&clock_comment, at_start);
+        let fid = fid_hint.unwrap_or_else(|| {
+            FactId::from_string(derived_id(
+                "fact",
+                &format!(
+                    "obs_fact\u{1f}{id_scope}\u{1f}{}\u{1f}{pred}\u{1f}{val}\u{1f}{fidx}",
+                    eid.as_str()
+                ),
+            ))
+        });
+        let object = resolve_single_wikilink(&val, &name_to_entity_id)
+            .map(FactObject::Entity)
+            .unwrap_or(FactObject::Literal(val));
+        staged_facts.push(Fact {
+            id: fid,
+            subject: eid,
+            predicate: pred,
+            object,
+            true_from,
+            true_until,
+            revealed_at,
+            known_by: Vec::new(),
+            provenance: Provenance::Imported {
+                source: format!("{source}:{rel}"),
+            },
+            // CRITICAL: never auto-assert imported facts!
+            confidence: Confidence::Proposed,
+            note: format!("Imported from Obsidian note `{rel}`"),
+            when,
+        });
+    }
+
+    // Resolve wikilink-based thread participants & plan-to-thread links.
+    for (t_idx, links) in deferred_thread_links {
+        let ent_list = &mut staged_threads[t_idx].entities;
+        for link in links {
+            if let Some(eid) = name_to_entity_id.get(&link.to_lowercase()) {
+                if !ent_list.contains(eid) {
+                    ent_list.push(eid.clone());
+                }
+            }
+        }
+    }
+    for (p_idx, links) in deferred_plan_links {
+        let thr_list = &mut staged_plans[p_idx].threads;
+        for link in links {
+            if let Some(tid) = name_to_thread_id.get(&link.to_lowercase()) {
+                if !thr_list.contains(tid) {
+                    thr_list.push(tid.clone());
                 }
             }
         }
@@ -1405,6 +1727,50 @@ fn parse_fact_clock_hint(
         }
     }
     (true_from, true_until, revealed_at, when, fid)
+}
+
+fn extract_human_prose(body: &str) -> String {
+    let mut skipped_h1 = false;
+    let mut kept = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if !skipped_h1 && trimmed.starts_with("# ") {
+            skipped_h1 = true;
+            continue;
+        }
+        if trimmed.starts_with("- **") && trimmed.contains("**:") {
+            continue;
+        }
+        kept.push(line);
+    }
+    kept.join("\n").trim().to_string()
+}
+
+fn resolve_single_wikilink(
+    val: &str,
+    name_to_entity_id: &HashMap<String, EntityId>,
+) -> Option<EntityId> {
+    let trimmed = val.trim();
+    let inner = trimmed.strip_prefix("[[")?.strip_suffix("]]")?;
+    if inner.contains("]]") || inner.contains("[[") {
+        return None;
+    }
+    let display = inner
+        .split_once('|')
+        .map(|(_, d)| d.trim())
+        .filter(|d| !d.is_empty());
+    let target = inner
+        .split('|')
+        .next()
+        .unwrap_or(inner)
+        .split('#')
+        .next()
+        .unwrap_or(inner)
+        .trim();
+    display
+        .and_then(|d| name_to_entity_id.get(&d.to_lowercase()))
+        .or_else(|| name_to_entity_id.get(&target.to_lowercase()))
+        .cloned()
 }
 
 fn first_h1(body: &str) -> Option<String> {
