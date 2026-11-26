@@ -23,7 +23,9 @@
     windows_subsystem = "windows"
 )]
 
+mod screenshots;
 mod selftest;
+mod ui_ext;
 mod workflow;
 
 use std::cell::RefCell;
@@ -66,10 +68,19 @@ pub struct App {
     commands: Rc<Commands>,
     /// Whether the published commands were computed with a project open.
     commands_for_open: std::cell::Cell<bool>,
+    /// Caret byte offset in the Desk editor for B-14 caret-level canon.
+    pub caret_offset: std::cell::Cell<usize>,
+    /// Item IDs excluded from the Assist context preview (B-38).
+    pub assist_excluded: RefCell<Vec<String>>,
+    /// Snapshot of all preview items (including excluded ones so they can be re-included).
+    pub assist_all_items: RefCell<Vec<AssistItemRow>>,
+    /// Story Lines filter toggles.
+    pub lines_show_planned: std::cell::Cell<bool>,
+    pub lines_show_offstage: std::cell::Cell<bool>,
 }
 
 /// `YYYY-MM-DD HH:MM` in UTC for a Unix timestamp, without a date crate.
-fn utc_minute(timestamp: i64) -> String {
+pub fn utc_minute(timestamp: i64) -> String {
     let days = timestamp.div_euclid(86_400);
     let seconds = timestamp.rem_euclid(86_400);
     // Civil-from-days (Howard Hinnant's algorithm).
@@ -123,6 +134,7 @@ impl App {
                 title: scene.title.as_str().into(),
                 position: scene.position.to_string().into(),
                 words: words(&scene.text),
+                ..SceneRow::default()
             })
             .collect();
         w.set_scenes(ModelRc::new(VecModel::from(rows)));
@@ -305,6 +317,7 @@ impl App {
         {
             w.set_restore_id(SharedString::default());
         }
+        ui_ext::sync_extended(self, &ws);
     }
 
     /// The open scene's markers, as marks over its text and as rows for
@@ -420,6 +433,7 @@ impl App {
                     known.push_str(&format!("; no longer {}", e.no_longer_known_as.join(", ")));
                 }
                 HereRow {
+                    id: e.id.as_str().into(),
                     name: e.name.as_str().into(),
                     known: known.into(),
                     facts: e
@@ -437,6 +451,7 @@ impl App {
                         .collect::<Vec<_>>()
                         .join("\n")
                         .into(),
+                    ..HereRow::default()
                 }
             })
             .collect();
@@ -457,6 +472,10 @@ impl App {
                     }
                 )
                 .into(),
+                kind: words(&marker.kind).into(),
+                was_on: marker.was_on.as_str().into(),
+                note: marker.note.as_str().into(),
+                ..WaitingMarkerRow::default()
             })
             .collect();
         w.set_waiting_markers(ModelRc::new(VecModel::from(waiting)));
@@ -584,6 +603,8 @@ impl App {
                     attention: thread.attention.join(" ").into(),
                     notes: thread.notes.as_str().into(),
                     overdue: thread.overdue,
+                    load_bearing: thread.load_bearing,
+                    ..LedgerRow::default()
                 }
             })
             .collect();
@@ -748,7 +769,17 @@ impl App {
     }
 
     /// Ask from where the Desk is, unless the author has typed a point.
-    fn prefill_assist(&self) {
+    /// Also pre-fill the Rewrite selection field if the Desk editor has a selection.
+    pub fn prefill_assist(&self) {
+        let a = self.window.get_editor_anchor_offset().max(0) as usize;
+        let c = self.window.get_editor_cursor_offset().max(0) as usize;
+        let (s, e) = (a.min(c), a.max(c));
+        if e > s {
+            let draft = self.workspace.borrow().desk().draft.clone();
+            if e <= draft.len() && draft.is_char_boundary(s) && draft.is_char_boundary(e) {
+                self.window.set_assist_selection(draft[s..e].into());
+            }
+        }
         if self.window.get_assist_at() != "" {
             return;
         }
@@ -863,17 +894,27 @@ impl App {
         let rows: Vec<PlanRow> = plan
             .nodes
             .iter()
-            .map(|node| PlanRow {
-                id: node.id.as_str().into(),
-                label: node.label.as_str().into(),
-                detail: plan_detail(node).into(),
-                summary: node.summary.as_str().into(),
-                depth: node.depth as i32,
+            .map(|node| {
+                let span = match &node.until {
+                    Some(until) => format!("{} – {until}", node.from),
+                    None => format!("{} –", node.from),
+                };
+                PlanRow {
+                    id: node.id.as_str().into(),
+                    label: node.label.as_str().into(),
+                    detail: plan_detail(node).into(),
+                    span: span.into(),
+                    status: node.status.as_str().into(),
+                    summary: node.summary.as_str().into(),
+                    depth: node.depth as i32,
+                    is_leaf: true,
+                    thread_count: node.threads.len() as i32,
+                }
             })
             .collect();
         w.set_plan_rows(ModelRc::new(VecModel::from(rows)));
         let mut parents = vec![SelectOption {
-            value: SharedString::default(),
+            value: "__root__".into(),
             label: "Top level".into(),
             enabled: true,
         }];
@@ -888,6 +929,9 @@ impl App {
                     enabled: true,
                 }),
         );
+        if w.get_plan_parent().is_empty() {
+            w.set_plan_parent("__root__".into());
+        }
         w.set_plan_parent_options(ModelRc::new(VecModel::from(parents)));
         let threads: Vec<SelectOption> = ws
             .snapshot()
@@ -944,6 +988,8 @@ impl App {
                     _ => "Note",
                 }
                 .into(),
+                rule: f.rule.as_str().into(),
+                position: f.position.as_deref().unwrap_or_default().into(),
                 heading: match &f.position {
                     Some(at) => format!("{} at {at}", f.rule.replace('_', " ")),
                     None => f.rule.replace('_', " "),
@@ -952,6 +998,7 @@ impl App {
                 message: f.message.as_str().into(),
                 evidence: f.evidence.join("; ").into(),
                 fix: f.fix.as_deref().unwrap_or_default().into(),
+                fixable: f.fix.is_some(),
             })
             .collect();
         let count = |name: &str| {
@@ -985,7 +1032,12 @@ impl App {
 
     /// Show a panel. The palette, when it ran the command, gives the focus
     /// back to what had it as it closes; the panel takes it just after.
-    fn show_view(&self, view: &str) {
+    pub fn show_view(&self, view: &str) {
+        if view == "returns" {
+            self.window.set_queue_tab("returns".into());
+        } else if view == "check" && self.window.get_queue_tab().is_empty() {
+            self.window.set_queue_tab("findings".into());
+        }
         self.window.set_view(view.into());
         Timer::single_shot(Duration::ZERO, || {
             with_app(|app| app.window.invoke_focus_view());
@@ -1271,6 +1323,16 @@ impl App {
                     }
                 )
                 .into(),
+                kind: if p.key_ref.is_some() {
+                    "OpenAI-compatible"
+                } else {
+                    "Local / Ollama"
+                }
+                .into(),
+                model: p.model.as_str().into(),
+                base_url: p.base_url.as_str().into(),
+                key_name: p.key_ref.as_deref().unwrap_or_default().into(),
+                key_stored: p.key_stored,
             })
             .collect();
         w.set_provider_rows(ModelRc::new(VecModel::from(rows)));
@@ -1342,6 +1404,7 @@ impl App {
                     Some(until) => format!("{} to {until}", phase.from),
                     None => format!("from {}, current", phase.from),
                 };
+                let span_copy = span.clone();
                 let mut detail = span;
                 let personality = phase.card_text("personality");
                 if !personality.is_empty() {
@@ -1352,8 +1415,12 @@ impl App {
                 }
                 VoiceRow {
                     id: phase.id.as_str().into(),
+                    entity_id: phase.entity.as_str().into(),
                     title: format!("{who} · {}", phase.label).into(),
                     detail: detail.into(),
+                    span: span_copy.into(),
+                    has_card: !phase.card_text("description").is_empty() || !personality.is_empty(),
+                    from_prose: phase.examples_from_prose,
                 }
             })
             .collect();
@@ -1441,6 +1508,12 @@ impl App {
                     help: param.help.into(),
                     required: param.required,
                     value: value.as_str().into(),
+                    kind: match param.kind {
+                        byron_app::actions::ParamKind::Boolean => "boolean",
+                        byron_app::actions::ParamKind::Integer => "integer",
+                        _ => "string",
+                    }
+                    .into(),
                 })
                 .collect();
             w.set_action_fields(ModelRc::new(VecModel::from(fields)));
@@ -1516,7 +1589,7 @@ impl App {
         self.window.set_announce(words.into());
     }
 
-    fn act(&self, action: impl FnOnce(&mut Workspace)) {
+    pub fn act(&self, action: impl FnOnce(&mut Workspace)) {
         action(&mut self.workspace.borrow_mut());
         self.sync();
     }
@@ -1664,6 +1737,7 @@ impl App {
                     )
                     .into(),
                     note: fact.note.as_str().into(),
+                    ..FactRow::default()
                 }
             })
             .collect();
@@ -1792,6 +1866,7 @@ impl App {
                     }
                     .into(),
                     problem,
+                    ..ReturnNoteRow::default()
                 }
             })
             .collect();
@@ -2158,6 +2233,29 @@ fn commands() -> Rc<Commands> {
                 app.show_view("ledger");
             },
         ),
+        action("go.dashboard", "Show Series Overview", None, "Go", |app| {
+            app.show_view("dashboard")
+        }),
+        action(
+            "desk.mark",
+            "Mark the current selection",
+            Some("Ctrl M"),
+            "Go",
+            |app| {
+                app.window.set_view("desk".into());
+                app.window.invoke_open_marker_bar();
+            },
+        ),
+        action(
+            "desk.quick_note",
+            "Quick notebook note",
+            Some("Ctrl Shift N"),
+            "Go",
+            |app| {
+                app.window.set_view("desk".into());
+                app.window.invoke_open_quick_note();
+            },
+        ),
     ];
     // Every action in the registry is in the palette and the Actions menu,
     // under the registry's own title and names. Nothing here is written per
@@ -2418,6 +2516,11 @@ fn wire(app: &Rc<App>) {
             if let Some(other) = app.lines_window.borrow().as_ref() {
                 other.set_selected(id);
             }
+            let ws = app.workspace.borrow();
+            if let Some(snap) = ws.snapshot() {
+                let dark = app.window.global::<Theme>().get_dark();
+                ui_ext::sync_lines_inspector(app, &ws, snap, dark);
+            }
         })
     });
     w.on_open_line_item(|id| with_app(|app| app.open_line_item(&id)));
@@ -2438,6 +2541,7 @@ fn wire(app: &Rc<App>) {
             } else {
                 ThemeName::Light
             });
+            app.sync();
             app.window.set_announce(format!("{name} theme").into());
         })
     });
@@ -2571,10 +2675,15 @@ fn wire(app: &Rc<App>) {
                 links.iter().map(|l| l.value.to_string()).collect()
             };
             let id = w.get_plan_id();
+            let parent_raw = w.get_plan_parent();
             let input = PlanInput {
                 id: (!id.is_empty()).then(|| id.to_string()),
                 label: w.get_plan_label().to_string(),
-                parent: w.get_plan_parent().to_string(),
+                parent: if parent_raw == "__root__" {
+                    String::new()
+                } else {
+                    parent_raw.to_string()
+                },
                 from: w.get_plan_from().to_string(),
                 until: w.get_plan_until().to_string(),
                 summary: w.get_plan_summary().to_string(),
@@ -2623,7 +2732,7 @@ fn wire(app: &Rc<App>) {
             };
             w.set_plan_id(id.clone());
             w.set_plan_label(node.label.as_str().into());
-            w.set_plan_parent(node.parent.as_deref().unwrap_or_default().into());
+            w.set_plan_parent(node.parent.as_deref().unwrap_or("__root__").into());
             w.set_plan_from(node.from.as_str().into());
             w.set_plan_until(node.until.as_deref().unwrap_or_default().into());
             w.set_plan_status(node.status.as_str().into());
@@ -2672,19 +2781,9 @@ fn wire(app: &Rc<App>) {
 
     w.on_assist_preview(|operation, question, at| {
         with_app(|app| {
-            let args = match operation.as_str() {
-                "ask" => serde_json::json!({ "question": question.as_str(), "at": at.as_str() }),
-                _ => {
-                    let scene = app
-                        .workspace
-                        .borrow()
-                        .desk()
-                        .active_scene
-                        .clone()
-                        .unwrap_or_default();
-                    serde_json::json!({ "scene": scene })
-                }
-            };
+            app.assist_excluded.borrow_mut().clear();
+            app.assist_all_items.borrow_mut().clear();
+            let args = ui_ext::build_assist_args(app, &operation, &question, &at, &[]);
             let result = app.workspace.borrow_mut().assist_preview(&operation, args);
             app.sync();
             let announce = match result {
@@ -3174,6 +3273,9 @@ fn wire(app: &Rc<App>) {
                 "import-path" => app.window.set_import_path(folder),
                 "diff-a" => app.window.set_diff_a(folder),
                 "diff-b" => app.window.set_diff_b(folder),
+                "fork-path" => app.window.set_fork_path(folder),
+                "obsidian-out" => app.window.set_obsidian_export_out(folder),
+                "obsidian-in" => app.window.set_obsidian_import_path(folder),
                 _ => {}
             }
         })
@@ -3226,6 +3328,7 @@ fn wire(app: &Rc<App>) {
 
     w.on_close_project(|| with_app(App::close_project));
     w.on_resolve_close(|choice| with_app(|app| app.resolve_close(&choice)));
+    ui_ext::wire_extended(app);
 
     // Closing the window never drops prose silently. With unsaved changes
     // the window stays and the Desk asks: save, discard, or keep editing.
@@ -3261,6 +3364,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut dark = false;
     let mut selftest_dir = None;
     let mut workflow = false;
+    let mut screenshots_dir: Option<String> = None;
     let mut open_path: Option<String> = None;
     let mut open_scene: Option<String> = None;
     let mut journal_dir: Option<String> = None;
@@ -3270,6 +3374,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match arg.as_str() {
             "--dark" => dark = true,
             "--selftest" => selftest_dir = args.next(),
+            "--screenshots" => screenshots_dir = args.next(),
             // The #92 author workflow, kept in its folder as the self-test is.
             "--workflow" => {
                 selftest_dir = args.next();
@@ -3285,20 +3390,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // The self-test keeps its journal with its scratch project, so it never
-    // touches the author's real draft journal.
-    let journal = match (&journal_dir, &selftest_dir) {
-        (Some(dir), _) => DraftJournalState::open(dir.into()),
-        (None, Some(dir)) => DraftJournalState::open(std::path::Path::new(dir).join("journal")),
-        (None, None) => DraftJournalState::open_default(),
+    // The self-test and screenshot harness keep their journal in scratch space,
+    // so they never touch the author's real draft journal.
+    let journal = match (&journal_dir, &selftest_dir, &screenshots_dir) {
+        (Some(dir), _, _) => DraftJournalState::open(dir.into()),
+        (None, Some(dir), _) => DraftJournalState::open(std::path::Path::new(dir).join("journal")),
+        (None, None, Some(dir)) => {
+            DraftJournalState::open(std::path::Path::new(dir).join("_scratch").join("journal"))
+        }
+        (None, None, None) => DraftJournalState::open_default(),
     };
 
-    // Settings live with the machine. The self-test and the input checks
+    // Settings live with the machine. The self-test, screenshots and checks
     // keep theirs in a scratch folder with keys in memory, so they never
     // read or write the author's providers or the system keychain.
     let scratch_settings = selftest_dir
         .as_ref()
         .map(|dir| std::path::Path::new(dir).join("settings"))
+        .or_else(|| {
+            screenshots_dir
+                .as_ref()
+                .map(|dir| std::path::Path::new(dir).join("_scratch").join("settings"))
+        })
         .or_else(|| {
             journal_dir
                 .as_ref()
@@ -3311,8 +3424,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dark = prefs.theme.as_deref() == Some("dark");
     }
     // B-02: with nothing named on the command line, reopen the project
-    // that was open last time. Never for the self-test or the checks.
-    if open_path.is_none() && selftest_dir.is_none() && journal_dir.is_none() {
+    // that was open last time. Never for the self-test, screenshots or checks.
+    if open_path.is_none()
+        && selftest_dir.is_none()
+        && screenshots_dir.is_none()
+        && journal_dir.is_none()
+    {
         open_path = prefs.project_to_reopen().map(str::to_string);
     }
     let provider = match scratch_settings {
@@ -3347,6 +3464,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         prefs_dir,
         commands: commands(),
         commands_for_open: std::cell::Cell::new(false),
+        caret_offset: std::cell::Cell::new(0),
+        assist_excluded: RefCell::new(Vec::new()),
+        assist_all_items: RefCell::new(Vec::new()),
+        lines_show_planned: std::cell::Cell::new(true),
+        lines_show_offstage: std::cell::Cell::new(true),
     });
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     app.window.set_commands(app.commands.clone());
@@ -3382,7 +3504,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let outcome = Rc::new(RefCell::new(None));
-    if let Some(dir) = selftest_dir {
+    if let Some(dir) = screenshots_dir {
+        screenshots::run(app.clone(), dir, outcome.clone());
+    } else if let Some(dir) = selftest_dir {
         if workflow {
             workflow::run(app.clone(), dir, outcome.clone());
         } else {
@@ -3498,7 +3622,7 @@ fn byron_core_kind(name: &str) -> EntityKind {
     }
 }
 
-fn byron_app_kind_word(kind: EntityKind) -> &'static str {
+pub fn byron_app_kind_word(kind: EntityKind) -> &'static str {
     match kind {
         EntityKind::Character => "character",
         EntityKind::Place => "place",

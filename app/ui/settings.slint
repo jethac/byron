@@ -1,0 +1,391 @@
+// Settings (B-47, B-37): Appearance with visual Theme Preview Cards (Dark/Light),
+// Editor typography, Providers, OS Keychain status, and Role Bindings.
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption,
+    Icons, Icon, IconButton,
+    Badge, BadgeTone, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, EmptyState
+} from "@jethaforge";
+import { ProviderRow } from "types.slint";
+
+/// Mini schematic window preview card for Dark / Light theme selection (`B-47` step 1).
+component ThemePreviewCard inherits Card {
+    in property <string> name;
+    in property <bool> preview-dark;
+    in property <bool> is-active;
+    selected: self.is-active;
+    interactive: true;
+    card-padding: Theme.space-3;
+    label: self.name + " theme";
+
+    VerticalLayout {
+        spacing: 8px;
+        // Mini schematic app window thumbnail
+        Rectangle {
+            height: 64px;
+            border-radius: Theme.radius-sm;
+            background: root.preview-dark ? #0d1117 : #f4f5f7;
+            border-width: 1px;
+            border-color: root.preview-dark ? #30363d : #d0d7de;
+            clip: true;
+            // Mini header
+            Rectangle {
+                x: 0; y: 0; width: parent.width; height: 14px;
+                background: root.preview-dark ? #161b22 : #ffffff;
+                Rectangle { x: 6px; y: 5px; width: 24px; height: 4px; border-radius: 2px; background: #4c9aff; }
+                Rectangle { x: 36px; y: 5px; width: 16px; height: 4px; border-radius: 2px; background: root.preview-dark ? #30363d : #d0d7de; }
+            }
+            // Mini sidebar
+            Rectangle {
+                x: 0; y: 14px; width: 32px; height: parent.height - 14px;
+                background: root.preview-dark ? #161b22 : #ffffff;
+                Rectangle { x: 5px; y: 8px; width: 20px; height: 3px; border-radius: 1.5px; background: root.preview-dark ? #484f58 : #c1c7d0; }
+                Rectangle { x: 5px; y: 16px; width: 16px; height: 3px; border-radius: 1.5px; background: root.preview-dark ? #30363d : #dfe1e6; }
+            }
+            // Mini prose lines
+            Rectangle { x: 42px; y: 24px; width: 68px; height: 4px; border-radius: 2px; background: root.preview-dark ? #e6edf3 : #172b4d; }
+            Rectangle { x: 42px; y: 33px; width: 54px; height: 3px; border-radius: 1.5px; background: root.preview-dark ? #8b949e : #6b778c; }
+            Rectangle { x: 42px; y: 41px; width: 62px; height: 3px; border-radius: 1.5px; background: root.preview-dark ? #8b949e : #6b778c; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            cross-axis-alignment: center;
+            Rectangle {
+                width: 12px;
+                height: 12px;
+                border-radius: 6px;
+                border-width: root.is-active ? 4px : 1px;
+                border-color: root.is-active ? Theme.color.accent : Theme.color.border-strong;
+                background: transparent;
+            }
+            Label { text: root.name; font-size: 12px; font-weight: root.is-active ? 650 : 500; }
+        }
+    }
+}
+
+export component SettingsView inherits VerticalLayout {
+    in-out property <string> settings-tab: "appearance"; // "appearance" | "providers" | "bindings"
+    in-out property <string> theme-choice: "light";
+    in-out property <string> editor-font-size-choice: "16";
+    in property <[ProviderRow]> provider-rows;
+    in property <[SelectOption]> provider-options;
+    in property <[string]> binding-lines;
+    in property <string> settings-error;
+    in-out property <string> provider-name;
+    in-out property <string> provider-url: "http://127.0.0.1:11434/v1";
+    in-out property <string> provider-model;
+    in-out property <string> provider-key-name;
+    in-out property <string> key-provider;
+    in-out property <string> key-value;
+    in-out property <string> bind-role: "drafter";
+    in-out property <string> bind-provider;
+    in-out property <string> bind-budget: "4000";
+
+    callback choose-theme(name: string);
+    callback choose-editor-font-size(size: string);
+    callback save-provider();
+    callback remove-provider(name: string);
+    callback store-key();
+    callback bind-role-to-provider();
+    callback unbind-role(role: string);
+
+    spacing: 0px;
+
+    PaneHeader {
+        title: "Settings";
+        icon: Icons.settings;
+        hint: "Machine-wide preferences · API keys stored in the OS keychain";
+    }
+
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 0px;
+
+        // Left Category Navigation (`B-47`!)
+        Rectangle {
+            width: 196px;
+            background: Theme.color.surface;
+            Rectangle { x: parent.width - 1px; width: 1px; height: parent.height; background: Theme.color.border; }
+            VerticalLayout {
+                padding: Theme.space-3;
+                spacing: 4px;
+                alignment: start;
+
+                for cat in [
+                    { id: "appearance", label: "Appearance & Editor", icon: Icons.eye },
+                    { id: "providers", label: "Providers & Keychain", icon: Icons.key },
+                    { id: "bindings", label: "Role Bindings", icon: Icons.sparkles },
+                ]: Rectangle {
+                    property <bool> active: cat.id == root.settings-tab;
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: self.active ? Theme.color.accent-subtle
+                        : c-touch.has-hover ? Theme.color.surface-hover
+                        : transparent;
+                    c-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.settings-tab = cat.id; }
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Icon { icon: cat.icon; size: 14px; color: active ? Theme.color.accent : Theme.color.text-muted; }
+                        Label {
+                            text: cat.label;
+                            font-size: 12px;
+                            font-weight: active ? 600 : 500;
+                            color: active ? Theme.color.text : Theme.color.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right Content Area
+        Flickable {
+            horizontal-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, body.preferred-height);
+
+            body := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                padding: Theme.space-5;
+                spacing: Theme.space-4;
+
+                if root.settings-error != "": Banner { tone: BannerTone.danger; show-icon: true; compact: true; body: root.settings-error; }
+
+                // ============================================================
+                // CATEGORY 1: APPEARANCE & EDITOR (`B-47` step 1)
+                // ============================================================
+                if root.settings-tab == "appearance": VerticalLayout {
+                    spacing: Theme.space-4;
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Theme";
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+                            SectionHeader { title: "THEME"; hint: "Applies to every panel and second-screen window immediately"; }
+                            HorizontalLayout {
+                                spacing: Theme.space-3;
+                                ThemePreviewCard {
+                                    width: 176px;
+                                    name: "Dark";
+                                    preview-dark: true;
+                                    is-active: root.theme-choice == "dark";
+                                    clicked => { root.theme-choice = "dark"; root.choose-theme("dark"); }
+                                }
+                                ThemePreviewCard {
+                                    width: 176px;
+                                    name: "Light";
+                                    preview-dark: false;
+                                    is-active: root.theme-choice != "dark";
+                                    clicked => { root.theme-choice = "light"; root.choose-theme("light"); }
+                                }
+                            }
+                        }
+                    }
+
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Editor typography";
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+                            SectionHeader { title: "PROSE EDITOR"; }
+                            Select {
+                                width: 200px;
+                                size: ControlSize.sm;
+                                label: "Prose font size";
+                                value <=> root.editor-font-size-choice;
+                                options: [
+                                    { value: "14", label: "14 px (compact)", enabled: true },
+                                    { value: "15", label: "15 px", enabled: true },
+                                    { value: "16", label: "16 px (default)", enabled: true },
+                                    { value: "18", label: "18 px (comfortable)", enabled: true },
+                                    { value: "20", label: "20 px (large)", enabled: true },
+                                ];
+                                changed(v) => { root.choose-editor-font-size(v); }
+                            }
+                        }
+                    }
+                }
+
+                // ============================================================
+                // CATEGORY 2: PROVIDERS & OS KEYCHAIN (`B-47` steps 2-3)
+                // ============================================================
+                if root.settings-tab == "providers": VerticalLayout {
+                    spacing: Theme.space-4;
+
+                    // Configured providers list
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Configured model providers";
+                        VerticalLayout {
+                            spacing: Theme.space-2;
+                            SectionHeader { title: "CONFIGURED PROVIDERS"; count: root.provider-rows.length; }
+                            if root.provider-rows.length == 0: Paragraph {
+                                text: "No model providers configured. Assistance is completely optional; writing never needs a model.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                            for p in root.provider-rows: Card {
+                                raised: true;
+                                card-padding: Theme.space-3;
+                                label: p.name;
+                                HorizontalLayout {
+                                    spacing: Theme.space-3;
+                                    cross-axis-alignment: center;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            cross-axis-alignment: center;
+                                            Label { text: p.name; font-size: 13px; font-weight: 600; }
+                                            if p.key-stored: Badge { text: "Keychain stored"; tone: BadgeTone.success; icon: Icons.key; compact: true; }
+                                            if !p.key-stored && p.key-name != "": Badge { text: "Key missing"; tone: BadgeTone.warning; compact: true; }
+                                            if p.key-name == "": Badge { text: "Local / no key"; tone: BadgeTone.neutral; compact: true; }
+                                        }
+                                        Label { text: p.detail; font-size: 11px; color: Theme.color.text-muted; overflow: elide; }
+                                    }
+                                    Button {
+                                        text: "Remove";
+                                        variant: ButtonVariant.outline;
+                                        size: ControlSize.xs;
+                                        clicked => { root.remove-provider(p.name); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Add Provider Form
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Add provider";
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+                            SectionHeader { title: "ADD PROVIDER"; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Provider name"; placeholder: "Local model"; text <=> root.provider-name; }
+                                TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Model"; placeholder: "local-24b"; text <=> root.provider-model; }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                TextField { horizontal-stretch: 2; size: ControlSize.sm; label: "Endpoint URL"; placeholder: "http://127.0.0.1:11434/v1"; text <=> root.provider-url; }
+                                TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Key name (optional)"; placeholder: "hosted-critic-key"; text <=> root.provider-key-name; }
+                            }
+                            HorizontalLayout {
+                                alignment: end;
+                                Button {
+                                    text: "Save provider";
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    enabled: root.provider-name != "" && root.provider-model != "";
+                                    clicked => { root.save-provider(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // OS Keychain Card (`B-47` step 3)
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "API key in OS keychain";
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+                            SectionHeader { title: "OS KEYCHAIN · API KEY"; }
+                            CalloutCard {
+                                tone: BannerTone.success;
+                                show-icon: true;
+                                title: "Stored strictly in the OS keychain";
+                                body: "Keys are never written into your project folder and never displayed again after saving.";
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: end;
+                                Select { width: 180px; size: ControlSize.sm; label: "Provider"; value <=> root.key-provider; options: root.provider-options; }
+                                TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Key value"; input-type: InputType.password; placeholder: "Paste API key…"; text <=> root.key-value; }
+                                Button {
+                                    text: "Save key";
+                                    left-icon: Icons.key;
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    enabled: root.key-provider != "" && root.key-value != "";
+                                    clicked => { root.store-key(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ============================================================
+                // CATEGORY 3: ROLE BINDINGS (`B-47` step 4, `B-37`)
+                // ============================================================
+                if root.settings-tab == "bindings": Card {
+                    raised: false;
+                    card-padding: Theme.space-4;
+                    label: "Role bindings";
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+                        SectionHeader { title: "ROLE BINDINGS"; hint: "Every call shows its exact context first"; }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: end;
+                            Select {
+                                width: 160px;
+                                size: ControlSize.sm;
+                                label: "Role";
+                                value <=> root.bind-role;
+                                options: [
+                                    { value: "ask", label: "Ask", enabled: true },
+                                    { value: "critic", label: "Critique", enabled: true },
+                                    { value: "extractor", label: "Extraction", enabled: true },
+                                    { value: "planner", label: "Planner", enabled: true },
+                                    { value: "drafter", label: "Drafter (Continue/Rewrite)", enabled: true },
+                                    { value: "checker", label: "Checker", enabled: true },
+                                    { value: "embedder", label: "Embedder", enabled: true },
+                                ];
+                            }
+                            Select { horizontal-stretch: 1; size: ControlSize.sm; label: "Provider"; value <=> root.bind-provider; options: root.provider-options; }
+                            TextField { width: 120px; size: ControlSize.sm; label: "Token budget"; placeholder: "4000"; text <=> root.bind-budget; }
+                            Button {
+                                text: "Bind role";
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.bind-provider != "";
+                                clicked => { root.bind-role-to-provider(); }
+                            }
+                        }
+
+                        if root.binding-lines.length > 0: VerticalLayout {
+                            padding-top: 6px;
+                            spacing: 4px;
+                            SectionHeader { title: "ACTIVE BINDINGS"; count: root.binding-lines.length; }
+                            for line in root.binding-lines: Card {
+                                raised: true;
+                                card-padding: Theme.space-2;
+                                label: line;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    Label { horizontal-stretch: 1; text: line; font-size: 12px; font-family: Theme.font-mono; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

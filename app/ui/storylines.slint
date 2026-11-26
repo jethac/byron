@@ -1,0 +1,899 @@
+// Story Lines flagship workspace (`Main.png`, `GofMap.png`, `GofGrid.png`, `Grammar.png`, B-33, B-49)
+// + elevated second-screen `MapWindow`.
+// Strictly story vocabulary: thread, beat, shared scene, offstage, planned, paid, dropped, overdue.
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, Select, SelectOption, Checkbox,
+    Icons, Icon, IconButton,
+    Badge, BadgeTone, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, EmptyState,
+    SegmentedControl, SplitHandle, SplitOrientation,
+    ThreadMap, ThreadGrid, MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene,
+    MapNote, MapBand, MapTone, MapSpanStyle, MapBeatKind
+} from "@jethaforge";
+import { LineThreadRow, LineIdeaRow, LineDetailCard } from "types.slint";
+
+/// Visual legend overlay matching `Grammar.png`.
+component MapGrammarOverlay inherits Rectangle {
+    callback close();
+    background: Theme.backdrop;
+    TouchArea { clicked => { root.close(); } }
+
+    Card {
+        x: max(24px, (parent.width - 700px) / 2);
+        y: max(24px, (parent.height - 520px) / 2);
+        width: min(700px, parent.width - 48px);
+        raised: true;
+        card-padding: Theme.space-5;
+        label: "Map grammar";
+
+        VerticalLayout {
+            spacing: Theme.space-3;
+            HorizontalLayout {
+                spacing: Theme.space-2;
+                cross-axis-alignment: center;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Label { text: "Map grammar"; font-size: 18px; font-weight: 700; }
+                    Label { text: "Every mark is drawn from records Byron already keeps. Nothing is typed twice."; font-size: 12px; color: Theme.color.text-muted; }
+                }
+                IconButton { icon: Icons.close; label: "Close map grammar"; clicked => { root.close(); } }
+            }
+            Rectangle { height: 1px; background: Theme.color.border; }
+
+            HorizontalLayout {
+                spacing: Theme.space-4;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-3;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        Rectangle { width: 42px; height: 6px; border-radius: 3px; background: Theme.color.thread-1; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Label { text: "Thread opens"; font-size: 12px; font-weight: 600; }
+                            Paragraph { text: "A promise is made: mystery posed, relationship begun, setup planted."; font-size: 11px; color: Theme.color.text-muted; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        Rectangle { width: 42px; height: 18px; border-radius: 9px; background: Theme.color.surface; border-width: 2px; border-color: Theme.color.text; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Label { text: "Shared scene"; font-size: 12px; font-weight: 600; }
+                            Paragraph { text: "One scene carries two or more threads where the story knots together."; font-size: 11px; color: Theme.color.text-muted; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        Rectangle { width: 42px; height: 6px; border-radius: 3px; background: Theme.color.thread-4; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Label { text: "Paid off"; font-size: 12px; font-weight: 600; }
+                            Paragraph { text: "The thread ends where the promise is kept. Finished threads stay on the map."; font-size: 11px; color: Theme.color.text-muted; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        Rectangle { width: 42px; height: 6px; border-radius: 3px; background: Theme.color.warning.with-alpha(0.45); }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Label { text: "Overdue"; font-size: 12px; font-weight: 600; }
+                            Paragraph { text: "The thread fades after too long without a beat before becoming dropped."; font-size: 11px; color: Theme.color.text-muted; }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-3;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        Rectangle { width: 42px; height: 6px; border-radius: 3px; background: Theme.color.accent.with-alpha(0.5); }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Label { text: "Planned"; font-size: 12px; font-weight: 600; }
+                            Paragraph { text: "Past the writing position the thread is a plan: beats you mean to reach."; font-size: 11px; color: Theme.color.text-muted; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        Rectangle { width: 42px; height: 6px; border-radius: 3px; background: Theme.color.purple.with-alpha(0.75); }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Label { text: "Offstage"; font-size: 12px; font-weight: 600; }
+                            Paragraph { text: "Still running out of sight, carried in secret by another thread."; font-size: 11px; color: Theme.color.text-muted; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        Rectangle { width: 42px; height: 6px; border-radius: 3px; background: Theme.color.danger; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Label { text: "Dropped"; font-size: 12px; font-weight: 600; }
+                            Paragraph { text: "The author ended the thread on purpose, or the checker caught it going nowhere."; font-size: 11px; color: Theme.color.text-muted; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+                        Badge { text: "idea"; tone: BadgeTone.neutral; dashed: true; compact: true; }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            Label { text: "Unplaced idea"; font-size: 12px; font-weight: 600; }
+                            Paragraph { text: "No position yet. Drag onto a chapter or press Place to open it as a thread."; font-size: 11px; color: Theme.color.text-muted; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component StoryLinesView inherits Rectangle {
+    // ---- map data
+    in property <[string]> columns;
+    in property <[string]> column-titles;
+    in property <[MapBand]> bands;
+    in property <[MapThread]> threads;
+    in property <[MapSpan]> spans;
+    in property <[MapBeat]> beats;
+    in property <[MapSharedScene]> shared-scenes;
+    in property <[MapNote]> notes;
+    in property <float> writing-position: -1;
+    in property <string> writing-position-label;
+    in property <float> kit-bound: -1;
+    in property <string> kit-bound-label;
+    in property <string> kit-after-label;
+    in property <string> summary;
+
+    // ---- left rail: threads, unplaced ideas, seen-as scope
+    in property <[LineThreadRow]> thread-rows;
+    in property <[LineIdeaRow]> unplaced-ideas;
+    in-out property <string> scope-mode: "author"; // "author" | "reader" | "translator"
+    in property <string> reader-scope-label: "Reader at current chapter";
+    in property <string> translator-scope-label: "Translator kit bound";
+
+    // ---- toolbar & view controls
+    in-out property <bool> lines-table: false;
+    in-out property <string> arrange-by: "storyline";
+    in-out property <bool> show-planned: true;
+    in-out property <bool> show-offstage: true;
+    in property <bool> lines-window-open: false;
+
+    // ---- selection & right inspector
+    in-out property <string> selected;
+    in-out property <string> selected-thread;
+    in property <string> inspector-kicker;
+    in property <string> inspector-title;
+    in property <string> inspector-subtitle;
+    in property <[LineDetailCard]> inspector-cards;
+    in property <string> inspector-notebook;
+    in property <string> inspector-checker-title;
+    in property <string> inspector-checker-body;
+    in property <string> inspector-checker-tone: "warning"; // "warning" | "purple"
+
+    // ---- layout state
+    in-out property <length> left-width: 244px;
+    in-out property <length> right-width: 300px;
+    private property <bool> show-grammar: false;
+    private property <string> placing-idea-id;
+    private property <string> placing-idea-title;
+
+    callback selection-changed(id: string);
+    callback thread-selected(id: string);
+    callback open-item(id: string);
+    callback move-to-window();
+    callback new-thread();
+    callback add-beat();
+    callback extend-thread();
+    callback scope-changed(mode: string);
+    callback arrange-changed(mode: string);
+    callback filters-changed(show-planned: bool, show-offstage: bool);
+    callback place-idea-at(idea-id: string, column: int);
+
+    public function focus-canvas() {
+        if (root.lines-table) {
+            story-grid.focus-grid();
+        } else {
+            story-map.focus-map();
+        }
+    }
+
+    background: Theme.color.canvas;
+
+    HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        spacing: 0px;
+
+        // ============================================================
+        // LEFT RAIL: THREADS + UNPLACED IDEAS + SEEN AS
+        // ============================================================
+        Rectangle {
+            width: root.width < 1180px ? clamp(root.left-width, 180px, 210px) : clamp(root.left-width, 200px, 340px);
+            background: Theme.color.surface;
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 0px;
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(self.height, rail-col.preferred-height);
+
+                    rail-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        padding: Theme.space-3;
+                        spacing: Theme.space-3;
+
+                        SectionHeader {
+                            title: "THREADS";
+                            count: root.thread-rows.length;
+                            Button {
+                                text: "New thread";
+                                variant: ButtonVariant.outline;
+                                size: ControlSize.xs;
+                                clicked => { root.new-thread(); }
+                            }
+                        }
+
+                        if root.thread-rows.length == 0: Paragraph {
+                            text: "No threads open yet. Promote an idea or click New thread to begin.";
+                            font-size: 11px;
+                            color: Theme.color.text-muted;
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            for tr in root.thread-rows: Rectangle {
+                                property <bool> active: tr.id == root.selected-thread;
+                                border-radius: Theme.radius-sm;
+                                background: self.active ? Theme.color.accent-subtle
+                                    : tr.overdue ? Theme.color.warning-subtle
+                                    : tr.offstage ? Theme.color.purple-subtle
+                                    : t-touch.has-hover ? Theme.color.surface-hover
+                                    : transparent;
+                                border-width: self.active || tr.overdue || tr.offstage ? 1px : 0px;
+                                border-color: self.active ? Theme.color.accent.with-alpha(0.65)
+                                    : tr.overdue ? Theme.color.warning.with-alpha(0.45)
+                                    : tr.offstage ? Theme.color.purple.with-alpha(0.45)
+                                    : transparent;
+                                min-height: t-row.preferred-height;
+                                preferred-height: t-row.preferred-height;
+                                accessible-role: list-item;
+                                accessible-label: tr.title + ", " + tr.subtitle;
+                                accessible-item-selectable: true;
+                                accessible-item-selected: self.active;
+                                accessible-action-default => {
+                                    root.selected-thread = tr.id;
+                                    root.thread-selected(tr.id);
+                                }
+
+                                t-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.selected-thread = tr.id;
+                                        root.thread-selected(tr.id);
+                                    }
+                                }
+                                t-row := HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    padding-top: 7px;
+                                    padding-bottom: 7px;
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    Rectangle {
+                                        width: 14px;
+                                        height: 4px;
+                                        border-radius: 2px;
+                                        background: tr.color;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Label {
+                                            text: tr.title;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                            accessible-role: none;
+                                        }
+                                        Label {
+                                            text: tr.subtitle;
+                                            font-size: 10px;
+                                            color: tr.overdue ? Theme.color.warning
+                                                : tr.offstage ? Theme.color.purple
+                                                : tr.status == "dropped" ? Theme.color.danger
+                                                : Theme.color.text-muted;
+                                            overflow: elide;
+                                            accessible-role: none;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // UNPLACED IDEAS (dashed cards, draggable + keyboard Place)
+                        if root.unplaced-ideas.length > 0 && root.scope-mode == "author": VerticalLayout {
+                            padding-top: Theme.space-2;
+                            spacing: 6px;
+                            SectionHeader { title: "UNPLACED IDEAS"; count: root.unplaced-ideas.length; }
+                            Paragraph {
+                                text: "No position yet. Drag onto the map or click Place to open as a thread.";
+                                font-size: 11px;
+                                color: Theme.color.text-muted;
+                            }
+                            for idea in root.unplaced-ideas: Card {
+                                dashed: true;
+                                card-padding: Theme.space-2;
+                                label: idea.title;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    cross-axis-alignment: center;
+                                    DragArea {
+                                        horizontal-stretch: 1;
+                                        data: MapRuntime.transfer(idea.id);
+                                        allow-move: true;
+                                        Label {
+                                            text: idea.title;
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Button {
+                                        text: "Place";
+                                        variant: ButtonVariant.ghost;
+                                        size: ControlSize.xs;
+                                        clicked => {
+                                            root.placing-idea-id = idea.id;
+                                            root.placing-idea-title = idea.title;
+                                            root.lines-table = false;
+                                            story-map.start-placing();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom SEEN AS Scope Switcher (`Main.png`, `GofMap.png`)
+                Rectangle {
+                    background: Theme.color.surface;
+                    Rectangle { y: 0px; height: 1px; background: Theme.color.border; }
+                    VerticalLayout {
+                        padding: Theme.space-3;
+                        spacing: 6px;
+                        SectionHeader { title: "SEEN AS"; }
+                        Card {
+                            interactive: true;
+                            selected: root.scope-mode == "author";
+                            card-padding: 8px;
+                            label: "Author · everything";
+                            clicked => { root.scope-mode = "author"; root.scope-changed("author"); }
+                            Label {
+                                text: "Author · everything";
+                                font-size: 11px;
+                                font-weight: root.scope-mode == "author" ? 600 : 500;
+                                color: root.scope-mode == "author" ? Theme.color.text : Theme.color.text-muted;
+                            }
+                        }
+                        Card {
+                            interactive: true;
+                            selected: root.scope-mode == "reader";
+                            card-padding: 8px;
+                            label: root.reader-scope-label;
+                            clicked => { root.scope-mode = "reader"; root.scope-changed("reader"); }
+                            Label {
+                                text: root.reader-scope-label;
+                                font-size: 11px;
+                                font-weight: root.scope-mode == "reader" ? 600 : 500;
+                                color: root.scope-mode == "reader" ? Theme.color.text : Theme.color.text-muted;
+                                overflow: elide;
+                            }
+                        }
+                        Card {
+                            interactive: true;
+                            selected: root.scope-mode == "translator";
+                            card-padding: 8px;
+                            label: root.translator-scope-label;
+                            clicked => { root.scope-mode = "translator"; root.scope-changed("translator"); }
+                            Label {
+                                text: root.translator-scope-label;
+                                font-size: 11px;
+                                font-weight: root.scope-mode == "translator" ? 600 : 500;
+                                color: root.scope-mode == "translator" ? Theme.color.text : Theme.color.text-muted;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SplitHandle {
+            orientation: SplitOrientation.horizontal;
+            size <=> root.left-width;
+            min-size: 200px;
+            max-size: 340px;
+            default-size: 244px;
+            label: "Resize threads sidebar";
+        }
+
+        // ============================================================
+        // CENTER CANVAS: Toolbar + ThreadMap / ThreadGrid
+        // ============================================================
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            // Toolbar matching `Main.png` & `GofMap.png`
+            Rectangle {
+                height: 44px;
+                background: Theme.color.surface;
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+                HorizontalLayout {
+                    padding-left: Theme.space-3;
+                    padding-right: Theme.space-3;
+                    spacing: root.width < 1180px ? 6px : Theme.space-3;
+                    cross-axis-alignment: center;
+
+                    SegmentedControl {
+                        compact: true;
+                        label: "Story Lines view";
+                        value: root.lines-table ? "grid" : "map";
+                        options: [
+                            { id: "map", label: "Map" },
+                            { id: "grid", label: "Grid" },
+                        ];
+                        changed(v) => { root.lines-table = (v == "grid"); }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        cross-axis-alignment: center;
+                        if root.width >= 1180px: Label { text: "Arrange by"; font-size: 11px; color: Theme.color.text-muted; }
+                        Select {
+                            width: root.width < 1180px ? 96px : 122px;
+                            size: ControlSize.sm;
+                            value <=> root.arrange-by;
+                            options: [
+                                { value: "storyline", label: "Storyline", enabled: true },
+                                { value: "opening", label: "Opening chapter", enabled: true },
+                                { value: "status", label: "Status", enabled: true },
+                            ];
+                            changed(v) => { root.arrange-changed(v); }
+                        }
+                    }
+
+                    Checkbox {
+                        label: "Planned";
+                        checked <=> root.show-planned;
+                        toggled(c) => { root.filters-changed(c, root.show-offstage); }
+                    }
+                    Checkbox {
+                        label: "Offstage";
+                        checked <=> root.show-offstage;
+                        toggled(c) => { root.filters-changed(root.show-planned, c); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    if root.width >= 1180px: Button {
+                        text: root.lines-window-open ? "On 2nd screen" : "2nd screen";
+                        left-icon: Icons.external-link;
+                        variant: ButtonVariant.outline;
+                        size: ControlSize.xs;
+                        clicked => { root.move-to-window(); }
+                    }
+                    if root.width < 1180px: IconButton {
+                        icon: Icons.external-link;
+                        label: root.lines-window-open ? "On 2nd screen" : "Move to other screen";
+                        clicked => { root.move-to-window(); }
+                    }
+
+                    IconButton {
+                        icon: Icons.info;
+                        label: "Map grammar legend";
+                        clicked => { root.show-grammar = !root.show-grammar; }
+                    }
+
+                    if !root.lines-table: HorizontalLayout {
+                        spacing: 2px;
+                        cross-axis-alignment: center;
+                        IconButton {
+                            icon: Icons.minus;
+                            label: "Zoom out";
+                            clicked => { story-map.zoom-out(); }
+                        }
+                        if root.width >= 1180px: Button {
+                            text: round(story-map.zoom * 100) + "%";
+                            variant: ButtonVariant.ghost;
+                            size: ControlSize.xs;
+                            clicked => { story-map.zoom-reset(); }
+                        }
+                        IconButton {
+                            icon: Icons.plus;
+                            label: "Zoom in";
+                            clicked => { story-map.zoom-in(); }
+                        }
+                    }
+                }
+            }
+
+            // Canvas Body (kept mounted with `visible` so focus/zoom/placing IDs are always valid)
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.color.canvas;
+
+                if root.threads.length == 0: EmptyState {
+                    width: 100%;
+                    height: 100%;
+                    icon: Icons.story-lines;
+                    title: "No open threads on the map yet";
+                    description: "Promote an idea in the Ledger or click New thread to see your storylines unfold across chapters.";
+                    primary-action: "New thread";
+                    primary-clicked => { root.new-thread(); }
+                }
+
+                Flickable {
+                    visible: root.threads.length > 0 && !root.lines-table;
+                    width: 100%;
+                    height: 100%;
+                    content-width: max(self.width, story-map.content-width);
+                    content-height: max(self.height, story-map.content-height);
+                    story-map := ThreadMap {
+                        width: max(parent.width, self.content-width);
+                        height: max(parent.height, self.content-height);
+                        label: "Story Lines";
+                        columns: root.columns;
+                        bands: root.bands;
+                        threads: root.threads;
+                        spans: root.spans;
+                        beats: root.beats;
+                        shared-scenes: root.shared-scenes;
+                        notes: root.notes;
+                        position: root.writing-position;
+                        position-label: root.writing-position-label;
+                        kit-bound: root.kit-bound;
+                        kit-bound-label: root.kit-bound-label;
+                        kit-after-label: root.kit-after-label;
+                        selected <=> root.selected;
+                        selected-thread <=> root.selected-thread;
+                        placing-label: root.placing-idea-title;
+                        new-thread-label: "Open as a new thread";
+                        accept-drops: root.scope-mode == "author";
+                        selected-changed(id) => { root.selection-changed(id); }
+                        thread-selected(id) => { root.thread-selected(id); }
+                        activated(id) => { root.open-item(id); }
+                        placed(col, _tr) => {
+                            if (root.placing-idea-id != "") {
+                                root.place-idea-at(root.placing-idea-id, col);
+                                root.placing-idea-id = "";
+                            }
+                        }
+                        dropped(data, col, _tr) => {
+                            let idea-id = MapRuntime.transfer-text(data);
+                            if (idea-id != "") {
+                                root.place-idea-at(idea-id, col);
+                            }
+                        }
+                    }
+                }
+
+                story-grid := ThreadGrid {
+                    visible: root.threads.length > 0 && root.lines-table;
+                    width: 100%;
+                    height: 100%;
+                    label: "Story Lines grid";
+                    columns: root.columns;
+                    column-titles: root.column-titles;
+                    threads: root.threads;
+                    spans: root.spans;
+                    beats: root.beats;
+                    shared-scenes: root.shared-scenes;
+                    position: root.writing-position;
+                    selected <=> root.selected;
+                    selected-thread <=> root.selected-thread;
+                    selected-changed(id) => { root.selection-changed(id); }
+                    thread-selected(id) => { root.thread-selected(id); }
+                    activated(id) => { root.open-item(id); }
+                }
+            }
+        }
+
+        // ============================================================
+        // RIGHT INSPECTOR RAIL (`Main.png`, `GofMap.png`)
+        // ============================================================
+        SplitHandle {
+            orientation: SplitOrientation.horizontal;
+            size <=> root.right-width;
+            min-size: 250px;
+            max-size: 420px;
+            default-size: 300px;
+            reverse: true;
+            label: "Resize story lines inspector";
+        }
+
+        Rectangle {
+            width: root.width < 1180px ? clamp(root.right-width, 220px, 250px) : clamp(root.right-width, 250px, 420px);
+            background: Theme.color.surface;
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 0px;
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(self.height, insp-col.preferred-height);
+
+                    insp-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        padding: Theme.space-4;
+                        spacing: Theme.space-3;
+
+                        if root.inspector-title == "": EmptyState {
+                            icon: Icons.story-lines;
+                            title: "Select a beat or thread";
+                            description: "Click any beat, shared scene, or thread on the map to inspect what happens there.";
+                        }
+
+                        if root.inspector-title != "": VerticalLayout {
+                            spacing: 4px;
+                            if root.inspector-kicker != "": Label {
+                                text: root.inspector-kicker;
+                                font-size: 11px;
+                                color: Theme.color.text-muted;
+                            }
+                            Paragraph {
+                                text: root.inspector-title;
+                                font-size: 16px;
+                                font-weight: 650;
+                            }
+                            if root.inspector-subtitle != "": Label {
+                                text: root.inspector-subtitle;
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                        }
+
+                        // Thread detail cards with 3px colored left bar
+                        for card in root.inspector-cards: Card {
+                            raised: true;
+                            left-bar: card.thread-color;
+                            card-padding: Theme.space-3;
+                            label: card.thread-title;
+                            VerticalLayout {
+                                spacing: 4px;
+                                Label {
+                                    text: card.thread-title;
+                                    font-size: 12px;
+                                    font-weight: 650;
+                                    color: card.thread-color;
+                                }
+                                if card.summary != "": Paragraph {
+                                    text: card.summary;
+                                    font-size: 12px;
+                                    color: Theme.color.text;
+                                }
+                                if card.meta != "": Label {
+                                    text: card.meta;
+                                    font-size: 11px;
+                                    color: Theme.color.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+
+                        // Author-only notebook callout (`GofMap.png`)
+                        if root.inspector-notebook != "" && root.scope-mode == "author": CalloutCard {
+                            tone: BannerTone.neutral;
+                            dashed: true;
+                            title: "NOTEBOOK · AUTHOR ONLY";
+                            body: root.inspector-notebook;
+                            Label {
+                                text: "Withheld from every kit";
+                                font-size: 10px;
+                                color: Theme.color.text-muted;
+                            }
+                        }
+
+                        // Checker / Also in this chapter callout (`Main.png`, `GofMap.png`)
+                        if root.inspector-checker-body != "": CalloutCard {
+                            tone: root.inspector-checker-tone == "purple" ? BannerTone.purple : BannerTone.warning;
+                            title: root.inspector-checker-title != "" ? root.inspector-checker-title : "CHECKER";
+                            body: root.inspector-checker-body;
+                        }
+                    }
+                }
+
+                // Sticky Inspector Footer Actions (`Main.png`)
+                Rectangle {
+                    background: Theme.color.surface;
+                    Rectangle { y: 0px; height: 1px; background: Theme.color.border; }
+                    VerticalLayout {
+                        padding: Theme.space-3;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                horizontal-stretch: 1;
+                                text: "Open in Desk";
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.selected != "";
+                                clicked => { root.open-item(root.selected); }
+                            }
+                            Button {
+                                text: "Add a beat";
+                                variant: ButtonVariant.outline;
+                                size: ControlSize.sm;
+                                enabled: root.selected-thread != "";
+                                clicked => { root.add-beat(); }
+                            }
+                        }
+                        if root.selected-thread != "": Button {
+                            text: "Extend thread";
+                            variant: ButtonVariant.outline;
+                            size: ControlSize.sm;
+                            clicked => { root.extend-thread(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.show-grammar: MapGrammarOverlay {
+        width: 100%;
+        height: 100%;
+        z: 60;
+        close => { root.show-grammar = false; }
+    }
+}
+
+/// Story Lines in a window of its own (B-49), to put on a second screen
+/// while the Desk stays on the first.
+export component MapWindow inherits Window {
+    title: "Byron — Story Lines";
+    preferred-width: 1120px;
+    preferred-height: 680px;
+    background: Theme.color.canvas;
+
+    in property <[string]> columns;
+    in property <[string]> column-titles;
+    in property <[MapBand]> bands;
+    in property <[MapThread]> threads;
+    in property <[MapSpan]> spans;
+    in property <[MapBeat]> beats;
+    in property <[MapSharedScene]> shared;
+    in property <[MapNote]> notes;
+    in property <float> writing-position: -1;
+    in property <string> writing-position-label;
+    in property <string> summary;
+    in-out property <string> selected;
+    in-out property <string> selected-thread;
+    in-out property <bool> show-table: false;
+
+    callback selection-changed(id: string);
+    callback return-to-main();
+    callback open-item(id: string);
+    public function focus-map() {
+        if (root.show-table) {
+            lines-grid.focus-grid();
+        } else {
+            lines-map.focus-map();
+        }
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+        Rectangle {
+            height: 44px;
+            background: Theme.color.surface;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+            HorizontalLayout {
+                padding-left: Theme.space-3;
+                padding-right: Theme.space-3;
+                spacing: Theme.space-3;
+                cross-axis-alignment: center;
+                Icon { icon: Icons.story-lines; size: 15px; color: Theme.color.accent; }
+                Label { text: "Story Lines"; font-size: 13px; font-weight: 650; }
+                Label { horizontal-stretch: 1; text: root.summary; font-size: 11px; color: Theme.color.text-muted; overflow: elide; }
+                SegmentedControl {
+                    compact: true;
+                    value: root.show-table ? "grid" : "map";
+                    options: [
+                        { id: "map", label: "Map" },
+                        { id: "grid", label: "Grid" },
+                    ];
+                    changed(v) => { root.show-table = (v == "grid"); }
+                }
+                if !root.show-table: HorizontalLayout {
+                    spacing: 2px;
+                    IconButton { icon: Icons.minus; label: "Zoom out"; clicked => { lines-map.zoom-out(); } }
+                    IconButton { icon: Icons.plus; label: "Zoom in"; clicked => { lines-map.zoom-in(); } }
+                }
+                Button {
+                    text: "Open in Desk";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.xs;
+                    enabled: root.selected != "";
+                    clicked => { root.open-item(root.selected); }
+                }
+                Button {
+                    text: "Return to main window";
+                    variant: ButtonVariant.outline;
+                    size: ControlSize.xs;
+                    clicked => { root.return-to-main(); }
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.color.canvas;
+
+            Flickable {
+                visible: !root.show-table;
+                width: 100%;
+                height: 100%;
+                content-width: max(self.width, lines-map.content-width);
+                content-height: max(self.height, lines-map.content-height);
+                lines-map := ThreadMap {
+                    width: max(parent.width, self.content-width);
+                    height: max(parent.height, self.content-height);
+                    label: "Story Lines";
+                    columns: root.columns;
+                    bands: root.bands;
+                    threads: root.threads;
+                    spans: root.spans;
+                    beats: root.beats;
+                    shared-scenes: root.shared;
+                    notes: root.notes;
+                    position: root.writing-position;
+                    position-label: root.writing-position-label;
+                    selected <=> root.selected;
+                    selected-thread <=> root.selected-thread;
+                    selected-changed(id) => { root.selection-changed(id); }
+                    activated(id) => { root.open-item(id); }
+                }
+            }
+
+            lines-grid := ThreadGrid {
+                visible: root.show-table;
+                width: 100%;
+                height: 100%;
+                label: "Story Lines grid";
+                columns: root.columns;
+                column-titles: root.column-titles;
+                threads: root.threads;
+                spans: root.spans;
+                beats: root.beats;
+                shared-scenes: root.shared;
+                position: root.writing-position;
+                selected <=> root.selected;
+                selected-thread <=> root.selected-thread;
+                selected-changed(id) => { root.selection-changed(id); }
+                activated(id) => { root.open-item(id); }
+            }
+        }
+    }
+}

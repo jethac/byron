@@ -1,0 +1,537 @@
+// Kits, Publishing & Interchange (B-42..B-46, B-04..B-08, X-01, X-03, Scrivener/Formats, Obsidian #7).
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption,
+    Icons, Icon,
+    Badge, BadgeTone, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, EmptyState,
+    SegmentedControl, PathField, DiffBlock, DiffRow
+} from "@jethaforge";
+
+export component KitsView inherits VerticalLayout {
+    in-out property <string> kits-tab: "export"; // "export" | "compare" | "publish" | "import" | "obsidian"
+
+    // ---- Export Kit (X-01, B-42)
+    in-out property <string> kit-scope: "translator";
+    in-out property <string> kit-bound-mode: "scene";
+    in property <[SelectOption]> kit-scene-options;
+    in-out property <string> kit-bound-scene;
+    in-out property <string> kit-bound-chapter: "1";
+    in-out property <string> kit-upto;
+    in property <string> kit-preview;
+    in property <bool> kit-preview-problem;
+    in property <int> kit-notebook-count: 0;
+    in property <int> kit-bunny-count: 0;
+    in-out property <string> kit-out;
+
+    // ---- Compare Kits (X-03, B-43)
+    in-out property <string> diff-a;
+    in-out property <string> diff-b;
+    in property <bool> diff-loaded;
+    in property <[string]> diff-entries;
+    in property <[DiffRow]> diff-rows;
+
+    // ---- Publish (B-45)
+    in-out property <string> publish-format: "markdown";
+    in-out property <string> publish-out;
+
+    // ---- Import (B-04..B-07, B-46, Scrivener/DOCX/Fountain/yWriter/Plottr/Manuskript/Lorebook)
+    in-out property <string> import-kind: "archive"; // "archive" | "manuscript" | "scrivener" | "docx" | "fountain" | "ywriter" | "plottr" | "manuskript" | "lorebook"
+    in-out property <string> import-path;
+
+    // ---- Obsidian Interop (#7)
+    in-out property <string> obsidian-export-scope: "author"; // "author" | "reader" | "translator"
+    in-out property <string> obsidian-export-upto: "1.1.1";
+    in-out property <string> obsidian-export-out;
+    in-out property <string> obsidian-import-path;
+
+    in property <string> kit-message;
+    in property <string> kit-error;
+
+    callback kit-bound-changed();
+    callback export-kit(scope: string, mode: string, out: string);
+    callback open-bound-in-canon();
+    callback diff-kits(a: string, b: string);
+    callback publish(format: string, out: string);
+    callback import-kit(path: string, manuscript: bool);
+    callback import-format(kind: string, path: string, dry-run: bool);
+    callback obsidian-export(scope: string, upto: string, out: string, dry-run: bool);
+    callback obsidian-import(path: string, dry-run: bool);
+    callback browse-into(field: string);
+
+    spacing: 0px;
+
+    PaneHeader {
+        title: "Kits, Publishing & Interchange";
+        icon: Icons.package;
+        SegmentedControl {
+            compact: true;
+            label: "Kits section";
+            value <=> root.kits-tab;
+            options: [
+                { id: "export", label: "Export Kit" },
+                { id: "compare", label: "Compare Kits" },
+                { id: "publish", label: "Publish" },
+                { id: "import", label: "Import" },
+                { id: "obsidian", label: "Obsidian Vault" },
+            ];
+        }
+    }
+
+    Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: max(self.height, body.preferred-height);
+
+        body := VerticalLayout {
+            width: root.width;
+            alignment: start;
+            padding: Theme.space-5;
+            spacing: Theme.space-4;
+
+            if root.kit-message != "": Banner { tone: BannerTone.success; show-icon: true; compact: true; body: root.kit-message; }
+            if root.kit-error != "": Banner { tone: BannerTone.danger; show-icon: true; compact: true; body: root.kit-error; }
+
+            // ================================================================
+            // TAB 1: EXPORT KIT (`X-01`, `B-42`, `B-18` step 4)
+            // ================================================================
+            if root.kits-tab == "export": HorizontalLayout {
+                spacing: Theme.space-4;
+
+                // Left Card: Scope + Bound + Destination
+                Card {
+                    width: (root.width - 2 * Theme.space-5 - Theme.space-4) * 0.56;
+                    raised: false;
+                    card-padding: Theme.space-4;
+                    label: "Export kit settings";
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+                        SectionHeader { title: "KIT SCOPE"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Card {
+                                horizontal-stretch: 1;
+                                interactive: true;
+                                selected: root.kit-scope == "translator";
+                                card-padding: Theme.space-3;
+                                label: "Translator kit";
+                                clicked => { root.kit-scope = "translator"; root.kit-bound-changed(); }
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    Label { text: "Translator kit"; font-size: 12px; font-weight: 650; }
+                                    Paragraph { text: "Prose chunks, known canon, aliases & voice phases through bound"; font-size: 10px; color: Theme.color.text-muted; }
+                                }
+                            }
+                            Card {
+                                horizontal-stretch: 1;
+                                interactive: true;
+                                selected: root.kit-scope == "reader";
+                                card-padding: Theme.space-3;
+                                label: "Reader kit";
+                                clicked => { root.kit-scope = "reader"; root.kit-bound-changed(); }
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    Label { text: "Reader kit"; font-size: 12px; font-weight: 650; }
+                                    Paragraph { text: "Spoiler-free reader bundle through bound"; font-size: 10px; color: Theme.color.text-muted; }
+                                }
+                            }
+                            Card {
+                                horizontal-stretch: 1;
+                                interactive: true;
+                                selected: root.kit-scope == "author";
+                                card-padding: Theme.space-3;
+                                label: "Author archive";
+                                clicked => { root.kit-scope = "author"; root.kit-bound-changed(); }
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    Label { text: "Author archive"; font-size: 12px; font-weight: 650; }
+                                    Paragraph { text: "Full backup including notebooks & future plans"; font-size: 10px; color: Theme.color.text-muted; }
+                                }
+                            }
+                        }
+
+                        if root.kit-scope != "author": VerticalLayout {
+                            spacing: 8px;
+                            SectionHeader { title: "KIT BOUND"; }
+                            SegmentedControl {
+                                compact: true;
+                                label: "Kit bound mode";
+                                value <=> root.kit-bound-mode;
+                                options: [
+                                    { id: "scene", label: "Through a scene" },
+                                    { id: "chapter", label: "Through a chapter" },
+                                    { id: "exact", label: "Exact position" },
+                                ];
+                                changed => { root.kit-bound-changed(); }
+                            }
+                            if root.kit-bound-mode == "scene": Select {
+                                size: ControlSize.sm;
+                                label: "Last scene included";
+                                value <=> root.kit-bound-scene;
+                                options: root.kit-scene-options;
+                                changed => { root.kit-bound-changed(); }
+                            }
+                            if root.kit-bound-mode == "chapter": TextField {
+                                size: ControlSize.sm;
+                                label: "Through chapter number";
+                                placeholder: "12";
+                                text <=> root.kit-bound-chapter;
+                                edited => { root.kit-bound-changed(); }
+                            }
+                            if root.kit-bound-mode == "exact": TextField {
+                                size: ControlSize.sm;
+                                label: "Exact bound (book.chapter.scene.paragraph)";
+                                placeholder: "1.12.2.0";
+                                text <=> root.kit-upto;
+                                edited => { root.kit-bound-changed(); }
+                            }
+                        }
+
+                        PathField {
+                            label: "Destination folder (must not exist yet)";
+                            placeholder: "drowned-bell-ch12.byron";
+                            text <=> root.kit-out;
+                            browse-clicked => { root.browse-into("kit-out"); }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            if root.kit-scope != "author": Button {
+                                text: "Open this bound in Canon";
+                                left-icon: Icons.eye;
+                                variant: ButtonVariant.outline;
+                                size: ControlSize.sm;
+                                clicked => { root.open-bound-in-canon(); }
+                            }
+                            Button {
+                                text: "Export kit";
+                                left-icon: Icons.package;
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.kit-out != "";
+                                clicked => { root.export-kit(root.kit-scope, root.kit-bound-mode, root.kit-out); }
+                            }
+                        }
+                    }
+                }
+
+                // Right Card: Live Preview & Never-in-a-Kit Proof (`X-01` step 2, `B-18` step 4)
+                VerticalLayout {
+                    width: (root.width - 2 * Theme.space-5 - Theme.space-4) * 0.44;
+                    alignment: start;
+                    spacing: Theme.space-3;
+
+                    Card {
+                        raised: false;
+                        left-bar: root.kit-preview-problem ? Theme.color.warning : Theme.color.accent;
+                        card-padding: Theme.space-4;
+                        label: "Kit preview";
+                        VerticalLayout {
+                            spacing: 8px;
+                            SectionHeader { title: "PREVIEW · IN THIS KIT"; }
+                            Paragraph {
+                                text: root.kit-preview != "" ? root.kit-preview : "Choose a bound to preview what this kit contains.";
+                                font-size: 12px;
+                                color: root.kit-preview-problem ? Theme.color.warning : Theme.color.text;
+                            }
+                            if root.kit-preview-problem: Banner {
+                                tone: BannerTone.warning;
+                                compact: true;
+                                show-icon: true;
+                                body: "The bound contains no saved prose chunks yet or could not be parsed.";
+                            }
+                        }
+                    }
+
+                    if root.kit-scope != "author": CalloutCard {
+                        tone: BannerTone.accent;
+                        dashed: true;
+                        title: "NEVER IN A READER OR TRANSLATOR KIT";
+                        body: "Notebooks (" + root.kit-notebook-count + " entries) · Unplaced ideas / bunnies (" + root.kit-bunny-count + ") · Future canon, unrevealed aliases, and proposed facts stay strictly private.";
+                    }
+                }
+            }
+
+            // ================================================================
+            // TAB 2: COMPARE KITS (`X-03`, `B-43`)
+            // ================================================================
+            if root.kits-tab == "compare": VerticalLayout {
+                spacing: Theme.space-4;
+                Card {
+                    raised: false;
+                    card-padding: Theme.space-4;
+                    label: "Compare two exported kits";
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+                        SectionHeader { title: "COMPARE KITS (B-43 / X-03)"; }
+                        PathField {
+                            label: "Earlier kit folder";
+                            placeholder: "drowned-bell-ch12.byron";
+                            text <=> root.diff-a;
+                            browse-clicked => { root.browse-into("diff-a"); }
+                        }
+                        PathField {
+                            label: "Later kit folder";
+                            placeholder: "drowned-bell-ch12-v2.byron";
+                            text <=> root.diff-b;
+                            browse-clicked => { root.browse-into("diff-b"); }
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            Button {
+                                text: "Compare kits";
+                                left-icon: Icons.refresh;
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.diff-a != "" && root.diff-b != "";
+                                clicked => { root.diff-kits(root.diff-a, root.diff-b); }
+                            }
+                        }
+                    }
+                }
+
+                if root.diff-loaded && root.diff-rows.length > 0: DiffBlock {
+                    title: "Kit differences (" + root.diff-rows.length + ")";
+                    before-label: "Earlier kit";
+                    after-label: "Later kit";
+                    rows: root.diff-rows;
+                }
+                if root.diff-loaded && root.diff-rows.length == 0: Banner {
+                    tone: BannerTone.success;
+                    show-icon: true;
+                    body: "Everything is identical between the two kits.";
+                }
+            }
+
+            // ================================================================
+            // TAB 3: PUBLISH (`B-45` + new formats)
+            // ================================================================
+            if root.kits-tab == "publish": Card {
+                raised: false;
+                card-padding: Theme.space-4;
+                label: "Publish manuscript";
+                VerticalLayout {
+                    spacing: Theme.space-3;
+                    SectionHeader { title: "PUBLISH MANUSCRIPT (B-45)"; }
+                    Paragraph {
+                        text: "Export your manuscript cleanly for readers, editors, or external writing tools.";
+                        font-size: 12px;
+                        color: Theme.color.text-muted;
+                    }
+                    Select {
+                        label: "Output format";
+                        value <=> root.publish-format;
+                        options: [
+                            { value: "markdown", label: "Markdown chapters (.md folder)", enabled: true },
+                            { value: "html", label: "Clean HTML manuscript", enabled: true },
+                            { value: "fountain", label: "Fountain screenplay (.fountain)", enabled: true },
+                            { value: "ywriter", label: "yWriter project (.yw7)", enabled: true },
+                            { value: "plottr", label: "Plottr outline (.pltr)", enabled: true },
+                        ];
+                    }
+                    PathField {
+                        label: "Destination path";
+                        placeholder: "C:\\Writing\\export\\drowned-bell";
+                        text <=> root.publish-out;
+                        browse-clicked => { root.browse-into("publish-out"); }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Button {
+                            text: "Publish";
+                            left-icon: Icons.upload;
+                            variant: ButtonVariant.primary;
+                            size: ControlSize.sm;
+                            enabled: root.publish-out != "";
+                            clicked => { root.publish(root.publish-format, root.publish-out); }
+                        }
+                    }
+                }
+            }
+
+            // ================================================================
+            // TAB 4: IMPORT (`B-04..B-07`, `B-46`, Scrivener/DOCX/Formats)
+            // ================================================================
+            if root.kits-tab == "import": Card {
+                raised: false;
+                card-padding: Theme.space-4;
+                label: "Import into this project";
+                VerticalLayout {
+                    spacing: Theme.space-3;
+                    SectionHeader { title: "IMPORT MANUSCRIPTS, ARCHIVES & LOREBOOKS"; }
+                    Select {
+                        label: "Source format";
+                        value <=> root.import-kind;
+                        options: [
+                            { value: "archive", label: "Byron Author archive (full project restore / move)", enabled: true },
+                            { value: "manuscript", label: "Markdown chapter folder (.md)", enabled: true },
+                            { value: "scrivener", label: "Scrivener project (.scriv folder)", enabled: true },
+                            { value: "docx", label: "Word document (.docx)", enabled: true },
+                            { value: "fountain", label: "Fountain screenplay (.fountain)", enabled: true },
+                            { value: "ywriter", label: "yWriter project (.yw7)", enabled: true },
+                            { value: "plottr", label: "Plottr project (.pltr)", enabled: true },
+                            { value: "manuskript", label: "Manuskript project (.msk / folder)", enabled: true },
+                            { value: "lorebook", label: "SillyTavern Lorebook / World Info (.json — proposed canon only)", enabled: true },
+                        ];
+                    }
+                    if root.import-kind == "lorebook": Banner {
+                        tone: BannerTone.info;
+                        compact: true;
+                        show-icon: true;
+                        body: "Lorebook entries are imported strictly as Proposed facts in your Queue — never silently asserted.";
+                    }
+                    PathField {
+                        label: "Source file or folder";
+                        placeholder: "Choose source path…";
+                        text <=> root.import-path;
+                        browse-clicked => { root.browse-into("import-path"); }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+                        if root.import-kind != "archive" && root.import-kind != "manuscript": Button {
+                            text: "Preview (dry run)";
+                            left-icon: Icons.eye;
+                            variant: ButtonVariant.outline;
+                            size: ControlSize.sm;
+                            enabled: root.import-path != "";
+                            clicked => { root.import-format(root.import-kind, root.import-path, true); }
+                        }
+                        Button {
+                            text: "Import";
+                            left-icon: Icons.download;
+                            variant: ButtonVariant.primary;
+                            size: ControlSize.sm;
+                            enabled: root.import-path != "";
+                            clicked => {
+                                if (root.import-kind == "archive") {
+                                    root.import-kit(root.import-path, false);
+                                } else if (root.import-kind == "manuscript") {
+                                    root.import-kit(root.import-path, true);
+                                } else {
+                                    root.import-format(root.import-kind, root.import-path, false);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ================================================================
+            // TAB 5: OBSIDIAN VAULT INTEROP (`#7`)
+            // ================================================================
+            if root.kits-tab == "obsidian": HorizontalLayout {
+                spacing: Theme.space-4;
+
+                // Export Obsidian Vault Card
+                Card {
+                    width: (root.width - 2 * Theme.space-5 - Theme.space-4) / 2;
+                    raised: false;
+                    card-padding: Theme.space-4;
+                    label: "Export Obsidian vault";
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+                        SectionHeader { title: "EXPORT TO OBSIDIAN VAULT (#7)"; }
+                        Paragraph {
+                            text: "Write a clean Markdown vault with YAML frontmatter and [[wikilinks]] for browsing in Obsidian. Respects scope boundaries identically to Kits.";
+                            font-size: 12px;
+                            color: Theme.color.text-muted;
+                        }
+                        SegmentedControl {
+                            compact: true;
+                            label: "Obsidian export scope";
+                            value <=> root.obsidian-export-scope;
+                            options: [
+                                { id: "author", label: "Author (full)" },
+                                { id: "reader", label: "Reader bound" },
+                                { id: "translator", label: "Translator bound" },
+                            ];
+                        }
+                        if root.obsidian-export-scope != "author": VerticalLayout {
+                            spacing: 8px;
+                            TextField {
+                                size: ControlSize.sm;
+                                label: "Scope bound (book.chapter.scene)";
+                                placeholder: "1.12.2";
+                                text <=> root.obsidian-export-upto;
+                            }
+                            Banner {
+                                tone: BannerTone.success;
+                                compact: true;
+                                show-icon: true;
+                                body: "Zero future facts, unrevealed names, or private notebook notes will leave under Reader or Translator scope.";
+                            }
+                        }
+                        PathField {
+                            label: "Destination vault folder";
+                            placeholder: "C:\\Writing\\drowned-bell-vault";
+                            text <=> root.obsidian-export-out;
+                            browse-clicked => { root.browse-into("obsidian-out"); }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            Button {
+                                text: "Preview";
+                                variant: ButtonVariant.outline;
+                                size: ControlSize.sm;
+                                enabled: root.obsidian-export-out != "";
+                                clicked => { root.obsidian-export(root.obsidian-export-scope, root.obsidian-export-upto, root.obsidian-export-out, true); }
+                            }
+                            Button {
+                                text: "Export vault";
+                                left-icon: Icons.upload;
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.obsidian-export-out != "";
+                                clicked => { root.obsidian-export(root.obsidian-export-scope, root.obsidian-export-upto, root.obsidian-export-out, false); }
+                            }
+                        }
+                    }
+                }
+
+                // Import Obsidian Vault Card
+                Card {
+                    width: (root.width - 2 * Theme.space-5 - Theme.space-4) / 2;
+                    raised: false;
+                    card-padding: Theme.space-4;
+                    label: "Import Obsidian vault";
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+                        SectionHeader { title: "IMPORT FROM OBSIDIAN VAULT (#7)"; }
+                        Paragraph {
+                            text: "Bring scenes, entities, aliases, and wikilinked notes from an Obsidian vault into Byron. New facts land as Proposed with source provenance so you stay in control.";
+                            font-size: 12px;
+                            color: Theme.color.text-muted;
+                        }
+                        PathField {
+                            label: "Obsidian vault folder";
+                            placeholder: "C:\\Writing\\my-obsidian-vault";
+                            text <=> root.obsidian-import-path;
+                            browse-clicked => { root.browse-into("obsidian-in"); }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            Button {
+                                text: "Preview";
+                                variant: ButtonVariant.outline;
+                                size: ControlSize.sm;
+                                enabled: root.obsidian-import-path != "";
+                                clicked => { root.obsidian-import(root.obsidian-import-path, true); }
+                            }
+                            Button {
+                                text: "Import vault";
+                                left-icon: Icons.download;
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.obsidian-import-path != "";
+                                clicked => { root.obsidian-import(root.obsidian-import-path, false); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

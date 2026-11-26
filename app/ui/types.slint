@@ -1,0 +1,391 @@
+// Shared data types exported across Byron's modular Slint UI and bound from Rust.
+import { BadgeTone, BannerTone, KeyListItem, DiffRow, SelectOption, NavItem, SegmentedOption } from "@jethaforge";
+import { EditorMark, MarkStyle } from "@jethaforge";
+import { MapThread, MapSpan, MapBeat, MapSharedScene, MapNote, MapBand, MapTone, MapGridCell, MapSpanStyle, MapBeatKind } from "@jethaforge";
+
+export struct SceneRow {
+    id: string,
+    title: string,
+    position: string,
+    words: int,
+    has-waiting: bool,
+    has-draft: bool,
+}
+
+export struct RecentProjectRow {
+    path: string,
+    title: string,
+    kind: string,
+}
+
+export struct DashboardSummary {
+    writing-position: string,
+    writing-scene-title: string,
+    writing-scene-id: string,
+    books: int,
+    chapters: int,
+    scenes: int,
+    words: int,
+    entities: int,
+    facts: int,
+    threads-open: int,
+    threads-overdue: int,
+    threads-paid: int,
+    threads-dropped: int,
+    waiting-markers: int,
+    pending-returns: int,
+    proposed-facts: int,
+    continuity-findings: int,
+    stale-reviews: int,
+    queue-total: int,
+    last-checkpoint-id: string,
+    last-checkpoint-message: string,
+    last-checkpoint-when: string,
+}
+
+export struct CheckpointRow {
+    id: string,
+    short-id: string,
+    message: string,
+    when: string,
+}
+
+export struct FactRow {
+    id: string,
+    /// "Mira · rank · cadet"
+    statement: string,
+    /// Window, reveal and provenance.
+    detail: string,
+    /// The author's source citation or note.
+    note: string,
+    /// Subject entity id for filtering in Master-Detail Canon view.
+    subject-id: string,
+    /// Provenance pill text ("Authored", "Imported · ...", "Extracted").
+    provenance-badge: string,
+    /// Confidence ("asserted", "proposed", "disputed").
+    confidence: string,
+    /// Whether flagged stale after a prose/fact edit.
+    stale: bool,
+}
+
+export struct AliasRow {
+    index: int,
+    entity-id: string,
+    entity-name: string,
+    name: string,
+    known-from: string,
+    known-until: string,
+    register: string,
+    /// Normalized 0..1 bar positions for visual alias timeline (B-21 step 3).
+    bar-start: float,
+    bar-end: float,
+}
+
+export struct EntityCardRow {
+    id: string,
+    name: string,
+    kind: string,
+    aliases-summary: string,
+    fact-count: int,
+    notes: string,
+}
+
+export struct ReturnNoteRow {
+    id: string,
+    /// "Fact" or "Passage", with what the note points at.
+    target: string,
+    /// "Matches what the translator saw", "Changed since", "No longer exists", "Not verifiable".
+    status: string,
+    note: string,
+    /// Empty while pending; otherwise "Resolved" or "Rejected".
+    decision: string,
+    problem: bool,
+    /// Semantic tone key: "verified", "edited", "unverified", "missing".
+    status-kind: string,
+    /// Target kind ("fact" or "chunk") and id for jump-to-target.
+    target-kind: string,
+    target-id: string,
+}
+
+export struct DivergenceRowView {
+    fact-id: string,
+    /// "Changed", "Added", "Removed" or "Unchanged".
+    kind: string,
+    source: string,
+    working: string,
+    source-note: string,
+    /// The recorded decision, or empty.
+    decision: string,
+    stale: bool,
+}
+
+/// What the Desk shows about the draft. Mirrors `workspace::SaveState`.
+export enum DeskState { clean, dirty, error }
+
+/// A marker whose words were rewritten and that waits for a new place.
+export struct WaitingMarkerRow {
+    proposal: string,
+    /// What it was, in words: kind, the words it was on, its note.
+    summary: string,
+    kind: string,
+    was-on: string,
+    note: string,
+    scene-id: string,
+    scene-title: string,
+}
+
+/// An anchored marker on the open scene (B-16 Markers sidebar).
+export struct SceneMarkerRow {
+    id: string,
+    kind: string,
+    kind-label: string,
+    quote: string,
+    note: string,
+    thread-name: string,
+    thread-color: color,
+    fact-label: string,
+}
+
+/// A notebook entry (B-18).
+export struct NoteRow {
+    id: string,
+    body: string,
+    when: string,
+}
+
+/// One idea or thread in the Ledger.
+export struct LedgerRow {
+    id: string,
+    title: string,
+    /// "idea", "open", "paid" or "dropped".
+    status: string,
+    /// What the row shows as its state: "Overdue", "Open", "Idea"...
+    state: string,
+    /// Where it opens and is paid, in words.
+    where: string,
+    /// What the continuity check says, when it is overdue.
+    attention: string,
+    notes: string,
+    overdue: bool,
+    load-bearing: bool,
+    color: color,
+}
+
+/// An orphan marker in the Ledger with no thread linked (B-30 step 3).
+export struct OrphanMarkerRow {
+    id: string,
+    kind: string,
+    position: string,
+    scene-title: string,
+    quote: string,
+    note: string,
+}
+
+/// One fact a model suggested from a scene.
+export struct AssistSuggestion {
+    index: int,
+    text: string,
+    /// Whether every entity it names is in the project.
+    acceptable: bool,
+    accepted: bool,
+}
+
+/// One item in the Assist itemized context preview (B-38).
+export struct AssistItemRow {
+    id: string,
+    index: int,
+    label: string,
+    characters: int,
+    tokens: int,
+    preview: string,
+    removable: bool,
+    excluded: bool,
+}
+
+/// An entity a thread may concern, ticked when it does.
+export struct ThreadEntityRow {
+    id: string,
+    name: string,
+    on: bool,
+}
+
+/// One finding of the continuity check.
+export struct FindingView {
+    id: string,
+    /// "Error", "Warning" or "Note".
+    severity: string,
+    /// Rule slug (e.g. "early_reveal").
+    rule: string,
+    /// Position string (e.g. "1.7.1").
+    position: string,
+    /// The rule and where, in words.
+    heading: string,
+    message: string,
+    /// What it rests on, in words, separated by semicolons.
+    evidence: string,
+    fix: string,
+    fixable: bool,
+}
+
+/// Toggleable checker rule (B-35 step 5).
+export struct CheckerRuleRow {
+    id: string,
+    title: string,
+    description: string,
+    enabled: bool,
+}
+
+/// Unified queue item (B-36).
+export struct QueueItemRow {
+    id: string,
+    /// "continuity", "marker_reanchor", "extraction", "translator_return", "stale_review"
+    kind: string,
+    kind-label: string,
+    severity: string,
+    title: string,
+    subtitle: string,
+    position: string,
+    primary-action: string,
+    primary-label: string,
+    secondary-action: string,
+    secondary-label: string,
+}
+
+/// One entity in the Desk's sidebar, as the reader knows it here (B-14).
+export struct HereRow {
+    id: string,
+    name: string,
+    /// Names the reader knows here, and ones it no longer uses.
+    known: string,
+    /// Current active aliases only.
+    current-aliases: string,
+    /// Expired aliases (shown struck through in B-14 step 3).
+    expired-aliases: string,
+    /// Facts true here that the reader has been told, one per line.
+    facts: string,
+    voice: string,
+    /// What the reader learns about it later, one per line.
+    later: string,
+    later-count: int,
+    /// True when the caret is directly on or nearest to this entity.
+    at-caret: bool,
+    /// Open thread titles for this entity, separated by " · ".
+    threads: string,
+}
+
+/// Unlinked alias candidate near the caret for B-14 Link/Ignore popover.
+export struct AliasOffer {
+    visible: bool,
+    text: string,
+    entity-id: string,
+    entity-name: string,
+}
+
+/// Early-reveal quick-fix offer at the caret for B-15 popover.
+export struct EarlyNameOffer {
+    visible: bool,
+    used-name: string,
+    reason: string,
+    replacement: string,
+    byte-start: int,
+    byte-end: int,
+    entity-id: string,
+}
+
+/// Structured plan context card on the Desk (B-17).
+export struct PlanContextRow {
+    label: string,
+    status: string,
+    summary: string,
+}
+
+/// Story Lines left-rail thread row (`Main.png`, `GofMap.png`).
+export struct LineThreadRow {
+    id: string,
+    title: string,
+    status: string,
+    subtitle: string,
+    color: color,
+    overdue: bool,
+    offstage: bool,
+    load-bearing: bool,
+}
+
+/// Story Lines unplaced idea card (`Main.png`).
+export struct LineIdeaRow {
+    id: string,
+    title: string,
+    notes: string,
+}
+
+/// Story Lines right inspector card (`Main.png`, `GofMap.png`).
+export struct LineDetailCard {
+    thread-id: string,
+    thread-title: string,
+    thread-color: color,
+    summary: string,
+    meta: string,
+}
+
+/// A configured model provider, as the settings list it.
+export struct ProviderRow {
+    name: string,
+    /// Model, endpoint and whether its key is stored, in words.
+    detail: string,
+    kind: string,
+    model: string,
+    base-url: string,
+    key-name: string,
+    key-stored: bool,
+}
+
+/// One voice phase.
+export struct VoiceRow {
+    id: string,
+    entity-id: string,
+    /// "Mira · as the stranger"
+    title: string,
+    /// Span and what the card holds, in words.
+    detail: string,
+    span: string,
+    has-card: bool,
+    from-prose: bool,
+}
+
+/// One plan node in the Map, listed after its parent.
+export struct PlanRow {
+    id: string,
+    label: string,
+    /// Span, status and what it carries, in words.
+    detail: string,
+    span: string,
+    status: string,
+    summary: string,
+    /// How many ancestors it has; 0 at the top.
+    depth: int,
+    is-leaf: bool,
+    thread-count: int,
+}
+
+/// One parameter of an action, as the action form shows it.
+export struct ActionField {
+    name: string,
+    help: string,
+    required: bool,
+    value: string,
+    /// "string", "integer", "boolean", "path"
+    kind: string,
+}
+
+/// Reader preview entity chip (B-22).
+export struct PreviewEntityChip {
+    name: string,
+    is-new: bool,
+}
+
+/// Reader preview fact row (B-22).
+export struct PreviewFactRow {
+    statement: string,
+    revealed-at: string,
+    is-new: bool,
+}

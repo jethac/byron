@@ -1,0 +1,412 @@
+// Map / Plan Tree (B-32, B-08 story-method templates, #71 expand/collapse/synopsise).
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, TextArea,
+    Select, SelectOption, Icons, Icon, IconButton,
+    Badge, BadgeTone, Chip, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, EmptyState,
+    SplitHandle, SplitOrientation
+} from "@jethaforge";
+import { PlanRow } from "types.slint";
+
+export component MapView inherits VerticalLayout {
+    in property <[PlanRow]> plan-rows;
+    in property <string> plan-error;
+    in property <[SelectOption]> plan-parent-options;
+    in property <[SelectOption]> thread-options;
+    in property <[SelectOption]> fact-options;
+
+    in-out property <string> plan-id;
+    in-out property <string> plan-label;
+    in-out property <string> plan-parent;
+    in-out property <string> plan-from: "1.1.1";
+    in-out property <string> plan-until;
+    in-out property <string> plan-status: "planned";
+    in-out property <string> plan-summary;
+    in-out property <string> plan-synopsis;
+    in property <[SelectOption]> plan-threads;
+    in property <[SelectOption]> plan-establish;
+    in property <[SelectOption]> plan-plant;
+    in-out property <string> plan-thread-pick;
+    in-out property <string> plan-fact-pick;
+
+    in-out property <string> template-pick: "three_act";
+    in-out property <string> template-chapters: "12";
+    in-out property <bool> show-template-bar: false;
+    in-out property <length> tree-width: 420px;
+
+    callback add-plan-link(kind: string, id: string);
+    callback remove-plan-link(kind: string, id: string);
+    callback save-plan-node();
+    callback edit-plan-node(id: string);
+    callback new-plan-node();
+    callback delete-plan-node(id: string);
+    callback open-plan-on-desk(id: string);
+    callback expand-plan-node(id: string);
+    callback collapse-plan-node(id: string);
+    callback synopsise-plan-node(id: string);
+    callback apply-template(template: string, chapters: string);
+
+    public function focus-plan-label() { plan-label-field.focus-input(); }
+
+    spacing: 0px;
+
+    PaneHeader {
+        title: "Map · Plan Tree";
+        icon: Icons.map;
+        badge: root.plan-rows.length + (root.plan-rows.length == 1 ? " node" : " nodes");
+        Button {
+            text: root.show-template-bar ? "Hide templates" : "Story template…";
+            left-icon: Icons.sparkles;
+            variant: ButtonVariant.outline;
+            size: ControlSize.xs;
+            clicked => { root.show-template-bar = !root.show-template-bar; }
+        }
+        Button {
+            text: "New node";
+            left-icon: Icons.plus;
+            variant: ButtonVariant.primary;
+            size: ControlSize.xs;
+            clicked => { root.new-plan-node(); plan-label-field.focus-input(); }
+        }
+    }
+
+    // Optional B-08 Story-Method Template Picker Drawer
+    if root.show-template-bar: Rectangle {
+        background: Theme.color.surface-raised;
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+        HorizontalLayout {
+            padding: Theme.space-3;
+            spacing: 8px;
+            cross-axis-alignment: end;
+            Select {
+                width: 240px;
+                size: ControlSize.sm;
+                label: "Story-method template (B-08)";
+                value <=> root.template-pick;
+                options: [
+                    { value: "three_act", label: "Three-Act Structure", enabled: true },
+                    { value: "save_the_cat", label: "Save the Cat (15 beats)", enabled: true },
+                    { value: "heros_journey", label: "Hero's Journey", enabled: true },
+                    { value: "kishotenketsu", label: "Kishōtenketsu (4-act)", enabled: true },
+                    { value: "seven_point", label: "Seven-Point Story Structure", enabled: true },
+                    { value: "snowflake", label: "Snowflake Method", enabled: true },
+                ];
+            }
+            TextField {
+                width: 110px;
+                size: ControlSize.sm;
+                label: "Chapters";
+                text <=> root.template-chapters;
+            }
+            Button {
+                text: "Apply template";
+                variant: ButtonVariant.primary;
+                size: ControlSize.sm;
+                clicked => {
+                    root.apply-template(root.template-pick, root.template-chapters);
+                    root.show-template-bar = false;
+                }
+            }
+        }
+    }
+
+    // Resizable 2-Pane Split: Indented Plan Tree Left | Node Editor Right
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 0px;
+
+        // Left Pane: Visual Indented Plan Tree
+        Rectangle {
+            width: clamp(root.tree-width, 280px, 600px);
+            background: Theme.color.surface;
+
+            Flickable {
+                width: 100%;
+                height: 100%;
+                content-width: self.width;
+                content-height: max(self.height, tree-col.preferred-height);
+
+                tree-col := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    padding: Theme.space-3;
+                    spacing: 4px;
+
+                    if root.plan-rows.length == 0: EmptyState {
+                        icon: Icons.map;
+                        title: "No plan nodes yet";
+                        description: "Add acts, parts, chapters, or scenes on the right — or apply a story-method template above.";
+                        primary-action: "Apply a story template";
+                        primary-clicked => { root.show-template-bar = true; }
+                    }
+
+                    for node in root.plan-rows: HorizontalLayout {
+                        padding-left: node.depth * 18px;
+                        spacing: 0px;
+
+                        // Subtle hierarchy vertical rail for child nodes
+                        if node.depth > 0: Rectangle {
+                            width: 10px;
+                            Rectangle {
+                                x: 3px;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: Theme.color.border;
+                            }
+                        }
+
+                        Card {
+                            horizontal-stretch: 1;
+                            raised: node.depth == 0;
+                            selected: node.id == root.plan-id;
+                            interactive: true;
+                            card-padding: 8px;
+                            label: node.label + ", " + node.status;
+                            clicked => { root.edit-plan-node(node.id); }
+
+                            VerticalLayout {
+                                spacing: 3px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    cross-axis-alignment: center;
+                                    Label {
+                                        horizontal-stretch: 1;
+                                        text: node.label;
+                                        font-size: 12px;
+                                        font-weight: node.depth == 0 ? 650 : 500;
+                                        overflow: elide;
+                                    }
+                                    if node.span != "": Label {
+                                        text: node.span;
+                                        font-size: 10px;
+                                        font-family: Theme.font-mono;
+                                        color: Theme.color.text-muted;
+                                    }
+                                    Badge {
+                                        text: node.status;
+                                        tone: node.status == "written" ? BadgeTone.success
+                                            : node.status == "drafted" ? BadgeTone.accent
+                                            : node.status == "cut" ? BadgeTone.danger
+                                            : BadgeTone.neutral;
+                                        compact: true;
+                                    }
+                                }
+                                if node.summary != "": Label {
+                                    text: node.summary;
+                                    font-size: 11px;
+                                    color: Theme.color.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SplitHandle {
+            orientation: SplitOrientation.horizontal;
+            size <=> root.tree-width;
+            min-size: 280px;
+            max-size: 600px;
+            default-size: 420px;
+            label: "Resize plan tree";
+        }
+
+        // Right Pane: Node Editor Inspector Card
+        Flickable {
+            horizontal-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, editor-col.preferred-height);
+
+            editor-col := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+
+                if root.plan-error != "": Banner {
+                    tone: BannerTone.danger;
+                    compact: true;
+                    show-icon: true;
+                    body: root.plan-error;
+                }
+
+                Card {
+                    raised: false;
+                    left-bar: root.plan-id != "" ? Theme.color.accent : transparent;
+                    card-padding: Theme.space-4;
+                    label: root.plan-id == "" ? "Add plan node" : "Edit plan node";
+
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            Label {
+                                horizontal-stretch: 1;
+                                text: root.plan-id == "" ? "Add plan node" : "Editing: " + root.plan-label;
+                                font-size: 14px;
+                                font-weight: 650;
+                                overflow: elide;
+                            }
+                            if root.plan-id != "": HorizontalLayout {
+                                spacing: 4px;
+                                Button { text: "Open on Desk"; variant: ButtonVariant.outline; size: ControlSize.xs; clicked => { root.open-plan-on-desk(root.plan-id); } }
+                                Button { text: "Expand"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.expand-plan-node(root.plan-id); } }
+                                Button { text: "Collapse"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.collapse-plan-node(root.plan-id); } }
+                                Button { text: "Synopsise"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.synopsise-plan-node(root.plan-id); } }
+                                IconButton { icon: Icons.trash; label: "Delete plan node"; clicked => { root.delete-plan-node(root.plan-id); } }
+                            }
+                        }
+
+                        plan-label-field := TextField {
+                            label: "Node label";
+                            size: ControlSize.sm;
+                            placeholder: "Ch 21 · The strongbox";
+                            text <=> root.plan-label;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Select { horizontal-stretch: 1; size: ControlSize.sm; label: "Parent"; value <=> root.plan-parent; options: root.plan-parent-options; }
+                            Select {
+                                width: 140px;
+                                size: ControlSize.sm;
+                                label: "Status";
+                                value <=> root.plan-status;
+                                options: [
+                                    { value: "planned", label: "Planned", enabled: true },
+                                    { value: "drafted", label: "Drafted", enabled: true },
+                                    { value: "written", label: "Written", enabled: true },
+                                    { value: "cut", label: "Cut", enabled: true },
+                                ];
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Span from"; placeholder: "1.21.0"; text <=> root.plan-from; }
+                            TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Span until (optional)"; placeholder: "1.22.0"; text <=> root.plan-until; }
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Label { text: "Plan summary"; font-size: 12px; font-weight: 500; }
+                            TextArea {
+                                height: 76px;
+                                placeholder: "Author only. Written with hindsight; never leaves the app.";
+                                text <=> root.plan-summary;
+                            }
+                            Label { text: "Author only — can carry spoilers and never leaves Author scope."; font-size: 10px; color: Theme.color.text-muted; }
+                        }
+
+                        TextField {
+                            label: "Reader synopsis (optional, spoiler-safe)";
+                            size: ControlSize.sm;
+                            placeholder: "Safe summary for reader views";
+                            text <=> root.plan-synopsis;
+                        }
+
+                        Rectangle { height: 1px; background: Theme.color.border-subtle; }
+
+                        // Linked Threads
+                        VerticalLayout {
+                            spacing: 6px;
+                            SectionHeader { title: "PLAN THREADS"; count: root.plan-threads.length; }
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                for tr in root.plan-threads: Chip {
+                                    text: tr.label;
+                                    tone: BadgeTone.accent;
+                                    selected: true;
+                                    removable: true;
+                                    removed => { root.remove-plan-link("thread", tr.value); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Select { horizontal-stretch: 1; size: ControlSize.sm; value <=> root.plan-thread-pick; options: root.thread-options; }
+                                Button {
+                                    text: "Add thread";
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    enabled: root.plan-thread-pick != "";
+                                    clicked => { root.add-plan-link("thread", root.plan-thread-pick); }
+                                }
+                            }
+                        }
+
+                        // Linked Facts: Establish & Plant
+                        VerticalLayout {
+                            spacing: 6px;
+                            SectionHeader { title: "FACTS TO ESTABLISH & PLANT"; }
+                            if root.plan-establish.length > 0: HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                for f in root.plan-establish: Chip {
+                                    text: "Establish: " + f.label;
+                                    tone: BadgeTone.info;
+                                    selected: true;
+                                    removable: true;
+                                    removed => { root.remove-plan-link("establish", f.value); }
+                                }
+                            }
+                            if root.plan-plant.length > 0: HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                for f in root.plan-plant: Chip {
+                                    text: "Plant: " + f.label;
+                                    tone: BadgeTone.warning;
+                                    selected: true;
+                                    removable: true;
+                                    removed => { root.remove-plan-link("plant", f.value); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Select { horizontal-stretch: 1; size: ControlSize.sm; value <=> root.plan-fact-pick; options: root.fact-options; }
+                                Button {
+                                    text: "Establish";
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    enabled: root.plan-fact-pick != "";
+                                    clicked => { root.add-plan-link("establish", root.plan-fact-pick); }
+                                }
+                                Button {
+                                    text: "Plant only";
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    enabled: root.plan-fact-pick != "";
+                                    clicked => { root.add-plan-link("plant", root.plan-fact-pick); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-top: 4px;
+                            spacing: 8px;
+                            alignment: end;
+                            if root.plan-id != "": Button {
+                                text: "New node";
+                                variant: ButtonVariant.ghost;
+                                size: ControlSize.sm;
+                                clicked => { root.new-plan-node(); }
+                            }
+                            Button {
+                                text: root.plan-id == "" ? "Save node" : "Update node";
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.plan-label != "";
+                                clicked => { root.save-plan-node(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

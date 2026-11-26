@@ -3,7 +3,25 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-26 (Wave 1 core/actions PR #2 merged as #140; UX-flow & checker PR #3).
+Last updated: 2026-11-26 (Wave 2 Slint UI/UX design-system overhaul on `ui/design-system-overhaul`).
+
+**State at 2026-11-26, Wave 2 (Slint UI/UX Design-System Overhaul):**
+- **Foundation & Modularization:**
+  - Pinned `app/Cargo.toml` to `jethaforge` `e1db3661ef0846129aa17aaf35da28f9774c14f4` and `jethac/slint` `769073f182119a8ec012d6b73c5a3271fd35dcc2`.
+  - Split the 2,300-line `app/ui/app.slint` monolith into 17 clean modular Slint views (`types.slint`, `app.slint`, `launcher.slint`, `dashboard.slint`, `desk.slint`, `storylines.slint`, `canon.slint`, `ledger.slint`, `map.slint`, `queue.slint`, `voices.slint`, `assist.slint`, `kits.slint`, `checkpoints.slint`, `notebook.slint`, `settings.slint`, `action_form.slint`) using jethaForge's design system (`NavBar`, `SegmentedControl`, `Badge`/`StatusPill`/`Chip`, `Banner`, `SectionHeader`, `Card`/`CollapsibleSection`, `HorizontalSplitPane`/`SplitHandle`, `PathField`, `DiffBlock`, `EmptyState`, `PositionScrubber`, Lucide `Icons`).
+- **Elevated Screens (Dark + Light 1440×900 & Narrow 1024×700):**
+  - **App Shell & B-09 Overview Dashboard:** 6-tab top `NavBar` (`Overview`, `Desk`, `Story Lines`, `Canon`, `Queue (N)`, `Kits`) + active writing position pill + `Ctrl+K` command search; Series Overview dashboard showing writing position, word/scene/fact/thread metrics, queue breakdown, latest checkpoint, and one-click `New chapter` (B-11) / `Continue on Desk`.
+  - **Desk (B-10..B-19, B-31):** Resizable 3-pane layout (Scenes | Prose Editor | Caret Canon/Markers/Notes sidebar — fixes #96), structured collapsible B-17 Plan Context card (`Establish` / `Plant only, do not state` / thread pills), Quick Note floating popover (B-18), `Finish` chapter trigger (B-19), true caret-level B-14 entity cards with struck-through expired aliases, voice phase pill, dimmed `Later (N)` collapsible, B-14 unlinked alias Link/Ignore callout, B-15 early-reveal quick-fix callout (`Replace` / `Move reveal`), contextual Marker bar with thread/fact pickers & edit/delete, and enhanced recovery banner with per-scene discard.
+  - **Story Lines (`Main.png` / `GofMap.png` / `GofGrid.png` / `Grammar.png`, B-33, B-49):** Full 3-pane workspace with `THREADS` rail (overdue amber & offstage purple row tints), dashed `UNPLACED IDEAS` (place/drag onto map), `SEEN AS` scope switcher (`Author`, `Reader at ch N`, `Translator kit`), `Map | Grid` toggle, `Arrange by`, `Planned`/`Offstage` toggles, `Grammar` modal, zoom, elevated 2nd-screen `MapWindow`, and right inspector with thread-colored `left-bar` cards, author-only dashed Notebook & Checker callouts.
+  - **Canon, Ledger, Map, Queue, Voices, Assist, Kits & Interchange, Checkpoints, Settings:**
+    - Master-Detail **Canon** (`Author | Reader at…` with `PositionScrubber`, structured Fact editor + knower chips + provenance toggle, visual `Names & Aliases` timeline bars, Fix-it `DiffBlock`, Backfill).
+    - **Ledger** with status filter `Chip`s, `Load-bearing` badges, quick idea capture, inline editor, one-step open thread, orphan markers tab.
+    - **Map** indented plan tree with hierarchy connectors, story-method template picker (`plan_apply_template`), reorder/expand/collapse/synopsise/delete.
+    - **Unified Queue** uniting Findings (evidence well + `Apply fix`), Waiting Markers (cross-scene), Translator Returns, Proposals & Stale reviews, and live Checker Rules toggles (`checker_rules`/`checker_set_rule`).
+    - **Voice Phases** with SillyTavern Card V2/V3 JSON/PNG import/export; **Assist** (`Ask | Critique | Suggest facts | Continue | Rewrite`) with per-item preview exclusion (`exclude_items`, B-38) and scratch pad; **Kits, Publishing & Interchange** with native `PathField` pickers, scope/bound live preview, `Never in a kit` callout, Kit Diff `DiffBlock`, Scrivener/DOCX/Fountain/yWriter/Plottr/Manuskript/Lorebook import, and **Obsidian Vault (#7)** scope-aware Export & Import; **Checkpoints** timeline + `DiffBlock`; **Settings** with visual Dark/Light theme preview cards, OS Keychain indicator, and per-role bindings.
+- **Verification:**
+  - Added deterministic `--screenshots <out-dir>` visual verification harness (isolated synthetic "The Drowned Bell" project; never touches real user data) and visually verified 20 screenshots across Dark, Light, and 1024×700 layouts.
+  - Expanded `--selftest` to **69 steps across 46 journeys** (added B-09 Dashboard, B-11 New chapter, B-36 Unified Queue + live checker rules, Obsidian reader vault export, B-38 `exclude_items` & B-39 Rewrite preview).
 
 **State at 2026-11-26, Wave 1 (core/actions PR #2 & PR #3):**
 - **UX-flow & checker "Later" journeys (`feat/core-ux-checker`):**

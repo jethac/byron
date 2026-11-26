@@ -1,0 +1,115 @@
+// Author-only Notebook (B-18, Ctrl+7).
+// Preserves exact NVDA contract: Ctrl+7 lands directly in `note-field` ("New note")!
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField,
+    Icons, Icon, IconButton,
+    Badge, BadgeTone, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, EmptyState
+} from "@jethaforge";
+import { NoteRow } from "types.slint";
+
+export component NotebookView inherits VerticalLayout {
+    in property <[string]> notebook-notes;
+    in property <[NoteRow]> note-rows;
+    in property <string> notebook-error;
+    in-out property <string> note-draft;
+    callback jot-note(body: string);
+    callback delete-note(id: string);
+
+    public function focus-note-field() { note-field.focus-input(); }
+
+    spacing: 0px;
+
+    PaneHeader {
+        title: "Notebook";
+        icon: Icons.bookmark;
+        badge: root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes");
+        hint: "Author only · never exported to kits · never sent to models";
+    }
+
+    Rectangle {
+        background: Theme.color.surface;
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+        VerticalLayout {
+            padding: Theme.space-4;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: end;
+                note-field := TextField {
+                    horizontal-stretch: 1;
+                    size: ControlSize.sm;
+                    label: "New note";
+                    placeholder: "What if the bell rings on its own the night of the vote?";
+                    text <=> root.note-draft;
+                    accepted => {
+                        if (root.note-draft != "") { root.jot-note(root.note-draft); }
+                    }
+                }
+                Button {
+                    text: "Keep note";
+                    left-icon: Icons.plus;
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.sm;
+                    enabled: root.note-draft != "";
+                    clicked => { root.jot-note(root.note-draft); }
+                }
+            }
+            if root.notebook-error != "": Banner { tone: BannerTone.danger; compact: true; body: root.notebook-error; }
+        }
+    }
+
+    Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: max(self.height, list-col.preferred-height);
+
+        list-col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: Theme.space-5;
+            spacing: Theme.space-3;
+
+            CalloutCard {
+                tone: BannerTone.neutral;
+                dashed: true;
+                compact: true;
+                title: "PRIVATE TO YOU";
+                body: "Notebook entries have no story position. They never trigger continuity checks, never enter Reader or Translator kits, and are never sent to AI models.";
+            }
+
+            if root.note-rows.length == 0: EmptyState {
+                icon: Icons.bookmark;
+                title: "No notebook entries yet";
+                description: "Type a stray thought above and press Enter. Your scene draft on the Desk stays untouched.";
+                dashed: true;
+            }
+
+            for n in root.note-rows: Card {
+                raised: true;
+                dashed: true;
+                card-padding: Theme.space-3;
+                label: n.body;
+                HorizontalLayout {
+                    spacing: Theme.space-3;
+                    cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        Paragraph { text: n.body; font-size: 13px; }
+                        Label {
+                            text: "no position · " + (n.when != "" ? n.when : "author only");
+                            font-size: 10px;
+                            color: Theme.color.text-muted;
+                        }
+                    }
+                    IconButton {
+                        icon: Icons.trash;
+                        label: "Delete note";
+                        clicked => { root.delete-note(n.id); }
+                    }
+                }
+            }
+        }
+    }
+}

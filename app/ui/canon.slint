@@ -1,0 +1,1067 @@
+// Canon (B-20, B-21, B-22, B-25, B-26, B-27, B-28):
+// Clean Master-Detail layout with Author | Reader at… scope toggle,
+// structured Fact Editor with removable knower chips, Visual Alias Timeline,
+// Interactive PositionScrubber, and Fix-it Divergence DiffBlock.
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, TextArea,
+    Select, SelectOption, Icons, Icon, IconButton,
+    Badge, BadgeTone, Chip, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, EmptyState,
+    SegmentedControl, PositionScrubber, SplitHandle, SplitOrientation,
+    PathField, DiffBlock, DiffRow
+} from "@jethaforge";
+import {
+    EntityCardRow, FactRow, AliasRow, DivergenceRowView,
+    PreviewEntityChip, PreviewFactRow
+} from "types.slint";
+
+export component CanonView inherits VerticalLayout {
+    // ---- scope & sub-tabs
+    in-out property <string> canon-mode: "author"; // "author" | "reader"
+    in-out property <string> canon-tab: "facts"; // "facts" | "aliases" | "divergences" | "backfill"
+    in-out property <length> entities-width: 264px;
+
+    // ---- entities
+    in property <[SelectOption]> entity-options;
+    in property <[EntityCardRow]> entity-cards;
+    in-out property <string> entity-name;
+    in-out property <string> entity-kind: "character";
+    in-out property <string> entity-edit-id;
+    in-out property <string> entity-edit-name;
+    in-out property <string> entity-edit-kind: "character";
+    in-out property <string> entity-edit-notes;
+    in property <string> namesake-name;
+    in property <string> namesake-kind;
+    in property <string> canon-error;
+    callback add-entity(name: string, kind: string);
+    callback add-namesake(name: string, kind: string);
+    callback dismiss-namesake();
+    callback load-entity(id: string);
+    callback save-entity-edit();
+    callback delete-entity(id: string);
+
+    // ---- facts (B-20)
+    in property <[FactRow]> facts;
+    in-out property <string> fact-id;
+    in-out property <string> fact-subject;
+    in-out property <string> fact-predicate;
+    in-out property <string> fact-object;
+    in-out property <string> fact-object-kind: "literal";
+    in-out property <string> fact-object-entity;
+    in-out property <string> fact-from: "1.1.1";
+    in-out property <string> fact-until;
+    in-out property <string> fact-revealed: "1.1.1";
+    in-out property <string> fact-when;
+    in-out property <string> fact-confidence: "asserted";
+    in property <[SelectOption]> fact-knowers;
+    in-out property <string> fact-knower-pick;
+    in-out property <string> fact-note;
+    in-out property <string> fact-source;
+    callback add-fact-knower(id: string);
+    callback remove-fact-knower(id: string);
+    callback new-fact();
+    callback save-fact();
+    callback edit-fact(id: string);
+    callback delete-fact(id: string);
+    callback mark-fact-authored(id: string);
+
+    // ---- aliases (B-21)
+    in-out property <string> alias-entity;
+    in-out property <string> alias-name;
+    in-out property <string> alias-from: "1.1.1";
+    in-out property <string> alias-until;
+    in-out property <string> alias-register;
+    in property <[string]> alias-lines;
+    in property <[AliasRow]> alias-rows;
+    in property <string> names-error;
+    callback record-alias(entity: string, name: string, known-from: string, register: string);
+    callback load-alias(index: int);
+    callback delete-alias(index: int);
+
+    // ---- reader preview scrubber (B-22)
+    in-out property <string> preview-position: "1.1.1";
+    in property <string> previewed-at;
+    in property <[string]> preview-entities;
+    in property <[string]> preview-facts;
+    in property <[PreviewEntityChip]> preview-entity-chips;
+    in property <[PreviewFactRow]> preview-fact-rows;
+    in property <[string]> scrubber-positions;
+    in-out property <int> scrubber-index: 0;
+    in property <string> scrubber-range-label;
+    callback preview-reader(position: string);
+    callback scrub-position(index: int);
+    callback open-bound-in-kits(position: string);
+
+    // ---- fix-it fork & divergences (B-27, B-28)
+    in property <bool> is-fix-it;
+    in property <string> reference-title;
+    in-out property <string> fork-path;
+    in-out property <string> fork-title;
+    in property <bool> divergence-loaded;
+    in property <[DivergenceRowView]> divergences;
+    in property <string> divergence-error;
+    in-out property <string> divergence-fact;
+    in-out property <string> divergence-reason;
+    callback browse-fork-path();
+    callback fork-project(path: string, title: string);
+    callback compare-divergences();
+    callback decide-divergence(fact-id: string, intentional: bool, reason: string);
+
+    // ---- backfill (B-25)
+    in-out property <string> backfill-start-chapter: "1";
+    in-out property <string> backfill-max-chapters: "3";
+    in property <string> backfill-status;
+    callback run-backfill-plan();
+    callback run-backfill-step(start-chapter: string, max-chapters: string);
+
+    public function focus-new-entity() { new-entity-field.focus-input(); }
+
+    spacing: 0px;
+
+    // Top Header with Author | Reader at… toggle (B-22)
+    PaneHeader {
+        title: "Canon";
+        icon: Icons.book-marked;
+        badge: root.entity-cards.length + " entities · " + root.facts.length + " facts";
+        badge-tone: BadgeTone.neutral;
+        SegmentedControl {
+            compact: true;
+            label: "Canon scope";
+            value <=> root.canon-mode;
+            options: [
+                { id: "author", label: "Author" },
+                { id: "reader", label: "Reader at…" },
+            ];
+            changed(m) => {
+                if (m == "reader" && root.previewed-at == "") {
+                    root.preview-reader(root.preview-position);
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // BODY: AUTHOR SCOPE (Master-Detail) & READER AT… SCRUBBER
+    // =========================================================================
+    Rectangle {
+        vertical-stretch: 1;
+        background: Theme.color.canvas;
+
+    // MODE A: AUTHOR SCOPE (Master-Detail Split)
+    HorizontalLayout {
+        visible: root.canon-mode == "author";
+        width: 100%;
+        height: 100%;
+        spacing: 0px;
+
+        // LEFT PANE: Entity List + Quick Add Entity
+        Rectangle {
+            width: clamp(root.entities-width, 210px, 380px);
+            background: Theme.color.surface;
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 0px;
+
+                // Quick Add Entity Bar (keeps "New entity" accessible label for NVDA!)
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    alignment: start;
+                    padding: Theme.space-3;
+                    spacing: 8px;
+                    SectionHeader { title: "ENTITIES"; count: root.entity-cards.length; }
+                    new-entity-field := TextField {
+                        label: "New entity";
+                        size: ControlSize.sm;
+                        placeholder: "Teodor Hale";
+                        text <=> root.entity-name;
+                        accepted => {
+                            if (root.entity-name != "") { root.add-entity(root.entity-name, root.entity-kind); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Select {
+                            horizontal-stretch: 1;
+                            size: ControlSize.sm;
+                            value <=> root.entity-kind;
+                            options: [
+                                { value: "character", label: "Character", enabled: true },
+                                { value: "place", label: "Place", enabled: true },
+                                { value: "object", label: "Object", enabled: true },
+                                { value: "faction", label: "Faction", enabled: true },
+                                { value: "concept", label: "Concept", enabled: true },
+                                { value: "rule", label: "Rule", enabled: true },
+                            ];
+                        }
+                        Button {
+                            text: "Add";
+                            left-icon: Icons.plus;
+                            variant: ButtonVariant.primary;
+                            size: ControlSize.sm;
+                            enabled: root.entity-name != "";
+                            clicked => { root.add-entity(root.entity-name, root.entity-kind); }
+                        }
+                    }
+
+                    if root.namesake-name != "": Banner {
+                        tone: BannerTone.warning;
+                        compact: true;
+                        title: "“" + root.namesake-name + "” is already in canon";
+                        body: "Add a namesake with a distinct identity?";
+                        primary-action: "Add namesake";
+                        secondary-action: "Cancel";
+                        primary-clicked => { root.add-namesake(root.namesake-name, root.namesake-kind); }
+                        secondary-clicked => { root.dismiss-namesake(); }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.color.border; }
+
+                // Entity Cards List
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(self.height, ent-col.preferred-height);
+
+                    ent-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        padding: Theme.space-2;
+                        spacing: 3px;
+
+                        if root.entity-cards.length == 0: EmptyState {
+                            icon: Icons.users;
+                            title: "No entities yet";
+                            description: "Add a character, place, object, or faction above.";
+                        }
+
+                        for ent in root.entity-cards: Rectangle {
+                            property <bool> is-sel: ent.id == root.entity-edit-id;
+                            border-radius: Theme.radius-sm;
+                            background: self.is-sel ? Theme.color.accent-subtle
+                                : e-touch.has-hover ? Theme.color.surface-hover
+                                : transparent;
+                            border-width: self.is-sel ? 1px : 0px;
+                            border-color: Theme.color.accent.with-alpha(0.6);
+                            min-height: e-inner.preferred-height;
+                            preferred-height: e-inner.preferred-height;
+                            accessible-role: list-item;
+                            accessible-label: ent.name + ", " + ent.kind + ", " + ent.fact-count + " facts";
+                            accessible-item-selectable: true;
+                            accessible-item-selected: self.is-sel;
+                            accessible-action-default => {
+                                root.entity-edit-id = ent.id;
+                                root.fact-subject = ent.id;
+                                root.alias-entity = ent.id;
+                                root.load-entity(ent.id);
+                            }
+
+                            if self.is-sel: Rectangle {
+                                x: 0px;
+                                y: 5px;
+                                width: 3px;
+                                height: max(0px, parent.height - 10px);
+                                border-radius: 1.5px;
+                                background: Theme.color.accent;
+                            }
+                            e-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.entity-edit-id = ent.id;
+                                    root.fact-subject = ent.id;
+                                    root.alias-entity = ent.id;
+                                    root.load-entity(ent.id);
+                                }
+                            }
+                            e-inner := HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 8px;
+                                padding-top: 7px;
+                                padding-bottom: 7px;
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Label { text: ent.name; font-size: 12px; font-weight: is-sel ? 650 : 500; overflow: elide; accessible-role: none; }
+                                    Label {
+                                        text: ent.aliases-summary != "" ? ent.kind + " · " + ent.aliases-summary : ent.kind;
+                                        font-size: 10px;
+                                        color: Theme.color.text-muted;
+                                        overflow: elide;
+                                        accessible-role: none;
+                                    }
+                                }
+                                Badge { text: "" + ent.fact-count; tone: BadgeTone.neutral; compact: true; mono: true; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SplitHandle {
+            orientation: SplitOrientation.horizontal;
+            size <=> root.entities-width;
+            min-size: 210px;
+            max-size: 380px;
+            default-size: 264px;
+            label: "Resize entities list";
+        }
+
+        // RIGHT PANE: Sub-tabs & Detail Workbench
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            // Sub-tab bar
+            Rectangle {
+                height: 40px;
+                background: Theme.color.surface;
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+                HorizontalLayout {
+                    padding-left: Theme.space-4;
+                    padding-right: Theme.space-4;
+                    spacing: Theme.space-3;
+                    cross-axis-alignment: center;
+
+                    SegmentedControl {
+                        compact: true;
+                        label: "Canon detail section";
+                        value <=> root.canon-tab;
+                        options: [
+                            { id: "facts", label: "Facts (" + root.facts.length + ")" },
+                            { id: "aliases", label: "Names & Aliases (" + root.alias-rows.length + ")" },
+                            { id: "divergences", label: root.is-fix-it ? "Divergences" : "Fix-it Fork" },
+                            { id: "backfill", label: "Backfill" },
+                        ];
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.entity-edit-name != "": Badge {
+                        text: root.entity-edit-name + " · " + root.entity-edit-kind;
+                        tone: BadgeTone.accent;
+                        compact: true;
+                    }
+                }
+            }
+
+            Flickable {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: max(self.height, detail-col.preferred-height);
+
+                detail-col := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    padding: Theme.space-4;
+                    spacing: Theme.space-4;
+
+                    if root.canon-error != "": Banner {
+                        tone: BannerTone.danger;
+                        show-icon: true;
+                        compact: true;
+                        body: root.canon-error;
+                    }
+
+                    // --------------------------------------------------------
+                    // SUB-TAB 1: FACTS & ENTITY DETAILS (B-20)
+                    // --------------------------------------------------------
+                    if root.canon-tab == "facts": VerticalLayout {
+                        spacing: Theme.space-4;
+
+                        // Selected entity quick-edit card
+                        if root.entity-edit-id != "": Card {
+                            raised: false;
+                            card-padding: Theme.space-3;
+                            label: "Selected entity";
+                            VerticalLayout {
+                                spacing: 8px;
+                                SectionHeader {
+                                    title: "ENTITY DETAILS";
+                                    Button {
+                                        text: "Delete entity";
+                                        variant: ButtonVariant.ghost;
+                                        size: ControlSize.xs;
+                                        clicked => { root.delete-entity(root.entity-edit-id); }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: end;
+                                    TextField { horizontal-stretch: 1; label: "Canonical name"; size: ControlSize.sm; text <=> root.entity-edit-name; }
+                                    Select {
+                                        width: 140px;
+                                        size: ControlSize.sm;
+                                        label: "Kind";
+                                        value <=> root.entity-edit-kind;
+                                        options: [
+                                            { value: "character", label: "Character", enabled: true },
+                                            { value: "place", label: "Place", enabled: true },
+                                            { value: "object", label: "Object", enabled: true },
+                                            { value: "faction", label: "Faction", enabled: true },
+                                            { value: "concept", label: "Concept", enabled: true },
+                                            { value: "rule", label: "Rule", enabled: true },
+                                        ];
+                                    }
+                                    TextField { horizontal-stretch: 1; label: "Author-only notes"; size: ControlSize.sm; placeholder: "Never leaves Author scope"; text <=> root.entity-edit-notes; }
+                                    Button { text: "Save entity"; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.save-entity-edit(); } }
+                                }
+                            }
+                        }
+
+                        // Structured Fact Editor Card (B-20 steps 2-4)
+                        Card {
+                            raised: false;
+                            left-bar: root.fact-id != "" ? Theme.color.accent : transparent;
+                            card-padding: Theme.space-4;
+                            label: root.fact-id == "" ? "Record a canon fact" : "Edit canon fact";
+
+                            VerticalLayout {
+                                spacing: Theme.space-3;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    Label {
+                                        horizontal-stretch: 1;
+                                        text: root.fact-id == "" ? "Record a canon fact" : "Editing existing fact";
+                                        font-size: 13px;
+                                        font-weight: 650;
+                                    }
+                                    if root.fact-id != "": Button {
+                                        text: "Cancel edit";
+                                        variant: ButtonVariant.ghost;
+                                        size: ControlSize.xs;
+                                        clicked => { root.new-fact(); }
+                                    }
+                                }
+
+                                // Row 1: Subject · Predicate · Object Kind · Object
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: end;
+                                    Select {
+                                        width: 180px;
+                                        size: ControlSize.sm;
+                                        label: "Subject";
+                                        value <=> root.fact-subject;
+                                        options: root.entity-options;
+                                    }
+                                    TextField {
+                                        width: 160px;
+                                        size: ControlSize.sm;
+                                        label: "Predicate";
+                                        placeholder: "captained";
+                                        text <=> root.fact-predicate;
+                                    }
+                                    VerticalLayout {
+                                        spacing: 6px;
+                                        Label { text: "Value kind"; font-size: 13px; font-weight: 500; }
+                                        SegmentedControl {
+                                            compact: true;
+                                            label: "Fact value kind";
+                                            value <=> root.fact-object-kind;
+                                            options: [
+                                                { id: "literal", label: "Literal" },
+                                                { id: "entity", label: "Entity" },
+                                            ];
+                                        }
+                                    }
+                                    if root.fact-object-kind != "entity": TextField {
+                                        horizontal-stretch: 1;
+                                        size: ControlSize.sm;
+                                        label: "Value";
+                                        placeholder: "the Corran";
+                                        text <=> root.fact-object;
+                                    }
+                                    if root.fact-object-kind == "entity": Select {
+                                        horizontal-stretch: 1;
+                                        size: ControlSize.sm;
+                                        label: "Object entity";
+                                        value <=> root.fact-object-entity;
+                                        options: root.entity-options;
+                                    }
+                                }
+
+                                // Row 2: Both clocks (True from / True until / Revealed at / In-world)
+                                // Preserves exact label "True until (optional)" for NVDA!
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "True from"; placeholder: "1.1.1"; text <=> root.fact-from; }
+                                    TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "True until (optional)"; placeholder: "blank = still true"; text <=> root.fact-until; }
+                                    TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Revealed at"; placeholder: "1.9.2"; text <=> root.fact-revealed; }
+                                    TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "When (in-world)"; placeholder: "e.g. the flood year"; text <=> root.fact-when; }
+                                }
+
+                                // Row 3: Provenance, Citation, Confidence
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Select {
+                                        width: 140px;
+                                        size: ControlSize.sm;
+                                        label: "Confidence";
+                                        value <=> root.fact-confidence;
+                                        options: [
+                                            { value: "asserted", label: "Asserted", enabled: true },
+                                            { value: "proposed", label: "Proposed", enabled: true },
+                                            { value: "disputed", label: "Disputed", enabled: true },
+                                        ];
+                                    }
+                                    TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Imported from (optional)"; placeholder: "The Drowned Bell, book 1"; text <=> root.fact-source; }
+                                    TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Citation or author note"; placeholder: "Ch 9 sc 2: his name on the manifest"; text <=> root.fact-note; }
+                                }
+
+                                // Row 4: Known by (in-world) interactive removable chips
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    Label { text: "Known by (in-world):"; font-size: 11px; font-weight: 500; color: Theme.color.text-muted; }
+                                    for knower in root.fact-knowers: Chip {
+                                        text: knower.label;
+                                        selected: true;
+                                        removable: true;
+                                        removed => { root.remove-fact-knower(knower.value); }
+                                    }
+                                    Select {
+                                        width: 160px;
+                                        size: ControlSize.sm;
+                                        value <=> root.fact-knower-pick;
+                                        options: root.entity-options;
+                                    }
+                                    Button {
+                                        text: "Add knower";
+                                        variant: ButtonVariant.outline;
+                                        size: ControlSize.xs;
+                                        enabled: root.fact-knower-pick != "";
+                                        clicked => { root.add-fact-knower(root.fact-knower-pick); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Button {
+                                        text: root.fact-id == "" ? "Save fact" : "Update fact";
+                                        variant: ButtonVariant.primary;
+                                        size: ControlSize.sm;
+                                        clicked => { root.save-fact(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Facts List (B-20 step 5)
+                        SectionHeader { title: "RECORDED FACTS"; count: root.facts.length; }
+
+                        if root.facts.length == 0: EmptyState {
+                            icon: Icons.book-marked;
+                            title: "No facts recorded yet";
+                            description: "Record what is true in your story, when the reader learns it, and any source citations above.";
+                        }
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            for fact in root.facts: Card {
+                                raised: true;
+                                selected: fact.id == root.fact-id;
+                                left-bar: fact.stale ? Theme.color.warning
+                                    : fact.confidence == "proposed" ? Theme.color.purple
+                                    : fact.confidence == "disputed" ? Theme.color.danger
+                                    : transparent;
+                                card-padding: Theme.space-3;
+                                label: fact.statement;
+
+                                HorizontalLayout {
+                                    spacing: Theme.space-3;
+                                    cross-axis-alignment: center;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            cross-axis-alignment: center;
+                                            Label { text: fact.statement; font-size: 13px; font-weight: 600; overflow: elide; }
+                                            if fact.provenance-badge != "": Badge {
+                                                text: fact.provenance-badge;
+                                                tone: fact.confidence == "proposed" ? BadgeTone.purple : BadgeTone.info;
+                                                compact: true;
+                                            }
+                                            if fact.stale: Badge {
+                                                text: "Stale · review";
+                                                tone: BadgeTone.warning;
+                                                compact: true;
+                                            }
+                                        }
+                                        Label { text: fact.detail; font-size: 11px; color: Theme.color.text-muted; overflow: elide; }
+                                        if fact.note != "": Paragraph { text: fact.note; font-size: 11px; color: Theme.color.text-muted; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        if fact.confidence == "proposed": Button {
+                                            text: "Assert";
+                                            variant: ButtonVariant.outline;
+                                            size: ControlSize.xs;
+                                            clicked => { root.mark-fact-authored(fact.id); }
+                                        }
+                                        Button {
+                                            text: "Edit";
+                                            variant: ButtonVariant.outline;
+                                            size: ControlSize.xs;
+                                            clicked => { root.edit-fact(fact.id); }
+                                        }
+                                        IconButton {
+                                            icon: Icons.trash;
+                                            label: "Delete fact";
+                                            clicked => { root.delete-fact(fact.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --------------------------------------------------------
+                    // SUB-TAB 2: NAMES & ALIASES + VISUAL TIMELINE (B-21)
+                    // --------------------------------------------------------
+                    if root.canon-tab == "aliases": VerticalLayout {
+                        spacing: Theme.space-4;
+
+                        if root.names-error != "": Banner {
+                            tone: BannerTone.danger;
+                            compact: true;
+                            show-icon: true;
+                            body: root.names-error;
+                        }
+
+                        Card {
+                            raised: false;
+                            card-padding: Theme.space-4;
+                            label: "Add alias";
+                            VerticalLayout {
+                                spacing: Theme.space-3;
+                                SectionHeader {
+                                    title: "RECORD A NAME THE READER LEARNS";
+                                    hint: "Canonical names never reach readers on their own";
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: end;
+                                    Select {
+                                        width: 180px;
+                                        size: ControlSize.sm;
+                                        label: "Entity";
+                                        value <=> root.alias-entity;
+                                        options: root.entity-options;
+                                    }
+                                    TextField {
+                                        horizontal-stretch: 1;
+                                        size: ControlSize.sm;
+                                        label: "Name the reader learns";
+                                        placeholder: "the old pilot";
+                                        text <=> root.alias-name;
+                                    }
+                                    TextField {
+                                        width: 96px;
+                                        size: ControlSize.sm;
+                                        label: "Known from";
+                                        placeholder: "1.3.1";
+                                        text <=> root.alias-from;
+                                    }
+                                    TextField {
+                                        width: 108px;
+                                        size: ControlSize.sm;
+                                        label: "Known until";
+                                        placeholder: "blank = always";
+                                        text <=> root.alias-until;
+                                    }
+                                    TextField {
+                                        width: 140px;
+                                        size: ControlSize.sm;
+                                        label: "Register";
+                                        placeholder: "epithet / surname";
+                                        text <=> root.alias-register;
+                                    }
+                                    Button {
+                                        text: "Add alias";
+                                        variant: ButtonVariant.primary;
+                                        size: ControlSize.sm;
+                                        enabled: root.alias-entity != "" && root.alias-name != "";
+                                        clicked => { root.record-alias(root.alias-entity, root.alias-name, root.alias-from, root.alias-register); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Visual Alias Timeline Strip (B-21 step 3)
+                        if root.alias-rows.length > 0: Card {
+                            raised: false;
+                            card-padding: Theme.space-4;
+                            label: "Alias timeline";
+                            VerticalLayout {
+                                spacing: 8px;
+                                SectionHeader { title: "NAMES OVER THE STORY"; count: root.alias-rows.length; }
+                                for al in root.alias-rows: Rectangle {
+                                    height: 40px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.color.surface-raised;
+                                    border-width: 1px;
+                                    border-color: Theme.color.border-subtle;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 8px;
+                                        spacing: 10px;
+                                        cross-axis-alignment: center;
+                                        Label { width: 110px; text: al.entity-name; font-size: 11px; color: Theme.color.text-muted; overflow: elide; }
+                                        Label { width: 130px; text: al.name; font-size: 12px; font-weight: 600; overflow: elide; }
+                                        Label {
+                                            width: 100px;
+                                            text: al.known-until != "" ? al.known-from + " – " + al.known-until : al.known-from + " –";
+                                            font-size: 10px;
+                                            font-family: Theme.font-mono;
+                                            color: Theme.color.text-muted;
+                                        }
+                                        // Timeline bar track
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 8px;
+                                            border-radius: 4px;
+                                            background: Theme.color.surface-sunken;
+                                            Rectangle {
+                                                x: parent.width * clamp(al.bar-start, 0, 0.96);
+                                                y: 1px;
+                                                width: max(12px, parent.width * clamp(al.bar-end - al.bar-start, 0.04, 1));
+                                                height: 6px;
+                                                border-radius: 3px;
+                                                background: al.known-until != "" ? Theme.color.text-muted : Theme.color.accent;
+                                            }
+                                        }
+                                        if al.register != "": Badge { text: al.register; tone: BadgeTone.neutral; compact: true; }
+                                        Button {
+                                            text: "Edit";
+                                            variant: ButtonVariant.ghost;
+                                            size: ControlSize.xs;
+                                            clicked => { root.load-alias(al.index); }
+                                        }
+                                        IconButton {
+                                            icon: Icons.trash;
+                                            label: "Delete alias";
+                                            clicked => { root.delete-alias(al.index); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.alias-rows.length == 0: EmptyState {
+                            icon: Icons.tag;
+                            title: "No reader-facing names recorded yet";
+                            description: "Add aliases above so early-reveal checks and translator kits know what each character is called at every chapter.";
+                        }
+                    }
+
+                    // --------------------------------------------------------
+                    // SUB-TAB 3: FIX-IT FORK & DIVERGENCES (B-27, B-28)
+                    // --------------------------------------------------------
+                    if root.canon-tab == "divergences": VerticalLayout {
+                        spacing: Theme.space-4;
+
+                        if !root.is-fix-it: Card {
+                            raised: false;
+                            card-padding: Theme.space-4;
+                            label: "Fork as fix-it fiction";
+                            VerticalLayout {
+                                spacing: Theme.space-3;
+                                SectionHeader { title: "FORK INTO A FIX-IT PROJECT (B-27)"; }
+                                Paragraph {
+                                    text: "Create a new fix-it project from this reference canon. Your source project is never modified, and every change you make later can be compared and marked intentional.";
+                                    font-size: 12px;
+                                    color: Theme.color.text-muted;
+                                }
+                                PathField {
+                                    label: "New fix-it project folder";
+                                    placeholder: "C:\\Writing\\my-fix-it.byron";
+                                    text <=> root.fork-path;
+                                    browse-clicked => { root.browse-fork-path(); }
+                                }
+                                TextField {
+                                    label: "Fix-it project title";
+                                    placeholder: "The Drowned Bell — What If";
+                                    text <=> root.fork-title;
+                                }
+                                HorizontalLayout {
+                                    alignment: end;
+                                    Button {
+                                        text: "Fork project";
+                                        variant: ButtonVariant.primary;
+                                        enabled: root.fork-path != "" && root.fork-title != "";
+                                        clicked => { root.fork-project(root.fork-path, root.fork-title); }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.is-fix-it: VerticalLayout {
+                            spacing: Theme.space-3;
+                            Card {
+                                raised: false;
+                                card-padding: Theme.space-3;
+                                label: "Divergence comparison";
+                                HorizontalLayout {
+                                    spacing: Theme.space-3;
+                                    cross-axis-alignment: center;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Label { text: "Fix-it divergences against reference canon"; font-size: 13px; font-weight: 650; }
+                                        Label { text: "Reference: " + root.reference-title; font-size: 11px; color: Theme.color.text-muted; overflow: elide; }
+                                    }
+                                    Button {
+                                        text: "Compare with reference";
+                                        left-icon: Icons.refresh;
+                                        variant: ButtonVariant.primary;
+                                        size: ControlSize.sm;
+                                        clicked => { root.compare-divergences(); }
+                                    }
+                                }
+                            }
+
+                            if root.divergence-error != "": Banner {
+                                tone: BannerTone.danger;
+                                compact: true;
+                                body: root.divergence-error;
+                            }
+
+                            for div in root.divergences: Card {
+                                raised: true;
+                                selected: div.fact-id == root.divergence-fact;
+                                left-bar: div.stale ? Theme.color.warning
+                                    : div.kind == "Changed" ? Theme.color.accent
+                                    : div.kind == "Added" ? Theme.color.success
+                                    : div.kind == "Removed" ? Theme.color.danger
+                                    : transparent;
+                                card-padding: Theme.space-3;
+                                label: div.kind + " divergence";
+
+                                VerticalLayout {
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        cross-axis-alignment: center;
+                                        Badge {
+                                            text: div.kind;
+                                            tone: div.kind == "Added" ? BadgeTone.success
+                                                : div.kind == "Removed" ? BadgeTone.danger
+                                                : div.kind == "Changed" ? BadgeTone.accent
+                                                : BadgeTone.neutral;
+                                            compact: true;
+                                        }
+                                        if div.stale: Badge { text: "Out of date"; tone: BadgeTone.warning; compact: true; }
+                                        if div.decision != "": Label { horizontal-stretch: 1; text: div.decision; font-size: 11px; color: Theme.color.text-muted; overflow: elide; }
+                                    }
+                                    DiffBlock {
+                                        compact: true;
+                                        before-label: "Reference";
+                                        after-label: "Fix-it";
+                                        rows: [{
+                                            field: div.source-note != "" ? "Source note: " + div.source-note : "Canon statement",
+                                            before: div.source,
+                                            after: div.working,
+                                            unchanged: div.kind == "Unchanged",
+                                        }];
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        cross-axis-alignment: center;
+                                        TextField {
+                                            horizontal-stretch: 1;
+                                            size: ControlSize.sm;
+                                            placeholder: "Why this divergence is intentional (or not)…";
+                                            text <=> root.divergence-reason;
+                                        }
+                                        Button {
+                                            text: "Intentional";
+                                            variant: ButtonVariant.primary;
+                                            size: ControlSize.xs;
+                                            clicked => { root.decide-divergence(div.fact-id, true, root.divergence-reason); }
+                                        }
+                                        Button {
+                                            text: "Not intentional";
+                                            variant: ButtonVariant.outline;
+                                            size: ControlSize.xs;
+                                            clicked => { root.decide-divergence(div.fact-id, false, root.divergence-reason); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --------------------------------------------------------
+                    // SUB-TAB 4: BACKFILL CANON (B-25)
+                    // --------------------------------------------------------
+                    if root.canon-tab == "backfill": Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Backfill canon from imported chapters";
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+                            SectionHeader { title: "BACKFILL CANON CHAPTER BY CHAPTER (B-25)"; }
+                            Paragraph {
+                                text: "Walk through imported chapters in budgeted batches to discover entities and proposed facts. Everything lands in your Queue as Proposed — nothing is asserted silently.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: end;
+                                TextField { width: 120px; size: ControlSize.sm; label: "Start chapter"; text <=> root.backfill-start-chapter; }
+                                TextField { width: 120px; size: ControlSize.sm; label: "Chapters per step"; text <=> root.backfill-max-chapters; }
+                                Button {
+                                    text: "Preview plan";
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    clicked => { root.run-backfill-plan(); }
+                                }
+                                Button {
+                                    text: "Run backfill step";
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    clicked => { root.run-backfill-step(root.backfill-start-chapter, root.backfill-max-chapters); }
+                                }
+                            }
+                            if root.backfill-status != "": CalloutCard {
+                                tone: BannerTone.info;
+                                body: root.backfill-status;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // MODE B: READER AT… SCRUBBER PREVIEW (B-22 steps 2-4)
+    // =========================================================================
+    if root.canon-mode == "reader": Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: max(self.height, reader-col.preferred-height);
+
+        reader-col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: Theme.space-5;
+            spacing: Theme.space-4;
+
+            // Interactive PositionScrubber + direct exact-position TextField
+            if root.scrubber-positions.length > 0: PositionScrubber {
+                prefix: "Position";
+                label: "Reader knowledge position";
+                positions: root.scrubber-positions;
+                index <=> root.scrubber-index;
+                current-label: "Reader at " + (root.previewed-at != "" ? root.previewed-at : root.preview-position);
+                range-label: root.scrubber-range-label;
+                changed(idx) => { root.scrub-position(idx); }
+            }
+
+            // Direct typed position field (preserves exact accessible label for NVDA!)
+            Card {
+                raised: false;
+                card-padding: Theme.space-3;
+                label: "Exact reader position";
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: end;
+                    TextField {
+                        horizontal-stretch: 1;
+                        size: ControlSize.sm;
+                        label: "What does a reader know at (book.chapter.scene)";
+                        placeholder: "1.9.2";
+                        text <=> root.preview-position;
+                        accepted(pos) => { root.preview-reader(pos); }
+                    }
+                    Button {
+                        text: "Preview reader";
+                        variant: ButtonVariant.primary;
+                        size: ControlSize.sm;
+                        clicked => { root.preview-reader(root.preview-position); }
+                    }
+                    Button {
+                        text: "Open this bound in Kits";
+                        left-icon: Icons.package;
+                        variant: ButtonVariant.outline;
+                        size: ControlSize.sm;
+                        clicked => { root.open-bound-in-kits(root.previewed-at != "" ? root.previewed-at : root.preview-position); }
+                    }
+                }
+            }
+
+            if root.names-error != "": Banner {
+                tone: BannerTone.danger;
+                compact: true;
+                body: root.names-error;
+            }
+
+            // Known entities chips (green highlight for newly named at this exact position!)
+            Card {
+                raised: false;
+                card-padding: Theme.space-4;
+                label: "Entities known to the reader";
+                VerticalLayout {
+                    spacing: Theme.space-2;
+                    SectionHeader {
+                        title: "ENTITIES KNOWN AT " + (root.previewed-at != "" ? root.previewed-at : root.preview-position);
+                        count: root.preview-entities.length;
+                    }
+                    if root.preview-entity-chips.length == 0 && root.preview-entities.length == 0: Paragraph {
+                        text: "No entities have been introduced to the reader at this position yet.";
+                        font-size: 12px;
+                        color: Theme.color.text-muted;
+                    }
+                    if root.preview-entity-chips.length > 0: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for ch in root.preview-entity-chips: Badge {
+                            text: ch.name;
+                            tone: ch.is-new ? BadgeTone.success : BadgeTone.neutral;
+                        }
+                    }
+                }
+            }
+
+            // Known facts (accent highlight + "new at X" badge for newly revealed facts!)
+            Card {
+                raised: false;
+                card-padding: Theme.space-4;
+                label: "Facts known to the reader";
+                VerticalLayout {
+                    spacing: Theme.space-2;
+                    SectionHeader {
+                        title: "FACTS REVEALED THROUGH " + (root.previewed-at != "" ? root.previewed-at : root.preview-position);
+                        count: root.preview-facts.length;
+                    }
+                    if root.preview-fact-rows.length == 0: Paragraph {
+                        text: "No facts have been revealed to the reader by this point in the story.";
+                        font-size: 12px;
+                        color: Theme.color.text-muted;
+                    }
+                    for pf in root.preview-fact-rows: Card {
+                        raised: true;
+                        selected: pf.is-new;
+                        left-bar: pf.is-new ? Theme.color.accent : transparent;
+                        card-padding: Theme.space-3;
+                        label: pf.statement;
+                        HorizontalLayout {
+                            spacing: Theme.space-2;
+                            cross-axis-alignment: center;
+                            Label { horizontal-stretch: 1; text: pf.statement; font-size: 12px; font-weight: pf.is-new ? 600 : 400; overflow: elide; }
+                            if pf.is-new: Badge { text: "new at " + pf.revealed-at; tone: BadgeTone.accent; compact: true; }
+                            if !pf.is-new && pf.revealed-at != "": Badge { text: pf.revealed-at; tone: BadgeTone.neutral; mono: true; compact: true; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+}

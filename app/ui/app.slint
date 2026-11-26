@@ -1,251 +1,154 @@
-// Byron on the jethaForge Slint shell.
+// Byron on the jethaForge Slint shell — modular root shell.
 //
-// This file is layout and bindings only. Every piece of state shown here is
-// owned by `byron_app::workspace::Workspace` in Rust and pushed into the
-// properties below after each callback; nothing is decided in Slint.
-import { ListView, ScrollView } from "std-widgets.slint";
-import { EditorMark, MarkStyle } from "@jethaforge";
-import { ThreadMap, ThreadGrid, MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene, MapStroke, MapPlace, MapLayout, MapMove, MapSpanStyle, MapBeatKind, MapGridCell, MapNote, MapBand, MapTone } from "@jethaforge";
-import { Theme, WorkspaceShell, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption, Checkbox, ProseEditor, Announcement, TextArea } from "@jethaforge";
-// The globals and structs the Rust side drives.
-export { MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene, MapStroke, MapPlace, MapLayout, MapMove, MapSpanStyle, MapBeatKind, MapGridCell, MapNote, MapBand, MapTone }
-export { Theme, EditorMark, MarkStyle, ShellRuntime, ShellCommands, ShellToasts, ShellSettings, ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind, SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView, DockTab, DockSeparatorView, ShellViewports, ViewportFrame } from "@jethaforge";
+// Layout and bindings only. State lives in `byron_app::workspace::Workspace` in Rust
+// and is pushed into properties after each callback; every screen lives in its own module.
+import {
+    Theme, WorkspaceShell, Announcement, Icons,
+    SelectOption, EditorMark, MarkStyle,
+    BadgeTone, BannerTone, NavItem, DiffRow,
+    ThreadMap, ThreadGrid, MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene,
+    MapStroke, MapPlace, MapLayout, MapMove, MapSpanStyle, MapBeatKind, MapGridCell,
+    MapNote, MapBand, MapTone
+} from "@jethaforge";
 
-export struct SceneRow {
-    id: string,
-    title: string,
-    position: string,
-    words: int,
+// Re-export the globals and structs the Rust side drives.
+export {
+    MapRuntime, MapThread, MapSpan, MapBeat, MapSharedScene, MapStroke, MapPlace,
+    MapLayout, MapMove, MapSpanStyle, MapBeatKind, MapGridCell, MapNote, MapBand, MapTone
+}
+export {
+    Theme, EditorMark, MarkStyle, ShellRuntime, ShellCommands, ShellToasts, ShellSettings,
+    ShellAction, MenuItemKind, MenuEntry, MenuNode, MenuDefinition, ToastEntry, ToastKind,
+    SettingFieldView, SettingKind, SettingsSection, SelectOption, ShellDock, DockPanelView,
+    DockTab, DockSeparatorView, ShellViewports, ViewportFrame,
+    BadgeTone, BannerTone, NavItem, DiffRow
+} from "@jethaforge";
+
+import {
+    SceneRow, RecentProjectRow, DashboardSummary, CheckpointRow, FactRow, AliasRow,
+    EntityCardRow, ReturnNoteRow, DivergenceRowView, DeskState, WaitingMarkerRow,
+    SceneMarkerRow, NoteRow, LedgerRow, OrphanMarkerRow, AssistSuggestion, AssistItemRow,
+    ThreadEntityRow, FindingView, CheckerRuleRow, QueueItemRow, HereRow, AliasOffer,
+    EarlyNameOffer, PlanContextRow, LineThreadRow, LineIdeaRow, LineDetailCard,
+    ProviderRow, VoiceRow, PlanRow, ActionField, PreviewEntityChip, PreviewFactRow
+} from "types.slint";
+export {
+    SceneRow, RecentProjectRow, DashboardSummary, CheckpointRow, FactRow, AliasRow,
+    EntityCardRow, ReturnNoteRow, DivergenceRowView, DeskState, WaitingMarkerRow,
+    SceneMarkerRow, NoteRow, LedgerRow, OrphanMarkerRow, AssistSuggestion, AssistItemRow,
+    ThreadEntityRow, FindingView, CheckerRuleRow, QueueItemRow, HereRow, AliasOffer,
+    EarlyNameOffer, PlanContextRow, LineThreadRow, LineIdeaRow, LineDetailCard,
+    ProviderRow, VoiceRow, PlanRow, ActionField, PreviewEntityChip, PreviewFactRow
 }
 
-export struct CheckpointRow {
-    id: string,
-    short-id: string,
-    message: string,
-    when: string,
-}
-
-export struct FactRow {
-    id: string,
-    /// "Mira · rank · cadet"
-    statement: string,
-    /// Window, reveal and provenance.
-    detail: string,
-    /// The author's source citation or note.
-    note: string,
-}
-
-export struct ReturnNoteRow {
-    id: string,
-    /// "Fact" or "Passage", with what the note points at.
-    target: string,
-    /// "Matches what the translator saw", "Changed since", "No longer exists", "Not verifiable".
-    status: string,
-    note: string,
-    /// Empty while pending; otherwise "Resolved" or "Rejected".
-    decision: string,
-    problem: bool,
-}
-
-export struct DivergenceRowView {
-    fact-id: string,
-    /// "Changed", "Added", "Removed" or "Unchanged".
-    kind: string,
-    source: string,
-    working: string,
-    source-note: string,
-    /// The recorded decision, or empty.
-    decision: string,
-    stale: bool,
-}
-
-/// What the Desk shows about the draft. Mirrors `workspace::SaveState`.
-export enum DeskState { clean, dirty, error }
-
-/// A marker whose words were rewritten and that waits for a new place.
-export struct WaitingMarkerRow {
-    proposal: string,
-    /// What it was, in words: kind, the words it was on, its note.
-    summary: string,
-}
-
-/// One idea or thread in the Ledger.
-export struct LedgerRow {
-    id: string,
-    title: string,
-    /// "idea", "open", "paid" or "dropped".
-    status: string,
-    /// What the row shows as its state: "Overdue", "Open", "Idea"...
-    state: string,
-    /// Where it opens and is paid, in words.
-    where: string,
-    /// What the continuity check says, when it is overdue.
-    attention: string,
-    notes: string,
-    overdue: bool,
-}
-
-/// One fact a model suggested from a scene.
-export struct AssistSuggestion {
-    index: int,
-    text: string,
-    /// Whether every entity it names is in the project.
-    acceptable: bool,
-    accepted: bool,
-}
-
-/// An entity a thread may concern, ticked when it does.
-export struct ThreadEntityRow {
-    id: string,
-    name: string,
-    on: bool,
-}
-
-/// One finding of the continuity check.
-export struct FindingView {
-    id: string,
-    /// "Error", "Warning" or "Note".
-    severity: string,
-    /// The rule and where, in words.
-    heading: string,
-    message: string,
-    /// What it rests on, in words, separated by semicolons.
-    evidence: string,
-    fix: string,
-}
-
-/// One entity in the Desk's sidebar, as the reader knows it here.
-export struct HereRow {
-    name: string,
-    /// Names the reader knows here, and ones it no longer uses.
-    known: string,
-    /// Facts true here that the reader has been told, one per line.
-    facts: string,
-    voice: string,
-    /// What the reader learns about it later, one per line.
-    later: string,
-}
-
-/// A configured model provider, as the settings list it.
-export struct ProviderRow {
-    name: string,
-    /// Model, endpoint and whether its key is stored, in words.
-    detail: string,
-}
-
-/// One voice phase.
-export struct VoiceRow {
-    id: string,
-    /// "Mira · as the stranger"
-    title: string,
-    /// Span and what the card holds, in words.
-    detail: string,
-}
-
-/// One plan node in the Map, listed after its parent.
-export struct PlanRow {
-    id: string,
-    label: string,
-    /// Span, status and what it carries, in words.
-    detail: string,
-    summary: string,
-    /// How many ancestors it has; 0 at the top.
-    depth: int,
-}
-
-/// One parameter of an action, as the action form shows it.
-export struct ActionField {
-    name: string,
-    help: string,
-    required: bool,
-    value: string,
-}
-
-component PaneTitle inherits Rectangle {
-    in property <string> text;
-    in property <string> hint;
-    height: 26px;
-    background: Theme.color.surface;
-    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 10px;
-        Label { text: root.text; font-size: 11px; font-weight: 650; }
-        Label { text: root.hint; font-size: 10px; color: Theme.color.text-muted; horizontal-stretch: 1; overflow: elide; horizontal-alignment: right; }
-    }
-}
-
-/// A full-width notice with up to two decisions. Used for the choices that
-/// must be explicit: a blocked scene switch, a recovered draft, a failed save.
-component Notice inherits Rectangle {
-    in property <string> message;
-    in property <string> detail;
-    in property <string> primary;
-    in property <string> secondary;
-    in property <bool> danger;
-    callback primary-clicked();
-    callback secondary-clicked();
-    background: Theme.color.surface-raised;
-    accessible-role: groupbox;
-    accessible-label: root.message;
-    Rectangle { x: 0; width: 3px; height: parent.height; background: root.danger ? Theme.color.danger : Theme.color.accent; }
-    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
-    HorizontalLayout {
-        padding: 8px;
-        padding-left: 12px;
-        padding-right: 12px;
-        spacing: 10px;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
-            Paragraph { text: root.message; font-size: 12px; font-weight: 600; }
-            if root.detail != "": Paragraph { text: root.detail; font-size: 11px; color: Theme.color.text-muted; }
-        }
-        VerticalLayout {
-            alignment: center;
-            HorizontalLayout {
-                spacing: 6px;
-                if root.secondary != "": Button { text: root.secondary; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.secondary-clicked(); } }
-                if root.primary != "": Button { text: root.primary; variant: root.danger ? ButtonVariant.danger : ButtonVariant.primary; size: ControlSize.sm; clicked => { root.primary-clicked(); } }
-            }
-        }
-    }
-}
+import { LauncherView } from "launcher.slint";
+import { DashboardView } from "dashboard.slint";
+import { DeskView } from "desk.slint";
+import { StoryLinesView, MapWindow } from "storylines.slint";
+export { MapWindow }
+import { CanonView } from "canon.slint";
+import { LedgerView } from "ledger.slint";
+import { MapView } from "map.slint";
+import { QueueView } from "queue.slint";
+import { VoicesView } from "voices.slint";
+import { AssistView } from "assist.slint";
+import { KitsView } from "kits.slint";
+import { CheckpointsView } from "checkpoints.slint";
+import { NotebookView } from "notebook.slint";
+import { SettingsView } from "settings.slint";
+import { ActionFormView } from "action_form.slint";
 
 export component AppWindow inherits WorkspaceShell {
-    preferred-width: 1180px;
-    preferred-height: 760px;
-    title-text: root.project-open ? "Byron — " + root.project-title : "Byron";
+    preferred-width: 1440px;
+    preferred-height: 900px;
+    title-text: "Byron";
+    subtitle-text: root.project-open ? root.project-title : "";
+    window-title: root.project-open ? "Byron — " + root.project-title : "Byron";
+
+    // Primary top-level NavBar matching `Main.png` — fits cleanly at 1024px and 1440px!
+    nav-items: root.project-open ? [
+        { id: "dashboard", label: "Overview", icon: Icons.book-open, badge: "", badge-tone: BadgeTone.neutral },
+        { id: "desk", label: "Desk", icon: Icons.pencil, badge: "", badge-tone: BadgeTone.neutral },
+        { id: "lines", label: "Story Lines", icon: Icons.story-lines, badge: "", badge-tone: BadgeTone.neutral },
+        { id: "canon", label: "Canon", icon: Icons.book-marked, badge: "", badge-tone: BadgeTone.neutral },
+        {
+            id: "check",
+            label: "Queue",
+            icon: Icons.shield-check,
+            badge: root.queue-total > 0 ? "" + root.queue-total : "",
+            badge-tone: root.queue-total > 0 ? BadgeTone.warning : BadgeTone.neutral,
+        },
+        { id: "kits", label: "Kits", icon: Icons.package, badge: "", badge-tone: BadgeTone.neutral },
+    ] : [];
+    active-nav: root.view == "returns" ? "check"
+        : root.view == "voices" ? "canon"
+        : root.view == "notebook" ? "desk"
+        : root.view == "ledger" || root.view == "map" ? "lines"
+        : root.view;
+    nav-selected(id) => { root.navigate-view(id); }
+
+    context-badge: root.project-open ? root.header-context-badge : "";
+    context-badge-tone: root.desk-state == DeskState.dirty ? BadgeTone.warning : BadgeTone.accent;
+
     status: root.project-open ? [
         root.project-kind,
         root.active-scene == "" ? "No scene open" : root.active-title + ": " + root.draft-words + " words",
         root.active-scene == "" ? "" : root.desk-state == DeskState.clean ? "Saved" : root.desk-state == DeskState.dirty ? "Unsaved changes" : "Save failed",
         root.journal-error != "" ? "Draft recovery unavailable" : "",
-        // Shown only while an input method is composing, so the composing
-        // text is visible outside the editor and to assistive tools.
-        editor.composing ? "IME composing: " + editor.preedit-text : "",
+        desk-view.editor-composing ? "IME composing: " + desk-view.editor-preedit-text : "",
     ] : ["No project open"];
 
-    // ---- project
+    // ---- navigation
+    in-out property <string> view: "desk";
+    in property <string> header-context-badge;
+    callback navigate-view(view: string);
+
+    changed view => { root.focus-view(); }
+    public function focus-view() {
+        if (root.view == "assist") {
+            assist-view.focus-assist();
+        } else if (root.view == "ledger") {
+            ledger-view.focus-idea-field();
+        } else if (root.view == "check") {
+            queue-view.focus-run-check();
+        } else if (root.view == "lines") {
+            lines-view.focus-canvas();
+        } else if (root.view == "voices") {
+            voices-view.focus-voice-label();
+        } else if (root.view == "map") {
+            map-view.focus-plan-label();
+        } else if (root.view == "notebook") {
+            notebook-view.focus-note-field();
+        } else if (root.view == "desk" && root.active-scene != "") {
+            desk-view.focus-editor();
+        } else {
+            workspace-keys.focus();
+        }
+    }
+
+    // ---- project & launcher
     in property <bool> project-open;
     in property <string> project-title;
     in property <string> project-kind;
     in property <string> project-path;
-    /// Launcher form.
     in-out property <string> launcher-path;
     in-out property <string> launcher-title;
     in-out property <string> launcher-kind: "original";
     in property <string> launcher-error;
+    in property <[RecentProjectRow]> recent-projects;
     callback browse-folder();
     callback create-project(path: string, title: string, kind: string);
     callback open-project(path: string);
 
+    // ---- dashboard (B-09)
+    in property <DashboardSummary> dashboard;
+    callback new-chapter();
+    callback finish-chapter();
+    callback record-quick-checkpoint();
+
     // ---- scenes
     in property <[SceneRow]> scenes;
     in-out property <string> new-scene-title;
-    /// The book a new scene goes in; 1 for a single book.
     in-out property <string> new-scene-book: "1";
     in-out property <string> new-scene-chapter: "1";
     in-out property <string> new-scene-number: "1";
@@ -256,131 +159,132 @@ export component AppWindow inherits WorkspaceShell {
     // ---- desk
     in property <string> active-scene;
     in property <string> active-title;
+    in property <string> active-position;
     in property <DeskState> desk-state;
     in property <string> save-error;
     in property <int> draft-words;
-    /// Title of the scene a blocked switch is waiting for; empty when none.
     in property <string> pending-title;
     in property <bool> pending-navigation;
-    /// A close of the project ("project") or the window ("window") is
-    /// waiting for a decision; empty when none.
     in property <string> pending-close;
     callback close-project();
-    /// "save", "discard" or "keep".
     callback resolve-close(choice: string);
-    /// A recovered draft is offered for the active scene.
     in property <bool> recovery-offered;
     in property <string> recovery-detail;
     in property <string> journal-error;
-    in-out property <string> draft-text <=> editor.text;
+    in-out property <string> draft-text <=> desk-view.draft-text;
+    in property <length> editor-font-size: 16px;
     callback draft-edited(text: string);
+    callback caret-moved(offset: int);
     callback save();
     callback confirm-navigation();
     callback cancel-navigation();
     callback restore-recovery();
-    /// B-13: other scenes with a draft recovered from an earlier run.
     in property <[SceneRow]> drafts-waiting;
     callback discard-recovery();
+    callback discard-waiting-draft(id: string);
     callback dismiss-save-error();
 
-    public function focus-editor() { editor.focus-input(); }
-    /// Replace the whole draft as ONE undoable edit (`old-length` is the
-    /// current text's length in UTF-8 bytes). Used when the model changes
-    /// the text, so Ctrl+Z brings back what the author had.
-    public function replace-draft(old-length: int, text: string) { editor.replace-range(0, old-length, text); }
-    /// Put the keyboard focus on the workspace itself, so shortcuts work when
-    /// no control has it (after a project opens, for example).
+    public function focus-editor() { desk-view.focus-editor(); }
+    public function replace-draft(old-length: int, text: string) { desk-view.replace-draft(old-length, text); }
+    public function replace-editor-range(start: int, end: int, text: string) { desk-view.replace-editor-range(start, end, text); }
     public function focus-workspace() { workspace-keys.focus(); }
+    public function open-marker-bar() { desk-view.open-marker-bar(); }
+    public function open-quick-note() { desk-view.quick-note-open = true; }
 
-    // ---- what a screen reader is told just happened
+    // ---- screen reader announcements
     in property <string> announce;
 
-    // ---- markers on the open scene
-    /// Drawn over the saved text; hidden while the draft differs from it.
+    // ---- markers
     in property <[EditorMark]> scene-marks;
     in property <[WaitingMarkerRow]> waiting-markers;
+    in property <[WaitingMarkerRow]> all-waiting-markers;
+    in property <[SceneMarkerRow]> scene-markers;
     in property <string> marker-error;
     in property <string> marker-next;
     in-out property <string> marker-kind: "foreshadow";
     in-out property <string> marker-note;
-    /// The thread and the fact a new marker is linked to; empty for none.
     in-out property <string> marker-thread;
     in-out property <string> marker-fact;
     in property <[SelectOption]> marker-thread-options;
     in property <[SelectOption]> marker-fact-options;
-    out property <bool> editor-has-selection: editor.has-selection;
-    /// `anchor` and `cursor` are the editor's byte offsets.
+    out property <bool> editor-has-selection: desk-view.editor-has-selection;
+    out property <int> editor-anchor-offset: desk-view.editor-anchor-offset;
+    out property <int> editor-cursor-offset: desk-view.editor-cursor-offset;
     callback mark-selection(anchor: int, cursor: int, kind: string, note: string);
     callback reattach-marker(proposal: string, anchor: int, cursor: int);
     callback reject-marker(proposal: string);
-    /// What the buttons do: they read the editor's own selection. The
-    /// self-test calls these, so it cannot pass with a button that ignores
-    /// what is selected.
-    public function mark-editor-selection() {
-        root.mark-selection(editor.anchor-offset, editor.cursor-offset, root.marker-kind, root.marker-note);
-    }
-    public function reattach-to-editor-selection(proposal: string) {
-        root.reattach-marker(proposal, editor.anchor-offset, editor.cursor-offset);
-    }
+    callback delete-marker(id: string);
+    public function mark-editor-selection() { desk-view.mark-editor-selection(); }
+    public function reattach-to-editor-selection(proposal: string) { desk-view.reattach-to-editor-selection(proposal); }
 
-    // ---- a name that is already taken: ask before adding a namesake
+    // ---- namesake
     in property <string> namesake-name;
     in property <string> namesake-kind;
     callback add-namesake(name: string, kind: string);
     callback dismiss-namesake();
 
-    // ---- names the reader learns, and what a reader knows at a position
+    // ---- names & reader preview
     in-out property <string> alias-entity;
     in-out property <string> alias-name;
     in-out property <string> alias-from: "1.1.1";
+    in-out property <string> alias-until;
     in-out property <string> alias-register;
-    /// Every recorded name, one line each, as the author sees them.
     in property <[string]> alias-lines;
+    in property <[AliasRow]> alias-rows;
     in property <string> names-error;
     in-out property <string> preview-position: "1.1.1";
-    /// The position the preview below was made for; empty before the first.
     in property <string> previewed-at;
     in property <[string]> preview-entities;
     in property <[string]> preview-facts;
+    in property <[PreviewEntityChip]> preview-entity-chips;
+    in property <[PreviewFactRow]> preview-fact-rows;
+    in property <[string]> scrubber-positions;
+    in-out property <int> scrubber-index: 0;
+    in property <string> scrubber-range-label;
     callback record-alias(entity: string, name: string, known-from: string, register: string);
+    callback load-alias(index: int);
+    callback delete-alias(index: int);
     callback preview-reader(position: string);
+    callback scrub-position(index: int);
+    callback open-bound-in-kits(position: string);
 
-    // ---- the notebook
-    /// Newest first.
+    // ---- notebook
     in property <[string]> notebook-notes;
+    in property <[NoteRow]> note-rows;
     in property <string> notebook-error;
     in-out property <string> note-draft;
     callback jot-note(body: string);
+    callback delete-note(id: string);
 
-    // ---- Assist: ask, critique, extract
+    // ---- assist
     in-out property <string> assist-operation: "ask";
     in-out property <string> assist-question;
+    in-out property <string> assist-selection;
     in-out property <string> assist-at;
     in property <string> assist-scene-label;
     in property <bool> assist-previewed;
     in property <string> assist-config;
     in property <[string]> assist-items;
+    in property <[AssistItemRow]> assist-item-rows;
     in property <string> assist-estimate;
     in property <string> assist-messages;
     in property <bool> assist-sending;
     in property <bool> assist-answered;
     in-out property <string> assist-response;
-    /// Which answer the scratch text came from, so an edit is not overwritten.
     in-out property <string> assist-response-for;
     in property <bool> assist-kept;
-    /// Asks and critiques can be kept; an extraction's suggestions are
-    /// accepted one by one instead.
     in property <bool> assist-can-keep;
     in property <[AssistSuggestion]> assist-suggestions;
     in property <string> assist-error;
     in property <string> assist-next;
     callback assist-preview(operation: string, question: string, at: string);
+    callback assist-toggle-exclude(id: string);
     callback assist-send();
     callback assist-cancel();
     callback assist-keep(text: string);
     callback assist-accept(index: int);
 
-    // ---- the Ledger: ideas and promises
+    // ---- ledger
     in property <[LedgerRow]> ledger-rows;
     in property <string> ledger-summary;
     in property <string> ledger-error;
@@ -388,17 +292,16 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> idea-title;
     in-out property <string> idea-notes;
     in-out property <string> ledger-selected;
-    /// Status of the selected row; empty when none is selected.
     in property <string> ledger-selected-status;
     in-out property <string> thread-position: "1.1.1";
     in-out property <string> thread-gap;
+    in property <[OrphanMarkerRow]> orphan-markers;
     callback catch-idea(title: string, notes: string);
     callback promote-thread(id: string, opened-at: string, max-gap: string);
     callback pay-thread(id: string, paid-at: string);
     callback drop-thread(id: string);
     callback reopen-thread(id: string);
     callback select-thread(id: string);
-    // The selected thread's edit form, filled when it is selected.
     in-out property <string> thread-edit-title;
     in-out property <string> thread-edit-notes;
     in-out property <string> thread-edit-opened;
@@ -407,41 +310,81 @@ export component AppWindow inherits WorkspaceShell {
     in property <[ThreadEntityRow]> thread-edit-entities;
     callback toggle-thread-entity(id: string, on: bool);
     callback save-thread-edit();
+    callback link-orphan-marker(marker-id: string, thread-id: string);
 
-    // ---- the continuity check (B-35)
+    // ---- continuity check & unified queue
     in property <[FindingView]> findings;
     in property <bool> check-ran;
     in property <string> check-summary;
     in property <string> check-error;
+    in property <[CheckerRuleRow]> checker-rules;
+    in property <[QueueItemRow]> queue-items;
+    in property <int> queue-total;
+    in-out property <string> queue-tab: "findings";
     callback run-check();
+    callback apply-finding-fix(id: string);
+    callback open-position(position: string);
+    callback toggle-checker-rule(rule-id: string, enabled: bool);
+    callback act-on-queue(kind: string, id: string, action: string);
 
-    // ---- the Desk's sidebar (B-14) and early names (B-15)
+    // ---- desk canon-at-cursor (B-14, B-15)
     in property <string> here-at;
     in property <[HereRow]> here-rows;
-    /// One line per name used before the reader learns it.
     in property <[string]> early-names;
     in-out property <bool> here-show-later;
+    in property <AliasOffer> alias-offer;
+    in property <EarlyNameOffer> early-name-offer;
+    callback accept-alias-offer(name: string, entity-id: string);
+    callback ignore-alias-offer(name: string);
+    callback apply-early-name-fix(start: int, end: int, replacement: string);
+    callback open-alias-in-canon(entity-id: string);
 
-    // ---- Story Lines (B-33)
+    // ---- story lines (B-33, B-49)
     in property <[string]> lines-columns;
+    in property <[string]> lines-column-titles;
+    in property <[MapBand]> lines-bands;
     in property <[MapThread]> lines-threads;
     in property <[MapSpan]> lines-spans;
     in property <[MapBeat]> lines-beats;
     in property <[MapSharedScene]> lines-shared;
+    in property <[MapNote]> lines-notes;
+    in property <float> lines-writing-position: -1;
+    in property <string> lines-writing-position-label;
+    in property <float> lines-kit-bound: -1;
+    in property <string> lines-kit-bound-label;
+    in property <string> lines-kit-after-label;
+    in property <[LineThreadRow]> lines-thread-rows;
+    in property <[LineIdeaRow]> lines-unplaced-ideas;
+    in-out property <string> lines-scope-mode: "author";
+    in property <string> lines-reader-scope-label: "Reader at current chapter";
+    in property <string> lines-translator-scope-label: "Translator kit bound";
     in-out property <string> lines-selected;
     in-out property <string> lines-selected-thread;
     in property <string> lines-summary;
     in-out property <bool> lines-table;
-    /// Story Lines is also open in its own window (B-49).
     in property <bool> lines-window-open;
+    in property <string> lines-inspector-kicker;
+    in property <string> lines-inspector-title;
+    in property <string> lines-inspector-subtitle;
+    in property <[LineDetailCard]> lines-inspector-cards;
+    in property <string> lines-inspector-notebook;
+    in property <string> lines-inspector-checker-title;
+    in property <string> lines-inspector-checker-body;
+    in property <string> lines-inspector-checker-tone: "warning";
     callback move-lines-to-window();
     callback lines-selection-changed(id: string);
-    /// Open the scene a beat or shared scene is in, on the Desk.
+    callback lines-thread-selected(id: string);
     callback open-line-item(id: string);
+    callback lines-scope-changed(mode: string);
+    callback lines-arrange-changed(mode: string);
+    callback lines-filters-changed(show-planned: bool, show-offstage: bool);
+    callback lines-place-idea(idea-id: string, column: int);
 
     // ---- settings (B-47)
     in-out property <string> theme-choice: "light";
+    in-out property <string> editor-font-size-choice: "16";
     callback choose-theme(name: string);
+    callback choose-editor-font-size(size: string);
     in property <[ProviderRow]> provider-rows;
     in property <[SelectOption]> provider-options;
     in property <[string]> binding-lines;
@@ -451,7 +394,6 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> provider-model;
     in-out property <string> provider-key-name;
     in-out property <string> key-provider;
-    /// Typed into a password field and cleared as soon as it is stored.
     in-out property <string> key-value;
     in-out property <string> bind-role: "drafter";
     in-out property <string> bind-provider;
@@ -465,7 +407,6 @@ export component AppWindow inherits WorkspaceShell {
     // ---- voice phases (B-34)
     in property <[VoiceRow]> voice-rows;
     in property <string> voice-error;
-    /// Empty to add a phase; a phase id to edit it.
     in-out property <string> voice-id;
     in-out property <string> voice-entity;
     in-out property <string> voice-label;
@@ -476,102 +417,79 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> voice-scenario;
     in-out property <string> voice-example;
     in-out property <bool> voice-from-prose;
+    in-out property <string> card-import-path;
+    in-out property <string> card-import-target: "__new__";
+    in-out property <string> card-import-from: "1.1.1";
+    in property <[SelectOption]> card-target-options;
+    in-out property <string> card-export-path;
+    in property <string> card-message;
     callback save-voice-phase();
     callback edit-voice-phase(id: string);
     callback new-voice-phase();
+    callback browse-card-import();
+    callback import-voice-card(path: string, entity: string, from: string);
+    callback browse-card-export();
+    callback export-voice-card(phase-id: string, out-path: string);
 
-    // ---- the Map: the plan, top-down (B-32)
+    // ---- map / plan (B-32, B-08, #71)
     in property <[PlanRow]> plan-rows;
     in property <string> plan-error;
-    /// "Top level" and every node, for the parent picker.
     in property <[SelectOption]> plan-parent-options;
     in property <[SelectOption]> thread-options;
     in property <[SelectOption]> fact-options;
-    /// Empty to add a node; a node id to edit that node.
     in-out property <string> plan-id;
     in-out property <string> plan-label;
     in-out property <string> plan-parent;
     in-out property <string> plan-from: "1.1.1";
-    /// Empty when the span is open-ended.
     in-out property <string> plan-until;
     in-out property <string> plan-status: "planned";
     in-out property <string> plan-summary;
     in-out property <string> plan-synopsis;
-    /// What the node carries, ids with their labels.
     in property <[SelectOption]> plan-threads;
     in property <[SelectOption]> plan-establish;
     in property <[SelectOption]> plan-plant;
     in-out property <string> plan-thread-pick;
     in-out property <string> plan-fact-pick;
-    /// `kind` is "thread", "establish" or "plant".
     callback add-plan-link(kind: string, id: string);
     callback remove-plan-link(kind: string, id: string);
     callback save-plan-node();
     callback edit-plan-node(id: string);
-    /// Leave an edit and go back to an empty new-node form.
     callback new-plan-node();
-    /// B-17: the plan nodes covering the open scene, one line each,
-    /// innermost first.
+    callback delete-plan-node(id: string);
+    callback open-plan-on-desk(id: string);
+    callback expand-plan-node(id: string);
+    callback collapse-plan-node(id: string);
+    callback synopsise-plan-node(id: string);
+    callback apply-plan-template(template: string, chapters: string);
+    callback save-quick-intention(text: string);
     in property <[string]> plan-context;
+    in property <[PlanContextRow]> plan-context-rows;
+    in property <[string]> plan-establish-labels;
+    in property <[string]> plan-plant-labels;
+    in property <[string]> plan-thread-labels;
 
-    // ---- an action chosen from the palette
-    /// Registry name of the chosen action; empty when none.
+    // ---- action form (A-01, A-06)
     in property <string> action-name;
     in property <string> action-title;
     in property <string> action-description;
     in property <bool> action-writes;
     in property <[ActionField]> action-fields;
-    /// Whether the action has run, and what came back.
     in property <bool> action-ran;
     in property <string> action-result;
     in property <string> action-error;
     in property <string> action-next;
     callback action-field-edited(index: int, value: string);
-    /// Run the chosen action; `preview` asks for a dry run.
     callback submit-action(preview: bool);
     callback close-action();
 
-    // ---- checkpoints
-    /// Which panel fills the main area: "desk" or "checkpoints".
-    in-out property <string> view: "desk";
-    // A panel that replaces the editor takes the focus with it. Without a
-    // focused item the shell gets no keys and every shortcut is dead, so
-    // the focus goes to the workspace. The Ledger opens ready to take an
-    // idea: one shortcut, then type.
-    changed view => { root.focus-view(); }
-    /// Give the focus to where the panel on show starts. Also called just
-    /// after a command from the palette, which puts the focus back where it
-    /// was when it closes.
-    public function focus-view() {
-        if (root.view == "assist") {
-            assist-keys.focus();
-        } else if (root.view == "ledger") {
-            idea-field.focus-input();
-        } else if (root.view == "check") {
-            run-check-button.focus();
-        } else if (root.view == "lines") {
-            if (root.lines-table) { story-grid.focus-grid(); } else { story-map.focus-map(); }
-        } else if (root.view == "voices") {
-            voice-label-field.focus-input();
-        } else if (root.view == "map") {
-            plan-label-field.focus-input();
-        } else if (root.view == "notebook") {
-            // One shortcut, then type the note.
-            note-field.focus-input();
-        } else if (root.view == "desk" && root.active-scene != "") {
-            // Back at the Desk the keys go to the scene.
-            editor.focus-input();
-        } else {
-            workspace-keys.focus();
-        }
-    }
+    // ---- checkpoints (B-40, B-41)
     in property <[CheckpointRow]> checkpoints;
     in property <bool> checkpoints-empty;
     in property <string> checkpoint-error;
     in property <string> checkpoint-recorded;
-    /// The pending changes patch, once asked for.
     in property <bool> pending-loaded;
     in property <string> pending-changes;
+    in property <[DiffRow]> pending-diff-rows;
     in-out property <string> checkpoint-message;
     in-out property <string> restore-id;
     in-out property <string> restore-destination;
@@ -580,39 +498,34 @@ export component AppWindow inherits WorkspaceShell {
     callback browse-restore-destination();
     callback restore-checkpoint(id: string, destination: string);
 
-    // ---- canon and the divergence review
+    // ---- canon (B-20..B-28)
+    in-out property <string> canon-mode: "author";
+    in-out property <string> canon-tab: "facts";
     in property <[SelectOption]> entity-options;
+    in property <[EntityCardRow]> entity-cards;
     in property <[FactRow]> facts;
     in-out property <string> entity-name;
     in-out property <string> entity-kind: "character";
-    /// Empty to add a fact; a fact id to edit that fact.
     in-out property <string> fact-id;
     in-out property <string> fact-subject;
     in-out property <string> fact-predicate;
     in-out property <string> fact-object;
-    /// "literal" when the value is text, "entity" when it is another
-    /// entity, chosen by id in `fact-object-entity`.
     in-out property <string> fact-object-kind: "literal";
     in-out property <string> fact-object-entity;
     in-out property <string> fact-from: "1.1.1";
-    /// Empty while the fact is still true.
     in-out property <string> fact-until;
     in-out property <string> fact-revealed: "1.1.1";
-    /// The in-world date, in the author's words.
     in-out property <string> fact-when;
     in-out property <string> fact-confidence: "asserted";
-    /// Who in the story knows the fact: entity ids with their labels.
     in property <[SelectOption]> fact-knowers;
     in-out property <string> fact-knower-pick;
     callback add-fact-knower(id: string);
     callback remove-fact-knower(id: string);
-    /// Leave an edit and go back to an empty new-fact form.
     callback new-fact();
     in-out property <string> fact-note;
     in-out property <string> fact-source;
     in property <string> canon-error;
     callback add-entity(name: string, kind: string);
-    // Editing an entity: chosen from the list, its id kept.
     in-out property <string> entity-edit-id;
     in-out property <string> entity-edit-name;
     in-out property <string> entity-edit-kind: "character";
@@ -620,12 +533,11 @@ export component AppWindow inherits WorkspaceShell {
     changed entity-edit-id => { root.load-entity(self.entity-edit-id); }
     callback load-entity(id: string);
     callback save-entity-edit();
-    /// Until when a recorded name is used; empty while it still is.
-    in-out property <string> alias-until;
-    /// Load the recorded name at this index into the name form.
-    callback load-alias(index: int);
+    callback delete-entity(id: string);
     callback save-fact();
     callback edit-fact(id: string);
+    callback delete-fact(id: string);
+    callback mark-fact-authored(id: string);
     in property <bool> is-fix-it;
     in property <string> reference-title;
     in-out property <string> fork-path;
@@ -638,8 +550,11 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> divergence-reason;
     callback compare-divergences();
     callback decide-divergence(fact-id: string, intentional: bool, reason: string);
+    in property <string> backfill-status;
+    callback run-backfill-plan();
+    callback run-backfill-step(start-chapter: string, max-chapters: string);
 
-    // ---- translator returns
+    // ---- translator returns (B-44)
     in property <[ReturnNoteRow]> return-notes;
     in property <int> return-pending;
     in-out property <string> returns-path;
@@ -650,18 +565,18 @@ export component AppWindow inherits WorkspaceShell {
     callback browse-returns();
     callback decide-return(id: string, resolve: bool);
 
-    // ---- kits
+    // ---- kits, publishing, interchange & obsidian (#7)
+    in-out property <string> kits-tab: "export";
     in-out property <string> kit-scope: "translator";
-    /// How the bound is given: "scene", "chapter" or "exact".
     in-out property <string> kit-bound-mode: "scene";
     in property <[SelectOption]> kit-scene-options;
     in-out property <string> kit-bound-scene;
     in-out property <string> kit-bound-chapter: "1";
     in-out property <string> kit-upto;
-    /// What the export would contain, or why the bound cannot be used.
     in property <string> kit-preview;
     in property <bool> kit-preview-problem;
-    /// The bound inputs changed; Rust recomputes the preview.
+    in property <int> kit-notebook-count;
+    in property <int> kit-bunny-count;
     callback kit-bound-changed();
     in-out property <string> kit-out;
     in-out property <string> publish-format: "markdown";
@@ -669,1632 +584,587 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> import-path;
     in-out property <string> diff-a;
     in-out property <string> diff-b;
+    in-out property <string> obsidian-export-out;
+    in-out property <string> obsidian-import-path;
     in property <string> kit-message;
     in property <string> kit-error;
     in property <bool> diff-loaded;
     in property <[string]> diff-entries;
-    /// Export with the bound currently entered (see `kit-bound-mode`).
+    in property <[DiffRow]> diff-rows;
     callback export-kit(scope: string, mode: string, out: string);
+    callback open-kit-bound-in-canon();
     callback publish(format: string, out: string);
     callback import-kit(path: string, manuscript: bool);
+    callback import-format(kind: string, path: string, dry-run: bool);
     callback diff-kits(a: string, b: string);
-    /// Fill one of the folder fields from a native picker: "kit-out",
-    /// "publish-out", "import-path", "diff-a" or "diff-b".
+    callback obsidian-export(scope: string, upto: string, out: string, dry-run: bool);
+    callback obsidian-import(path: string, dry-run: bool);
     callback browse-into(field: string);
 
+    // =========================================================================
+    // BODY
+    // =========================================================================
     Rectangle {
-    VerticalLayout {
-        visible: !root.project-open;
-        alignment: center;
-        HorizontalLayout {
-            alignment: center;
-            VerticalLayout {
-                width: 520px;
-                spacing: 12px;
-                Label { text: "Open or create a project"; font-size: 18px; font-weight: 650; }
-                Label {
-                    text: "A Byron project is a folder. Choose an existing project folder to open it, or an empty folder to create one.";
-                    width: 520px;
-                    font-size: 12px;
-                    color: Theme.color.text-muted;
-                   
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField {
-                        horizontal-stretch: 1;
-                        label: "Project folder";
-                        placeholder: "C:\\Writing\\my-series.byron";
-                        text <=> root.launcher-path;
-                    }
-                    VerticalLayout {
-                        alignment: end;
-                        Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-folder(); } }
-                    }
-                }
-                TextField {
-                    label: "Title (for a new project)";
-                    placeholder: "Series title";
-                    text <=> root.launcher-title;
-                }
-                Select {
-                    label: "Kind (for a new project)";
-                    value <=> root.launcher-kind;
-                    options: [
-                        { value: "original", label: "Original work" },
-                        { value: "fix_it", label: "Fix-it fiction" },
-                        { value: "reference", label: "Reference canon" },
-                    ];
-                }
-                if root.launcher-error != "": Label {
-                    text: root.launcher-error;
-                    color: Theme.color.danger;
-                    font-size: 12px;
-                   
-                    accessible-role: text;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    Button {
-                        text: "Open";
-                        variant: ButtonVariant.outline;
-                        enabled: root.launcher-path != "";
-                        clicked => { root.open-project(root.launcher-path); }
-                    }
-                    Button {
-                        text: "Create";
-                        enabled: root.launcher-path != "" && root.launcher-title != "";
-                        clicked => { root.create-project(root.launcher-path, root.launcher-title, root.launcher-kind); }
-                    }
-                }
-            }
-        }
-    }
+        width: 100%;
+        height: 100%;
 
-    workspace-keys := FocusScope { }
-    // What a screen reader is told without the focus moving: the result of
-    // a button, the panel a shortcut brought up, and a save.
-    Announcement { text: root.announce; }
-    Announcement {
-        text: !root.project-open ? "" : root.view == "desk" ? "Desk" : root.view == "checkpoints" ? "Checkpoints" : root.view == "kits" ? "Kits and publishing" : root.view == "canon" ? "Canon" : root.view == "returns" ? "Translator returns" : root.view == "ledger" ? "Ledger, " + root.ledger-summary : root.view == "check" ? "Continuity check, " + root.check-summary : root.view == "lines" ? "Story Lines, " + root.lines-summary : root.view == "settings" ? "Settings" : root.view == "voices" ? "Voice phases, " + root.voice-rows.length : root.view == "map" ? "Map, " + root.plan-rows.length + (root.plan-rows.length == 1 ? " plan node" : " plan nodes") : root.view == "notebook" ? "Notebook, " + root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes") : root.view == "assist" ? "Assist" : root.view == "action" ? root.action-title : "";
-    }
-    Announcement {
-        // A successful save is said by its toast; a failed one has no toast.
-        text: root.active-scene != "" && root.desk-state == DeskState.error ? "Not saved. " + root.save-error : "";
-    }
-    HorizontalLayout {
-        visible: root.project-open;
-        // Scenes, in reading order.
-        VerticalLayout {
-            width: 280px;
-            PaneTitle { text: "Scenes"; hint: root.scenes.length + (root.scenes.length == 1 ? " scene" : " scenes"); }
-            ListView {
-                vertical-stretch: 1;
-                accessible-label: "Scenes, " + root.scenes.length + " rows";
-                for row[index] in root.scenes: Rectangle {
-                    height: 40px;
-                    background: row.id == root.active-scene ? Theme.color.accent-subtle : touch.has-hover ? Theme.color.surface-hover : transparent;
-                    accessible-role: list-item;
-                    accessible-label: row.position + " " + row.title + ", " + row.words + " words";
-                    accessible-item-index: index;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: row.id == root.active-scene;
-                    accessible-action-default => { root.select-scene(row.id); }
-                    touch := TouchArea { clicked => { root.select-scene(row.id); } }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 8px;
-                        Label { width: 52px; text: row.position; font-size: 10px; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
-                        Label { horizontal-stretch: 1; text: row.title == "" ? "Untitled" : row.title; overflow: elide; vertical-alignment: center; accessible-role: none; }
-                        Label { text: row.words; font-size: 10px; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
-                    }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 10px;
-                spacing: 8px;
-                TextField { label: "New scene"; placeholder: "Scene title"; text <=> root.new-scene-title; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { label: "Book"; text <=> root.new-scene-book; input-type: InputType.number; }
-                    TextField { label: "Chapter"; text <=> root.new-scene-chapter; input-type: InputType.number; }
-                    TextField { label: "Scene"; text <=> root.new-scene-number; input-type: InputType.number; }
-                }
-                if root.scene-error != "": Paragraph { text: root.scene-error; color: Theme.color.danger; font-size: 11px; }
-                Button {
-                    text: "Add scene";
-                    variant: ButtonVariant.outline;
-                    enabled: root.new-scene-title != "";
-                    clicked => { root.create-scene(root.new-scene-title, root.new-scene-chapter, root.new-scene-number); }
-                }
-            }
-        }
-        Rectangle { width: 1px; background: Theme.color.border; }
-        // The main area shows one panel at a time.
-        Rectangle {
-        horizontal-stretch: 1;
-        // Canon, the fix-it fork and the divergence review.
-        VerticalLayout {
-            visible: root.view == "canon";
-            PaneTitle {
-                text: "Canon";
-                hint: root.facts.length + " facts" + (root.is-fix-it ? " · fix-it of " + root.reference-title : "") + " · Ctrl+1 back to the Desk";
-            }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 8px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { horizontal-stretch: 1; label: "New entity"; placeholder: "Name"; text <=> root.entity-name; }
-                    Select {
-                        width: 150px;
-                        label: "Kind";
-                        value <=> root.entity-kind;
-                        options: [
-                            { value: "character", label: "Character" },
-                            { value: "place", label: "Place" },
-                            { value: "object", label: "Object" },
-                            { value: "faction", label: "Faction" },
-                            { value: "concept", label: "Concept" },
-                            { value: "rule", label: "Rule" },
-                        ];
-                    }
-                    VerticalLayout { alignment: end; Button { text: "Add entity"; variant: ButtonVariant.outline; enabled: root.entity-name != ""; clicked => { root.add-entity(root.entity-name, root.entity-kind); } } }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Select { width: 260px; label: "Edit an entity (" + root.entity-options.length + ")"; value <=> root.entity-edit-id; options: root.entity-options; }
-                    if root.entity-edit-id != "": TextField { horizontal-stretch: 1; label: "Its name"; text <=> root.entity-edit-name; }
-                    if root.entity-edit-id != "": Select {
-                        width: 150px;
-                        label: "Kind";
-                        value <=> root.entity-edit-kind;
-                        options: [
-                            { value: "character", label: "Character" },
-                            { value: "place", label: "Place" },
-                            { value: "object", label: "Object" },
-                            { value: "faction", label: "Faction" },
-                            { value: "concept", label: "Concept" },
-                            { value: "rule", label: "Rule" },
-                        ];
-                    }
-                    if root.entity-edit-id != "": TextField { horizontal-stretch: 1; label: "Notes (yours alone)"; text <=> root.entity-edit-notes; }
-                    if root.entity-edit-id != "": VerticalLayout { alignment: end; Button { text: "Save entity"; variant: ButtonVariant.outline; enabled: root.entity-edit-name != ""; clicked => { root.save-entity-edit(); } } }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Select { width: 260px; label: root.fact-id == "" ? "New fact about" : "Editing a fact about"; value <=> root.fact-subject; options: root.entity-options; }
-                    TextField { width: 130px; label: "Predicate"; placeholder: "rank"; text <=> root.fact-predicate; }
-                    Select {
-                        width: 150px;
-                        label: "The value is";
-                        value <=> root.fact-object-kind;
-                        options: [
-                            { value: "literal", label: "Text" },
-                            { value: "entity", label: "Another entity" },
-                        ];
-                    }
-                    if root.fact-object-kind != "entity": TextField { horizontal-stretch: 1; label: "Is"; placeholder: "cadet"; text <=> root.fact-object; }
-                    if root.fact-object-kind == "entity": Select { horizontal-stretch: 1; label: "Is (an entity)"; value <=> root.fact-object-entity; options: root.entity-options; }
-                }
-                // The two clocks: when it is true in the story, and when
-                // the reader learns it.
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { width: 110px; label: "True from"; text <=> root.fact-from; }
-                    TextField { width: 150px; label: "True until (optional)"; placeholder: "still true"; text <=> root.fact-until; }
-                    TextField { width: 110px; label: "Revealed at"; text <=> root.fact-revealed; }
-                    TextField { horizontal-stretch: 1; label: "In-world date (optional)"; placeholder: "Year 412, spring"; text <=> root.fact-when; }
-                    Select {
-                        width: 150px;
-                        label: "Confidence";
-                        value <=> root.fact-confidence;
-                        options: [
-                            { value: "asserted", label: "Asserted" },
-                            { value: "proposed", label: "Proposed" },
-                            { value: "disputed", label: "Disputed" },
-                        ];
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Select { width: 260px; label: "Who in the story knows it"; value <=> root.fact-knower-pick; options: root.entity-options; }
-                    VerticalLayout { alignment: end; Button { text: "Add to who knows"; variant: ButtonVariant.outline; enabled: root.fact-knower-pick != ""; clicked => { root.add-fact-knower(root.fact-knower-pick); } } }
-                    for knower in root.fact-knowers: VerticalLayout {
-                        alignment: end;
-                        Button {
-                            text: knower.label + " ×";
-                            variant: ButtonVariant.outline;
-                            accessible-label: "Remove " + knower.label + " from who knows it";
-                            clicked => { root.remove-fact-knower(knower.value); }
-                        }
-                    }
-                    if root.fact-knowers.length == 0: VerticalLayout {
-                        alignment: end;
-                        padding-bottom: 6px;
-                        Label { text: "Nobody recorded"; font-size: 12px; color: Theme.color.text-muted; }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { horizontal-stretch: 1; label: "Source citation or note (never leaves in a kit)"; text <=> root.fact-note; }
-                    TextField { width: 200px; label: "Imported from (optional)"; placeholder: "Book 1"; text <=> root.fact-source; }
-                    VerticalLayout {
-                        alignment: end;
-                        Button { text: root.fact-id == "" ? "Add fact" : "Save fact"; enabled: root.fact-subject != "" && root.fact-predicate != ""; clicked => { root.save-fact(); } }
-                    }
-                    if root.fact-id != "": VerticalLayout {
-                        alignment: end;
-                        Button { text: "Stop editing"; variant: ButtonVariant.outline; clicked => { root.new-fact(); } }
-                    }
-                }
-                if root.canon-error != "": Paragraph { text: root.canon-error; font-size: 12px; color: Theme.color.danger; }
-                if root.namesake-name != "": Notice {
-                    message: "There is already a " + root.namesake-kind + " named " + root.namesake-name + ".";
-                    detail: "Add a second one only if this is someone or something else with the same name.";
-                    primary: "Add a namesake";
-                    secondary: "Cancel";
-                    primary-clicked => { root.add-namesake(root.namesake-name, root.namesake-kind); }
-                    secondary-clicked => { root.dismiss-namesake(); }
-                }
-                // Names the reader learns over time.
-                HorizontalLayout {
-                    spacing: 8px;
-                    Select { width: 260px; label: "A name for"; value <=> root.alias-entity; options: root.entity-options; }
-                    TextField { horizontal-stretch: 1; label: "Name the reader learns"; placeholder: "the stranger"; text <=> root.alias-name; }
-                    TextField { width: 110px; label: "Known from"; text <=> root.alias-from; }
-                    TextField { width: 150px; label: "Known until (optional)"; text <=> root.alias-until; }
-                    TextField { width: 140px; label: "Register (optional)"; placeholder: "pet name"; text <=> root.alias-register; }
-                    VerticalLayout {
-                        alignment: end;
-                        Button { text: "Record name"; variant: ButtonVariant.outline; enabled: root.alias-entity != "" && root.alias-name != ""; clicked => { root.record-alias(root.alias-entity, root.alias-name, root.alias-from, root.alias-register); } }
-                    }
-                }
-                for line[index] in root.alias-lines: Rectangle {
-                    height: 18px;
-                    accessible-role: button;
-                    accessible-label: "Edit the name: " + line;
-                    accessible-action-default => { root.load-alias(index); }
-                    TouchArea { clicked => { root.load-alias(index); } }
-                    Label { x: 0; text: line; font-size: 11px; color: Theme.color.text-muted; overflow: elide; width: parent.width; }
-                }
-                // The same view a kit is cut from.
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { width: 260px; label: "What does a reader know at (book.chapter.scene)"; text <=> root.preview-position; accepted => { root.preview-reader(root.preview-position); } }
-                    VerticalLayout { alignment: end; Button { text: "Show"; variant: ButtonVariant.outline; clicked => { root.preview-reader(root.preview-position); } } }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-                if root.names-error != "": Paragraph { text: root.names-error; font-size: 12px; color: Theme.color.danger; }
-                if root.previewed-at != "": VerticalLayout {
-                    spacing: 2px;
-                    accessible-role: groupbox;
-                    accessible-label: "What a reader knows at " + root.previewed-at;
-                    Label { text: "A reader at " + root.previewed-at + " knows " + root.preview-entities.length + (root.preview-entities.length == 1 ? " entity and " : " entities and ") + root.preview-facts.length + (root.preview-facts.length == 1 ? " fact:" : " facts:"); font-size: 12px; font-weight: 600; }
-                    for line in root.preview-entities: Label { text: line; font-size: 12px; overflow: elide; }
-                    for line in root.preview-facts: Label { text: line; font-size: 12px; color: Theme.color.text-muted; overflow: elide; }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            ListView {
-                vertical-stretch: 1;
-                accessible-label: "Facts, " + root.facts.length + " rows";
-                for row[index] in root.facts: Rectangle {
-                    height: row.note == "" ? 40px : 56px;
-                    background: row.id == root.fact-id ? Theme.color.accent-subtle : fact-touch.has-hover ? Theme.color.surface-hover : transparent;
-                    accessible-role: list-item;
-                    accessible-label: row.statement + ". " + row.detail + (row.note == "" ? "" : ". Source: " + row.note);
-                    accessible-item-index: index;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: row.id == root.fact-id;
-                    accessible-action-default => { root.edit-fact(row.id); }
-                    fact-touch := TouchArea { clicked => { root.edit-fact(row.id); } }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                    VerticalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        alignment: center;
-                        spacing: 2px;
-                        Label { text: row.statement; overflow: elide; accessible-role: none; }
-                        Label { text: row.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
-                        if row.note != "": Label { text: "Source: " + row.note; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
-                    }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 8px;
-                if !root.is-fix-it: HorizontalLayout {
-                    spacing: 8px;
-                    TextField { horizontal-stretch: 1; label: "Fork this project as fix-it fiction into (a new folder)"; text <=> root.fork-path; }
-                    TextField { width: 220px; label: "Title of the fix-it"; text <=> root.fork-title; }
-                    VerticalLayout { alignment: end; Button { text: "Fork"; variant: ButtonVariant.outline; enabled: root.fork-path != "" && root.fork-title != ""; clicked => { root.fork-project(root.fork-path, root.fork-title); } } }
-                }
-                if !root.is-fix-it: Paragraph {
-                    text: "Only a fix-it fork is compared with a reference. The fork remembers this project as its source and never changes it.";
-                    font-size: 11px;
-                    color: Theme.color.text-muted;
-                }
-                if root.is-fix-it: HorizontalLayout {
-                    spacing: 8px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        Label { text: "Differences from the reference “" + root.reference-title + "”"; font-size: 13px; font-weight: 650; }
-                    }
-                    Button { text: "Compare with the reference"; variant: ButtonVariant.outline; clicked => { root.compare-divergences(); } }
-                }
-                if root.divergence-error != "": Paragraph { text: root.divergence-error; font-size: 12px; color: Theme.color.danger; }
-                if root.is-fix-it && root.divergence-fact != "": HorizontalLayout {
-                    spacing: 8px;
-                    TextField { horizontal-stretch: 1; label: "Why is the selected difference intentional, or not?"; text <=> root.divergence-reason; }
-                    VerticalLayout { alignment: end; Button { text: "Intentional"; clicked => { root.decide-divergence(root.divergence-fact, true, root.divergence-reason); } } }
-                    VerticalLayout { alignment: end; Button { text: "Not intentional"; variant: ButtonVariant.outline; clicked => { root.decide-divergence(root.divergence-fact, false, root.divergence-reason); } } }
-                }
-            }
-            if root.is-fix-it && root.divergence-loaded: ListView {
-                height: 190px;
-                accessible-label: "Differences from the reference, " + root.divergences.length + " rows";
-                for row[index] in root.divergences: Rectangle {
-                    height: 58px;
-                    background: row.fact-id == root.divergence-fact ? Theme.color.accent-subtle : dv-touch.has-hover ? Theme.color.surface-hover : transparent;
-                    accessible-role: list-item;
-                    accessible-label: row.kind + ". Reference: " + row.source + ". Fix-it: " + row.working + (row.decision == "" ? "" : ". " + row.decision);
-                    accessible-item-index: index;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: row.fact-id == root.divergence-fact;
-                    accessible-action-default => { root.divergence-fact = row.fact-id; }
-                    dv-touch := TouchArea { clicked => { root.divergence-fact = row.fact-id; } }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 10px;
-                        Label { width: 76px; text: row.kind; font-size: 11px; font-weight: 600; color: row.kind == "Unchanged" ? Theme.color.text-muted : Theme.color.warning; vertical-alignment: center; accessible-role: none; }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 2px;
-                            Label { text: "Reference: " + row.source + (row.source-note == "" ? "" : "  (" + row.source-note + ")"); font-size: 11px; overflow: elide; accessible-role: none; }
-                            Label { text: "Fix-it: " + row.working; font-size: 11px; overflow: elide; accessible-role: none; }
-                            if row.decision != "": Label { text: row.decision; font-size: 10px; color: row.stale ? Theme.color.warning : Theme.color.success; overflow: elide; accessible-role: none; }
-                        }
-                    }
-                }
-            }
-        }
-        // Translator returns.
-        VerticalLayout {
-            visible: root.view == "returns";
-            PaneTitle {
-                text: "Translator returns";
-                hint: root.return-pending + " pending of " + root.return-notes.length + " · Ctrl+1 back to the Desk";
-            }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 8px;
-                Paragraph {
-                    text: "Notes a translator sent back about a kit. Importing them changes no canon and no prose; each note waits here until you resolve or reject it.";
-                    font-size: 12px;
-                    color: Theme.color.text-muted;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { horizontal-stretch: 1; label: "Returns file (.jsonl)"; text <=> root.returns-path; }
-                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-returns(); } } }
-                    VerticalLayout { alignment: end; Button { text: "Import notes"; enabled: root.returns-path != ""; clicked => { root.import-returns(root.returns-path); } } }
-                }
-                if root.returns-message != "": Paragraph { text: root.returns-message; font-size: 12px; color: Theme.color.success; }
-                if root.returns-error != "": Paragraph { text: root.returns-error; font-size: 12px; color: Theme.color.danger; }
-                if root.return-selected != "": HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    Button { text: "Resolve the selected note"; clicked => { root.decide-return(root.return-selected, true); } }
-                    Button { text: "Reject it"; variant: ButtonVariant.outline; clicked => { root.decide-return(root.return-selected, false); } }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            ListView {
-                vertical-stretch: 1;
-                accessible-label: "Translator notes, " + root.return-notes.length + " rows";
-                for row[index] in root.return-notes: Rectangle {
-                    height: 58px;
-                    background: row.id == root.return-selected ? Theme.color.accent-subtle : rn-touch.has-hover ? Theme.color.surface-hover : transparent;
-                    accessible-role: list-item;
-                    accessible-label: (row.decision == "" ? "Pending" : row.decision) + ". " + row.target + ". " + row.status + ". " + row.note;
-                    accessible-item-index: index;
-                    accessible-item-selectable: row.decision == "";
-                    accessible-item-selected: row.id == root.return-selected;
-                    accessible-action-default => { if (row.decision == "") { root.return-selected = row.id; } }
-                    rn-touch := TouchArea { clicked => { if (row.decision == "") { root.return-selected = row.id; } } }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 10px;
-                        Label { width: 70px; text: row.decision == "" ? "Pending" : row.decision; font-size: 11px; font-weight: 600; color: row.decision == "" ? Theme.color.accent : Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 2px;
-                            Label { text: row.note; overflow: elide; accessible-role: none; }
-                            Label { text: row.target; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
-                            Label { text: row.status; font-size: 10px; color: row.problem ? Theme.color.warning : Theme.color.success; overflow: elide; accessible-role: none; }
-                        }
-                    }
-                }
-            }
-        }
-        // Kits and publishing.
-        VerticalLayout {
-            visible: root.view == "kits";
-            PaneTitle { text: "Kits and publishing"; hint: "Unsaved prose is saved first · Ctrl+1 back to the Desk"; }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 10px;
-                Label { text: "Export a kit"; font-size: 13px; font-weight: 650; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Select {
-                        width: 190px;
-                        label: "Scope";
-                        value <=> root.kit-scope;
-                        options: [
-                            { value: "translator", label: "Translator kit" },
-                            { value: "reader", label: "Reader kit" },
-                            { value: "author", label: "Author archive (everything)" },
-                        ];
-                    }
-                    Select {
-                        width: 170px;
-                        label: "Include";
-                        enabled: root.kit-scope != "author";
-                        value <=> root.kit-bound-mode;
-                        options: [
-                            { value: "scene", label: "Through a scene" },
-                            { value: "chapter", label: "Through a chapter" },
-                            { value: "exact", label: "Exact position (advanced)" },
-                        ];
-                        changed(value) => { root.kit-bound-changed(); }
-                    }
-                    if root.kit-bound-mode == "scene": Select {
-                        width: 220px;
-                        label: "Last scene included";
-                        enabled: root.kit-scope != "author";
-                        value <=> root.kit-bound-scene;
-                        options: root.kit-scene-options;
-                        changed(value) => { root.kit-bound-changed(); }
-                    }
-                    if root.kit-bound-mode == "chapter": TextField {
-                        width: 120px;
-                        label: "Last chapter";
-                        enabled: root.kit-scope != "author";
-                        input-type: InputType.number;
-                        text <=> root.kit-bound-chapter;
-                        edited(text) => { root.kit-bound-changed(); }
-                    }
-                    if root.kit-bound-mode == "exact": TextField {
-                        width: 170px;
-                        label: "Up to (b.c.s.p)";
-                        placeholder: "1.12.3.4";
-                        enabled: root.kit-scope != "author";
-                        text <=> root.kit-upto;
-                        edited(text) => { root.kit-bound-changed(); }
-                    }
-                    TextField { horizontal-stretch: 1; label: "Into (a new folder)"; text <=> root.kit-out; }
-                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("kit-out"); } } }
-                    VerticalLayout { alignment: end; Button { text: "Export"; enabled: root.kit-out != ""; clicked => { root.export-kit(root.kit-scope, root.kit-bound-mode, root.kit-out); } } }
-                }
-                if root.kit-scope != "author" && root.kit-preview != "": Paragraph {
-                    text: root.kit-preview;
-                    font-size: 12px;
-                    color: root.kit-preview-problem ? Theme.color.danger : Theme.color.text-muted;
-                }
-                Label { text: "Publish the manuscript"; font-size: 13px; font-weight: 650; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Select {
-                        width: 190px;
-                        label: "Format";
-                        value <=> root.publish-format;
-                        options: [
-                            { value: "markdown", label: "Markdown" },
-                            { value: "html", label: "HTML" },
-                            { value: "docx", label: "Word (DOCX)" },
-                        ];
-                    }
-                    TextField { horizontal-stretch: 1; label: "Into (a new folder)"; text <=> root.publish-out; }
-                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("publish-out"); } } }
-                    VerticalLayout { alignment: end; Button { text: "Publish"; enabled: root.publish-out != ""; clicked => { root.publish(root.publish-format, root.publish-out); } } }
-                }
-                Label { text: "Import into this project"; font-size: 13px; font-weight: 650; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { horizontal-stretch: 1; label: "From (a .byron folder, or a folder of Markdown)"; text <=> root.import-path; }
-                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("import-path"); } } }
-                    VerticalLayout { alignment: end; Button { text: "Import archive"; variant: ButtonVariant.outline; enabled: root.import-path != ""; clicked => { root.import-kit(root.import-path, false); } } }
-                    VerticalLayout { alignment: end; Button { text: "Import manuscript"; variant: ButtonVariant.outline; enabled: root.import-path != ""; clicked => { root.import-kit(root.import-path, true); } } }
-                }
-                Label { text: "Compare two kits"; font-size: 13px; font-weight: 650; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { horizontal-stretch: 1; label: "Earlier kit"; text <=> root.diff-a; }
-                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("diff-a"); } } }
-                    TextField { horizontal-stretch: 1; label: "Later kit"; text <=> root.diff-b; }
-                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-into("diff-b"); } } }
-                    VerticalLayout { alignment: end; Button { text: "Compare"; enabled: root.diff-a != "" && root.diff-b != ""; clicked => { root.diff-kits(root.diff-a, root.diff-b); } } }
-                }
-                if root.kit-message != "": Paragraph { text: root.kit-message; font-size: 12px; color: Theme.color.success; }
-                if root.kit-error != "": Paragraph { text: root.kit-error; font-size: 12px; color: Theme.color.danger; }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            if root.diff-loaded && root.diff-entries.length == 0: VerticalLayout {
-                padding: 12px;
-                Label { text: "The two kits are identical."; font-size: 12px; color: Theme.color.text-muted; }
-            }
-            ListView {
-                vertical-stretch: 1;
-                accessible-label: "Kit differences, " + root.diff-entries.length + " rows";
-                for entry[index] in root.diff-entries: Rectangle {
-                    height: 26px;
-                    accessible-role: list-item;
-                    accessible-label: entry;
-                    accessible-item-index: index;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        Label { text: entry; font-size: 11px; font-family: Theme.font-mono; vertical-alignment: center; accessible-role: none; }
-                    }
-                }
-            }
-        }
-        // Checkpoints.
-        VerticalLayout {
-            visible: root.view == "checkpoints";
-            PaneTitle {
-                text: "Checkpoints";
-                hint: root.checkpoints-empty ? "No checkpoint yet" : root.checkpoints.length + " recorded · Ctrl+1 back to the Desk";
-            }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 10px;
-                Paragraph {
-                    text: "A checkpoint records the saved state of the whole project. Restoring one makes a copy in a new folder; this project is never changed.";
-                    font-size: 12px;
-                    color: Theme.color.text-muted;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { horizontal-stretch: 1; label: "Checkpoint message"; placeholder: "What changed"; text <=> root.checkpoint-message; }
-                    VerticalLayout {
-                        alignment: end;
-                        Button { text: "Record checkpoint"; enabled: root.checkpoint-message != ""; clicked => { root.record-checkpoint(root.checkpoint-message); } }
-                    }
-                    VerticalLayout {
-                        alignment: end;
-                        Button { text: "Show pending changes"; variant: ButtonVariant.outline; clicked => { root.show-pending-changes(); } }
-                    }
-                }
-                if root.checkpoint-recorded != "": Label { text: root.checkpoint-recorded; font-size: 11px; color: Theme.color.success; }
-                if root.checkpoint-error != "": Paragraph { text: root.checkpoint-error; font-size: 12px; color: Theme.color.danger; }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            if root.checkpoints-empty: VerticalLayout {
-                padding: 12px;
-                Paragraph { text: "This project has no checkpoint yet. Record one to start its history."; font-size: 12px; color: Theme.color.text-muted; }
-            }
-            ListView {
-                vertical-stretch: 1;
-                accessible-label: "Checkpoints, " + root.checkpoints.length + " rows";
-                for row[index] in root.checkpoints: Rectangle {
-                    height: 40px;
-                    background: row.id == root.restore-id ? Theme.color.accent-subtle : cp-touch.has-hover ? Theme.color.surface-hover : transparent;
-                    accessible-role: list-item;
-                    accessible-label: row.message + ", " + row.when + ", " + row.short-id;
-                    accessible-item-index: index;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: row.id == root.restore-id;
-                    accessible-action-default => { root.restore-id = row.id; }
-                    cp-touch := TouchArea { clicked => { root.restore-id = row.id; } }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 10px;
-                        Label { width: 64px; text: row.short-id; font-size: 10px; font-family: Theme.font-mono; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
-                        Label { horizontal-stretch: 1; text: row.message; overflow: elide; vertical-alignment: center; accessible-role: none; }
-                        Label { text: row.when; font-size: 10px; color: Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
-                    }
-                }
-            }
-            if root.restore-id != "": VerticalLayout {
-                padding: 12px;
-                spacing: 8px;
-                Rectangle { height: 1px; background: Theme.color.border; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { horizontal-stretch: 1; label: "Restore the selected checkpoint into (an empty folder)"; text <=> root.restore-destination; }
-                    VerticalLayout { alignment: end; Button { text: "Browse…"; variant: ButtonVariant.outline; clicked => { root.browse-restore-destination(); } } }
-                    VerticalLayout { alignment: end; Button { text: "Restore as a copy"; clicked => { root.restore-checkpoint(root.restore-id, root.restore-destination); } } }
-                }
-            }
-            if root.pending-loaded: VerticalLayout {
-                height: 220px;
-                Rectangle { height: 1px; background: Theme.color.border; }
-                PaneTitle { text: "Saved changes since the last checkpoint"; hint: root.pending-changes == "" ? "None" : ""; }
-                ProseEditor {
-                    label: "Pending changes";
-                    read-only: true;
-                    font-size: 12px;
-                    content-padding: 10px;
-                    measure: 4000px;
-                    text: root.pending-changes == "" ? "No saved changes since the last checkpoint." : root.pending-changes;
-                }
-            }
-        }
-        // The notebook: lines for the author alone.
-        VerticalLayout {
-            visible: root.view == "notebook";
-            PaneTitle {
-                text: "Notebook";
-                hint: root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes") + " · Ctrl+1 back to the Desk";
-            }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 8px;
-                Paragraph {
-                    text: "Notes are yours alone. No kit carries them and nothing sends them anywhere. Jotting one does not save or change the scene you are writing.";
-                    font-size: 12px;
-                    color: Theme.color.text-muted;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    note-field := TextField {
-                        horizontal-stretch: 1;
-                        label: "New note";
-                        placeholder: "Type it and press Enter";
-                        text <=> root.note-draft;
-                        accepted => { if (root.note-draft != "") { root.jot-note(root.note-draft); } }
-                    }
-                    VerticalLayout { alignment: end; Button { text: "Keep note"; enabled: root.note-draft != ""; clicked => { root.jot-note(root.note-draft); } } }
-                }
-                if root.notebook-error != "": Paragraph { text: root.notebook-error; font-size: 12px; color: Theme.color.danger; }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            if root.notebook-notes.length == 0: VerticalLayout {
-                vertical-stretch: 1;
-                alignment: center;
-                Label { text: "Nothing in the notebook yet."; horizontal-alignment: center; color: Theme.color.text-muted; }
-            }
-            if root.notebook-notes.length > 0: ListView {
-                vertical-stretch: 1;
-                accessible-label: "Notes, " + root.notebook-notes.length + " rows";
-                for note[index] in root.notebook-notes: Rectangle {
-                    height: 40px;
-                    accessible-role: list-item;
-                    accessible-label: note;
-                    accessible-item-index: index;
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        Label { text: note; overflow: elide; vertical-alignment: center; accessible-role: none; }
-                    }
-                }
-            }
-        }
-        // The continuity check: findings by severity, with their evidence.
-        VerticalLayout {
-            visible: root.view == "check";
-            PaneTitle {
-                text: "Continuity check";
-                hint: (root.check-ran ? root.check-summary : "Not run yet") + " · Ctrl+1 back to the Desk";
-            }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 8px;
-                Paragraph {
-                    text: "The check reads your canon, threads, plan and markers, not a guess about your prose, so the same story gives the same findings every time. It changes nothing.";
-                    font-size: 12px;
-                    color: Theme.color.text-muted;
-                }
-                HorizontalLayout {
-                    alignment: start;
-                    run-check-button := Button { text: root.check-ran ? "Run the check again" : "Run the check"; clicked => { root.run-check(); } }
-                }
-                if root.check-error != "": Paragraph { text: root.check-error; font-size: 12px; color: Theme.color.danger; }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            if root.findings.length == 0: VerticalLayout {
-                vertical-stretch: 1;
-                alignment: center;
-                Label { text: root.check-ran ? "No findings. The story is consistent with its canon." : "Run the check to see findings."; horizontal-alignment: center; color: Theme.color.text-muted; }
-            }
-            if root.findings.length > 0: ListView {
-                vertical-stretch: 1;
-                accessible-label: "Findings, " + root.findings.length + " rows";
-                for finding[index] in root.findings: Rectangle {
-                    height: 72px;
-                    accessible-role: list-item;
-                    accessible-label: finding.severity + ". " + finding.heading + ". " + finding.message + (finding.evidence == "" ? "" : ". Evidence: " + finding.evidence) + (finding.fix == "" ? "" : ". Fix: " + finding.fix);
-                    accessible-item-index: index;
-                    Rectangle { x: 0; width: 3px; height: parent.height; background: finding.severity == "Error" ? Theme.color.danger : finding.severity == "Warning" ? Theme.color.warning : Theme.color.border; }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 10px;
-                        Label { width: 70px; text: finding.severity; font-size: 11px; font-weight: 600; color: finding.severity == "Error" ? Theme.color.danger : finding.severity == "Warning" ? Theme.color.warning : Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 2px;
-                            Label { text: finding.message; overflow: elide; accessible-role: none; }
-                            Label { text: finding.heading + (finding.evidence == "" ? "" : " · " + finding.evidence); font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
-                            if finding.fix != "": Label { text: "Fix: " + finding.fix; font-size: 10px; overflow: elide; accessible-role: none; }
-                        }
-                    }
-                }
-            }
-        }
-        // Story Lines: every thread across the chapters.
-        VerticalLayout {
-            visible: root.view == "lines";
-            PaneTitle { text: "Story Lines"; hint: root.lines-summary + " · arrows move along a thread, Tab leaves the map · Ctrl+1 back to the Desk"; }
-            HorizontalLayout {
-                padding: 8px;
-                padding-left: 12px;
-                spacing: 8px;
-                alignment: start;
-                Button {
-                    text: root.lines-table ? "Show as lines" : "Show as a table";
-                    variant: ButtonVariant.outline;
-                    size: ControlSize.sm;
-                    clicked => { root.lines-table = !root.lines-table; root.focus-view(); }
-                }
-                Button { text: root.lines-window-open ? "In its own window" : "Move to the other screen"; variant: ButtonVariant.outline; size: ControlSize.sm; enabled: !root.lines-window-open; clicked => { root.move-lines-to-window(); } }
-                Button { text: "Open on the Desk"; variant: ButtonVariant.outline; size: ControlSize.sm; enabled: root.lines-selected != ""; clicked => { root.open-line-item(root.lines-selected); } }
-                Button { text: "Zoom in"; variant: ButtonVariant.ghost; size: ControlSize.sm; visible: !root.lines-table; clicked => { story-map.zoom-in(); } }
-                Button { text: "Zoom out"; variant: ButtonVariant.ghost; size: ControlSize.sm; visible: !root.lines-table; clicked => { story-map.zoom-out(); } }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            Flickable {
-                vertical-stretch: 1;
-                visible: !root.lines-table;
-                content-width: max(self.width, story-map.content-width);
-                content-height: max(self.height, story-map.content-height);
-                story-map := ThreadMap {
-                    width: max(parent.width, self.content-width);
-                    height: max(parent.height, self.content-height);
-                    label: "Story Lines";
-                    columns: root.lines-columns;
-                    threads: root.lines-threads;
-                    spans: root.lines-spans;
-                    beats: root.lines-beats;
-                    shared-scenes: root.lines-shared;
-                    selected <=> root.lines-selected;
-                    selected-thread <=> root.lines-selected-thread;
-                    selected-changed(id) => { root.lines-selection-changed(id); }
-                    activated(id) => { root.open-line-item(id); }
-                }
-            }
-            story-grid := ThreadGrid {
-                vertical-stretch: 1;
-                visible: root.lines-table;
-                label: "Story Lines as a table";
-                columns: root.lines-columns;
-                threads: root.lines-threads;
-                beats: root.lines-beats;
-                shared-scenes: root.lines-shared;
-                selected <=> root.lines-selected;
-                activated(id) => { root.open-line-item(id); }
-            }
-        }
-        // Settings: theme, model providers, their keys and roles.
-        VerticalLayout {
-            visible: root.view == "settings";
-            PaneTitle { text: "Settings"; hint: "For this machine, not the project · Ctrl+1 back to the Desk"; }
-            Flickable {
-                vertical-stretch: 1;
-                content-height: settings-layout.preferred-height;
-                settings-layout := VerticalLayout {
-                    alignment: start;
-                    padding: 12px;
-                    spacing: 8px;
-                    Label { text: "Appearance"; font-weight: 600; }
-                    HorizontalLayout {
-                        alignment: start;
-                        Select {
-                            width: 200px;
-                            label: "Theme";
-                            value <=> root.theme-choice;
-                            options: [
-                                { value: "light", label: "Light" },
-                                { value: "dark", label: "Dark" },
-                            ];
-                            changed(value) => { root.choose-theme(value); }
-                        }
-                    }
-                    Rectangle { height: 1px; background: Theme.color.border; }
-                    Label { text: "Model providers"; font-weight: 600; }
-                    Paragraph {
-                        text: "Any OpenAI-compatible server: a local one (Ollama, LM Studio, vLLM) or a hosted one. Byron sends nothing anywhere until you ask it to; keys are kept in the system keychain and never shown again.";
-                        font-size: 12px;
-                        color: Theme.color.text-muted;
-                    }
-                    for row in root.provider-rows: HorizontalLayout {
-                        spacing: 8px;
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            Label { text: row.name; accessible-role: none; }
-                            Label { text: row.detail; font-size: 11px; color: Theme.color.text-muted; accessible-role: none; }
-                        }
-                        Button { text: "Remove"; variant: ButtonVariant.outline; size: ControlSize.sm; accessible-label: "Remove provider " + row.name; clicked => { root.remove-provider(row.name); } }
-                    }
-                    if root.provider-rows.length == 0: Label { text: "No providers yet."; font-size: 12px; color: Theme.color.text-muted; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        TextField { width: 160px; label: "Provider name"; placeholder: "local"; text <=> root.provider-name; }
-                        TextField { horizontal-stretch: 1; label: "Endpoint"; text <=> root.provider-url; }
-                        TextField { width: 180px; label: "Model"; placeholder: "llama3.1"; text <=> root.provider-model; }
-                        TextField { width: 180px; label: "Key name (optional)"; placeholder: "none for a local server"; text <=> root.provider-key-name; }
-                        VerticalLayout { alignment: end; Button { text: "Save provider"; enabled: root.provider-name != "" && root.provider-model != ""; clicked => { root.save-provider(); } } }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Select { width: 200px; label: "Key for"; value <=> root.key-provider; options: root.provider-options; }
-                        TextField { horizontal-stretch: 1; label: "Key (stored in the keychain)"; input-type: InputType.password; text <=> root.key-value; }
-                        VerticalLayout { alignment: end; Button { text: "Store key"; enabled: root.key-provider != "" && root.key-value != ""; clicked => { root.store-key(); } } }
-                    }
-                    Rectangle { height: 1px; background: Theme.color.border; }
-                    Label { text: "Roles"; font-weight: 600; }
-                    for line in root.binding-lines: HorizontalLayout {
-                        spacing: 8px;
-                        Label { horizontal-stretch: 1; text: line; font-size: 12px; vertical-alignment: center; }
-                    }
-                    if root.binding-lines.length == 0: Label { text: "No role uses a provider yet."; font-size: 12px; color: Theme.color.text-muted; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Select {
-                            width: 160px;
-                            label: "Role";
-                            value <=> root.bind-role;
-                            options: [
-                                { value: "planner", label: "Planner" },
-                                { value: "drafter", label: "Drafter" },
-                                { value: "critic", label: "Critic" },
-                                { value: "checker", label: "Checker" },
-                                { value: "extractor", label: "Extractor" },
-                                { value: "ask", label: "Ask" },
-                                { value: "embedder", label: "Embedder" },
-                            ];
-                        }
-                        Select { width: 200px; label: "Uses"; value <=> root.bind-provider; options: root.provider-options; }
-                        TextField { width: 140px; label: "Token budget"; input-type: InputType.number; text <=> root.bind-budget; }
-                        VerticalLayout { alignment: end; Button { text: "Use for this role"; enabled: root.bind-provider != ""; clicked => { root.bind-role-to-provider(); } } }
-                        VerticalLayout { alignment: end; Button { text: "Stop using"; variant: ButtonVariant.outline; clicked => { root.unbind-role(root.bind-role); } } }
-                    }
-                    if root.settings-error != "": Paragraph { text: root.settings-error; font-size: 12px; color: Theme.color.danger; }
-                }
-            }
-        }
-        // Voice phases: how a character sounds over a stretch of the story.
-        VerticalLayout {
-            visible: root.view == "voices";
-            PaneTitle {
-                text: "Voice phases";
-                hint: root.voice-rows.length + (root.voice-rows.length == 1 ? " phase" : " phases") + " · Ctrl+1 back to the Desk";
-            }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 8px;
-                Paragraph {
-                    text: "A voice phase is how a character speaks over a span of the story, written as a SillyTavern card. A kit carries the phases its reader may see; a translator never has to guess where a voice changes.";
-                    font-size: 12px;
-                    color: Theme.color.text-muted;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Select { width: 260px; label: root.voice-id == "" ? "A new phase for" : "Editing a phase of"; value <=> root.voice-entity; options: root.entity-options; }
-                    voice-label-field := TextField { horizontal-stretch: 1; label: "Phase label"; placeholder: "after the vote"; text <=> root.voice-label; }
-                    TextField { width: 120px; label: "Voice from"; text <=> root.voice-from; }
-                    TextField { width: 150px; label: "Voice until (optional)"; placeholder: "current"; text <=> root.voice-until; }
-                }
-                TextField { label: "Description"; placeholder: "Salt Office clerk, 30s"; text <=> root.voice-description; }
-                TextField { label: "Personality and speech"; placeholder: "Clipped. Answers with questions."; text <=> root.voice-personality; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { horizontal-stretch: 1; label: "Scenario (optional)"; text <=> root.voice-scenario; }
-                    TextField { horizontal-stretch: 1; label: "Example dialogue (optional)"; text <=> root.voice-example; }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Checkbox { label: "Fill example dialogue from the manuscript inside the phase"; checked <=> root.voice-from-prose; }
-                    Rectangle { horizontal-stretch: 1; }
-                    if root.voice-id != "": Button { text: "Stop editing"; variant: ButtonVariant.outline; clicked => { root.new-voice-phase(); } }
-                    Button { text: root.voice-id == "" ? "Add voice phase" : "Save voice phase"; enabled: root.voice-entity != "" && root.voice-label != ""; clicked => { root.save-voice-phase(); } }
-                }
-                if root.voice-error != "": Paragraph { text: root.voice-error; font-size: 12px; color: Theme.color.danger; }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            if root.voice-rows.length == 0: VerticalLayout {
-                vertical-stretch: 1;
-                alignment: center;
-                Label { text: "No voice phases yet."; horizontal-alignment: center; color: Theme.color.text-muted; }
-            }
-            if root.voice-rows.length > 0: ListView {
-                vertical-stretch: 1;
-                accessible-label: "Voice phases, " + root.voice-rows.length + " rows";
-                for row[index] in root.voice-rows: Rectangle {
-                    height: 48px;
-                    background: row.id == root.voice-id ? Theme.color.accent-subtle : voice-touch.has-hover ? Theme.color.surface-hover : transparent;
-                    accessible-role: list-item;
-                    accessible-label: row.title + ". " + row.detail;
-                    accessible-item-index: index;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: row.id == root.voice-id;
-                    accessible-action-default => { root.edit-voice-phase(row.id); }
-                    voice-touch := TouchArea { clicked => { root.edit-voice-phase(row.id); } }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                    VerticalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        alignment: center;
-                        spacing: 2px;
-                        Label { text: row.title; overflow: elide; accessible-role: none; }
-                        Label { text: row.detail; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
-                    }
-                }
-            }
-        }
-        // The Map: the plan, top-down.
-        VerticalLayout {
-            visible: root.view == "map";
-            PaneTitle {
-                text: "Map";
-                hint: root.plan-rows.length + (root.plan-rows.length == 1 ? " plan node" : " plan nodes") + " · Ctrl+1 back to the Desk";
-            }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 8px;
-                Paragraph {
-                    text: "Plan the story from the top: arcs, acts, chapters, scenes, beats. Each part covers a span of the story and can carry threads and facts. The summary is yours alone; only the synopsis may go out in a kit.";
-                    font-size: 12px;
-                    color: Theme.color.text-muted;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    plan-label-field := TextField { horizontal-stretch: 1; label: root.plan-id == "" ? "New plan node" : "Editing a plan node"; placeholder: "Act one, chapter 3, the duel"; text <=> root.plan-label; }
-                    Select { width: 240px; label: "Belongs under"; value <=> root.plan-parent; options: root.plan-parent-options; }
-                    Select {
-                        width: 140px;
-                        label: "Status";
-                        value <=> root.plan-status;
-                        options: [
-                            { value: "planned", label: "Planned" },
-                            { value: "drafted", label: "Drafted" },
-                            { value: "written", label: "Written" },
-                            { value: "cut", label: "Cut" },
-                        ];
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    TextField { width: 130px; label: "Span from"; text <=> root.plan-from; }
-                    TextField { width: 170px; label: "Span until (optional)"; placeholder: "open-ended"; text <=> root.plan-until; }
-                    TextField { horizontal-stretch: 1; label: "Synopsis a reader may see (optional)"; text <=> root.plan-synopsis; }
-                }
-                TextField { label: "Summary (yours alone, written with hindsight)"; text <=> root.plan-summary; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Select { width: 260px; label: "A thread it carries"; value <=> root.plan-thread-pick; options: root.thread-options; }
-                    VerticalLayout { alignment: end; Button { text: "Add thread"; variant: ButtonVariant.outline; enabled: root.plan-thread-pick != ""; clicked => { root.add-plan-link("thread", root.plan-thread-pick); } } }
-                    for link in root.plan-threads: VerticalLayout {
-                        alignment: end;
-                        Button {
-                            text: "" + link.label + " ×";
-                            variant: ButtonVariant.outline;
-                            accessible-label: "Remove " + link.label + " from the threads it carries";
-                            clicked => { root.remove-plan-link("thread", link.value); }
-                        }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Select { width: 260px; label: "A fact"; value <=> root.plan-fact-pick; options: root.fact-options; }
-                    VerticalLayout { alignment: end; Button { text: "Establish here"; variant: ButtonVariant.outline; enabled: root.plan-fact-pick != ""; clicked => { root.add-plan-link("establish", root.plan-fact-pick); } } }
-                    VerticalLayout { alignment: end; Button { text: "Plant here"; variant: ButtonVariant.outline; enabled: root.plan-fact-pick != ""; clicked => { root.add-plan-link("plant", root.plan-fact-pick); } } }
-                    for link in root.plan-establish: VerticalLayout {
-                        alignment: end;
-                        Button {
-                            text: "Establishes " + link.label + " ×";
-                            variant: ButtonVariant.outline;
-                            accessible-label: "Remove " + link.label + " from the facts it establishes";
-                            clicked => { root.remove-plan-link("establish", link.value); }
-                        }
-                    }
-                    for link in root.plan-plant: VerticalLayout {
-                        alignment: end;
-                        Button {
-                            text: "Plants " + link.label + " ×";
-                            variant: ButtonVariant.outline;
-                            accessible-label: "Remove " + link.label + " from the facts it plants";
-                            clicked => { root.remove-plan-link("plant", link.value); }
-                        }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    if root.plan-id != "": Button { text: "Stop editing"; variant: ButtonVariant.outline; clicked => { root.new-plan-node(); } }
-                    Button { text: root.plan-id == "" ? "Add plan node" : "Save plan node"; enabled: root.plan-label != ""; clicked => { root.save-plan-node(); } }
-                }
-                if root.plan-error != "": Paragraph { text: root.plan-error; font-size: 12px; color: Theme.color.danger; }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            if root.plan-rows.length == 0: VerticalLayout {
-                vertical-stretch: 1;
-                alignment: center;
-                Label { text: "No plan yet."; horizontal-alignment: center; color: Theme.color.text-muted; }
-            }
-            if root.plan-rows.length > 0: ListView {
-                vertical-stretch: 1;
-                accessible-label: "Plan, " + root.plan-rows.length + " nodes";
-                for row[index] in root.plan-rows: Rectangle {
-                    height: 52px;
-                    background: row.id == root.plan-id ? Theme.color.accent-subtle : plan-touch.has-hover ? Theme.color.surface-hover : transparent;
-                    accessible-role: list-item;
-                    accessible-label: row.label + ". " + row.detail + (row.summary == "" ? "" : ". " + row.summary);
-                    accessible-item-index: index;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: row.id == root.plan-id;
-                    accessible-action-default => { root.edit-plan-node(row.id); }
-                    plan-touch := TouchArea { clicked => { root.edit-plan-node(row.id); } }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                    HorizontalLayout {
-                        padding-left: 12px + row.depth * 20px;
-                        padding-right: 12px;
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 2px;
-                            Label { text: row.label; overflow: elide; accessible-role: none; }
-                            Label { text: row.detail + (row.summary == "" ? "" : " · " + row.summary); font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
-                        }
-                    }
-                }
-            }
-        }
-        // The Ledger: ideas, and the promises the story has made.
-        VerticalLayout {
-            visible: root.view == "ledger";
-            PaneTitle {
-                text: "Ledger";
-                hint: root.ledger-summary + " · Ctrl+1 back to the Desk";
-            }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 8px;
-                Paragraph {
-                    text: "Ideas wait here until they have a place in the story. Promoting one makes it a thread: a promise to the reader, open until the story pays or drops it. Ideas and notes are yours alone; no kit carries them.";
-                    font-size: 12px;
-                    color: Theme.color.text-muted;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    idea-field := TextField { horizontal-stretch: 1; label: "New idea"; placeholder: "The idea, in a line"; text <=> root.idea-title; accepted => { if (root.idea-title != "") { root.catch-idea(root.idea-title, root.idea-notes); } } }
-                    TextField { horizontal-stretch: 1; label: "Notes"; text <=> root.idea-notes; }
-                    VerticalLayout { alignment: end; Button { text: "Catch idea"; enabled: root.idea-title != ""; clicked => { root.catch-idea(root.idea-title, root.idea-notes); } } }
-                }
-                if root.ledger-error != "": Paragraph { text: root.ledger-error; font-size: 12px; color: Theme.color.danger; }
-                if root.ledger-next != "": Paragraph { text: root.ledger-next; font-size: 12px; }
-                if root.ledger-selected-status == "idea": HorizontalLayout {
-                    spacing: 8px;
-                    TextField { label: "The story raises it at (book.chapter.scene)"; text <=> root.thread-position; }
-                    TextField { label: "Overdue after this many quiet chapters"; text <=> root.thread-gap; input-type: InputType.number; }
-                    VerticalLayout { alignment: end; Button { text: "Promote to a thread"; clicked => { root.promote-thread(root.ledger-selected, root.thread-position, root.thread-gap); } } }
-                }
-                if root.ledger-selected-status == "open": HorizontalLayout {
-                    spacing: 8px;
-                    TextField { label: "The story pays it at (book.chapter.scene)"; text <=> root.thread-position; }
-                    VerticalLayout { alignment: end; Button { text: "Mark paid"; clicked => { root.pay-thread(root.ledger-selected, root.thread-position); } } }
-                    VerticalLayout { alignment: end; Button { text: "Drop"; variant: ButtonVariant.outline; clicked => { root.drop-thread(root.ledger-selected); } } }
-                }
-                if root.ledger-selected-status == "paid" || root.ledger-selected-status == "dropped": HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    Button { text: "Reopen"; variant: ButtonVariant.outline; clicked => { root.reopen-thread(root.ledger-selected); } }
-                }
-                // Editing the selected idea or thread: what it is, and who
-                // it concerns. Its status changes only with the buttons above.
-                if root.ledger-selected != "": VerticalLayout {
-                    spacing: 6px;
-                    Label { text: "Edit the selected " + (root.ledger-selected-status == "idea" ? "idea" : "thread"); font-weight: 600; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        TextField { horizontal-stretch: 1; label: "Title"; text <=> root.thread-edit-title; }
-                        TextField { horizontal-stretch: 1; label: "Notes (yours alone)"; text <=> root.thread-edit-notes; }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        if root.ledger-selected-status != "idea": TextField { label: "Opens at (book.chapter.scene)"; text <=> root.thread-edit-opened; }
-                        TextField { label: "Overdue after this many quiet chapters (empty: never)"; text <=> root.thread-edit-gap; input-type: InputType.number; }
-                        VerticalLayout { alignment: end; Checkbox { label: "The plot rests on it"; checked <=> root.thread-edit-load-bearing; } }
-                    }
-                    if root.thread-edit-entities.length > 0: Label { text: "Who it concerns"; font-size: 12px; color: Theme.color.text-muted; }
-                    if root.thread-edit-entities.length > 0: HorizontalLayout {
-                        spacing: 12px;
-                        for entity in root.thread-edit-entities: Checkbox {
-                            label: entity.name;
-                            checked: entity.on;
-                            toggled(on) => { root.toggle-thread-entity(entity.id, on); }
-                        }
-                    }
-                    HorizontalLayout {
-                        alignment: end;
-                        Button { text: "Save changes"; enabled: root.thread-edit-title != ""; clicked => { root.save-thread-edit(); } }
-                    }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            if root.ledger-rows.length == 0: VerticalLayout {
-                vertical-stretch: 1;
-                alignment: center;
-                Label { text: "No ideas or threads yet."; horizontal-alignment: center; color: Theme.color.text-muted; }
-            }
-            if root.ledger-rows.length > 0: ListView {
-                vertical-stretch: 1;
-                accessible-label: "Ideas and threads, " + root.ledger-rows.length + " rows";
-                for row[index] in root.ledger-rows: Rectangle {
-                    height: 58px;
-                    background: row.id == root.ledger-selected ? Theme.color.accent-subtle : lg-touch.has-hover ? Theme.color.surface-hover : transparent;
-                    accessible-role: list-item;
-                    accessible-label: row.state + ". " + row.title + ". " + row.where + (row.attention == "" ? "" : ". " + row.attention);
-                    accessible-item-index: index;
-                    accessible-item-selectable: true;
-                    accessible-item-selected: row.id == root.ledger-selected;
-                    accessible-action-default => { root.select-thread(row.id); }
-                    lg-touch := TouchArea { clicked => { root.select-thread(row.id); } }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; opacity: 0.6; }
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        spacing: 10px;
-                        Label { width: 70px; text: row.state; font-size: 11px; font-weight: 600; color: row.overdue ? Theme.color.warning : row.status == "open" ? Theme.color.accent : Theme.color.text-muted; vertical-alignment: center; accessible-role: none; }
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            alignment: center;
-                            spacing: 2px;
-                            Label { text: row.title; overflow: elide; accessible-role: none; }
-                            Label { text: row.where + (row.notes == "" ? "" : " · " + row.notes); font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
-                            if row.attention != "": Label { text: row.attention; font-size: 10px; color: Theme.color.warning; overflow: elide; accessible-role: none; }
-                        }
-                    }
-                }
-            }
-        }
-        // Assist: ask, critique, extract. Nothing is sent before it is
-        // previewed, and nothing a model returns reaches the manuscript.
-        VerticalLayout {
-            visible: root.view == "assist";
-            PaneTitle {
-                text: "Assist";
-                hint: "Ctrl+Shift+A · Ctrl+1 back to the Desk";
-            }
-            assist-keys := FocusScope { height: 0px; }
-            ScrollView {
-                vertical-stretch: 1;
-                VerticalLayout {
-                    alignment: start;
-                    padding: 12px;
-                    spacing: 8px;
-                    Paragraph {
-                        text: "Ask a model about the canon, have it critique the scene on the Desk, or have it suggest facts from that scene. You see every item that would be sent, and to whom, before anything is sent. What comes back stays here until you keep it in the notebook or accept a suggested fact; it never reaches the manuscript.";
-                        font-size: 12px;
-                        color: Theme.color.text-muted;
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Button { text: "Ask a question"; variant: root.assist-operation == "ask" ? ButtonVariant.primary : ButtonVariant.outline; clicked => { root.assist-operation = "ask"; } }
-                        Button { text: "Critique the scene"; variant: root.assist-operation == "critique" ? ButtonVariant.primary : ButtonVariant.outline; clicked => { root.assist-operation = "critique"; } }
-                        Button { text: "Suggest facts from the scene"; variant: root.assist-operation == "extract" ? ButtonVariant.primary : ButtonVariant.outline; clicked => { root.assist-operation = "extract"; } }
-                    }
-                    if root.assist-operation == "ask": HorizontalLayout {
-                        spacing: 8px;
-                        assist-question-field := TextField {
-                            horizontal-stretch: 1;
-                            label: "Question";
-                            placeholder: "What does the canon say about...";
-                            text <=> root.assist-question;
-                            accepted => { root.assist-preview(root.assist-operation, root.assist-question, root.assist-at); }
-                        }
-                        TextField { label: "As of (book.chapter.scene)"; text <=> root.assist-at; }
-                    }
-                    if root.assist-operation != "ask": Label { text: root.assist-scene-label; }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-                        Button { text: "Preview what would be sent"; enabled: !root.assist-sending; clicked => { root.assist-preview(root.assist-operation, root.assist-question, root.assist-at); } }
-                        Button { text: "Send"; enabled: root.assist-previewed && !root.assist-sending; clicked => { root.assist-send(); } }
-                        if root.assist-sending: Button { text: "Cancel"; variant: ButtonVariant.outline; clicked => { root.assist-cancel(); } }
-                    }
-                    if root.assist-error != "": Paragraph { text: root.assist-error; font-size: 12px; color: Theme.color.danger; }
-                    if root.assist-next != "": Paragraph { text: root.assist-next; font-size: 12px; }
-                    if root.assist-previewed: VerticalLayout {
-                        spacing: 4px;
-                        Label { text: "Would be sent to " + root.assist-config; font-weight: 600; }
-                        for item in root.assist-items: Paragraph { text: item; font-size: 12px; }
-                        Label { text: root.assist-estimate; font-size: 12px; color: Theme.color.text-muted; }
-                        TextArea { label: "The messages, exactly"; text: root.assist-messages; read-only: true; rows: 8; }
-                    }
-                    if root.assist-sending: Label { text: "Waiting for the model. You can keep writing; Cancel stops it."; color: Theme.color.text-muted; }
-                    if root.assist-answered: VerticalLayout {
-                        spacing: 6px;
-                        TextArea { label: "What came back (scratch: edit it before keeping)"; text <=> root.assist-response; rows: 8; }
-                        HorizontalLayout {
-                            alignment: end;
-                            Button { text: root.assist-kept ? "Kept in the notebook" : "Keep in the notebook"; enabled: !root.assist-kept && root.assist-response != "" && root.assist-can-keep; clicked => { root.assist-keep(root.assist-response); } }
-                        }
-                        for suggestion in root.assist-suggestions: HorizontalLayout {
-                            spacing: 8px;
-                            Paragraph { horizontal-stretch: 1; text: suggestion.text; font-size: 12px; }
-                            Button { text: suggestion.accepted ? "Accepted" : "Accept as proposed"; enabled: suggestion.acceptable && !suggestion.accepted; clicked => { root.assist-accept(suggestion.index); } }
-                        }
-                    }
-                }
-            }
-        }
-        // An action chosen from the palette: its form and what it returned.
-        VerticalLayout {
-            visible: root.view == "action";
-            PaneTitle {
-                text: root.action-title;
-                hint: root.action-name + " · Ctrl+1 back to the Desk";
-            }
-            VerticalLayout {
-                vertical-stretch: 0;
-                alignment: start;
-                padding: 12px;
-                spacing: 8px;
-                Paragraph { text: root.action-description; font-size: 12px; color: Theme.color.text-muted; }
-                for field[index] in root.action-fields: TextField {
-                    label: field.name + (field.required ? " (required)" : "");
-                    helper-text: field.help;
-                    text: field.value;
-                    edited(text) => { root.action-field-edited(index, text); }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    Button { text: "Close"; variant: ButtonVariant.outline; clicked => { root.close-action(); } }
-                    if root.action-writes: Button { text: "Preview"; variant: ButtonVariant.outline; clicked => { root.submit-action(true); } }
-                    Button { text: root.action-writes ? "Run" : "Run again"; visible: root.action-writes || root.action-fields.length > 0 || root.action-ran; clicked => { root.submit-action(false); } }
-                }
-                if root.action-error != "": Paragraph { text: root.action-error; font-size: 12px; color: Theme.color.danger; }
-                if root.action-next != "": Paragraph { text: root.action-next; font-size: 12px; }
-            }
-            if root.action-ran && root.action-error == "": VerticalLayout {
-                vertical-stretch: 1;
-                Rectangle { height: 1px; background: Theme.color.border; }
-                PaneTitle { text: "Result"; }
-                ProseEditor {
-                    label: "Result of " + root.action-title;
-                    read-only: true;
-                    font-size: 12px;
-                    content-padding: 10px;
-                    measure: 4000px;
-                    text: root.action-result;
-                }
-            }
-            if !(root.action-ran && root.action-error == ""): Rectangle { vertical-stretch: 1; }
-        }
-        // The Desk.
-        VerticalLayout {
-            visible: root.view == "desk";
-            PaneTitle {
-                text: root.active-scene == "" ? "Desk" : root.active-title == "" ? "Untitled" : root.active-title;
-                hint: root.active-scene == "" ? "Choose a scene to write" : "Ctrl+S save";
-            }
-            if root.pending-close != "": Rectangle {
-                height: 64px;
-                background: Theme.color.surface-raised;
-                accessible-role: groupbox;
-                accessible-label: "This scene has unsaved changes. Save them before closing?";
-                Rectangle { x: 0; width: 3px; height: parent.height; background: Theme.color.danger; }
-                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
-                HorizontalLayout {
-                    padding: 8px;
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 10px;
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 2px;
-                        Label { text: "This scene has unsaved changes."; font-size: 12px; font-weight: 600; }
-                        Label {
-                            text: root.pending-close == "window" ? "Save them before Byron closes?" : "Save them before the project closes?";
-                            font-size: 11px;
-                            color: Theme.color.text-muted;
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Button { text: "Keep editing"; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.resolve-close("keep"); } }
-                            Button { text: "Discard and close"; variant: ButtonVariant.danger; size: ControlSize.sm; clicked => { root.resolve-close("discard"); } }
-                            Button { text: "Save and close"; size: ControlSize.sm; clicked => { root.resolve-close("save"); } }
-                        }
-                    }
-                }
-            }
-            if root.pending-navigation: Notice {
-                message: "This scene has unsaved changes.";
-                detail: "Switching to “" + root.pending-title + "” without saving discards them.";
-                primary: "Discard and switch";
-                secondary: "Keep editing";
-                danger: true;
-                primary-clicked => { root.confirm-navigation(); }
-                secondary-clicked => { root.cancel-navigation(); }
-            }
-            if root.desk-state == DeskState.error: Notice {
-                message: "The scene was not saved. Your text is kept.";
-                detail: root.save-error;
-                primary: "Try again";
-                secondary: "Dismiss";
-                danger: true;
-                primary-clicked => { root.save(); }
-                secondary-clicked => { root.dismiss-save-error(); }
-            }
-            if root.recovery-offered: Notice {
-                message: "An unsaved draft of this scene was recovered.";
-                detail: root.recovery-detail;
-                primary: "Restore draft";
-                secondary: "Discard draft";
-                primary-clicked => { root.restore-recovery(); }
-                secondary-clicked => { root.discard-recovery(); }
-            }
-            for waiting in root.drafts-waiting: Notice {
-                message: "An unsaved draft of " + waiting.title + " was recovered.";
-                detail: "Open the scene to restore or discard it.";
-                primary: "Open " + waiting.title;
-                primary-clicked => { root.select-scene(waiting.id); }
-            }
-            if root.journal-error != "": Notice {
-                message: "Draft recovery is unavailable. You can keep writing and saving.";
-                detail: root.journal-error;
-            }
-            // B-17: what the plan says about this scene, above the text.
-            if root.active-scene != "": Rectangle {
-                background: Theme.color.surface-raised;
-                accessible-role: groupbox;
-                accessible-label: "Plan context: " + (root.plan-context.length == 0 ? "no plan node covers this scene yet" : root.plan-context[0]);
-                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
-                VerticalLayout {
-                    padding: 6px;
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 2px;
-                    Label { text: "Plan context"; font-size: 11px; font-weight: 600; color: Theme.color.text-muted; accessible-role: none; }
-                    if root.plan-context.length == 0: Label { text: "No plan node covers this scene yet. Ctrl+8 opens the Map."; font-size: 11px; color: Theme.color.text-muted; accessible-role: none; }
-                    for line in root.plan-context: Label { text: line; font-size: 11px; overflow: elide; accessible-role: none; }
-                }
-            }
-            HorizontalLayout {
-                vertical-stretch: 1;
-                editor := ProseEditor {
-                    vertical-stretch: 1;
-                    visible: root.active-scene != "";
-                    label: "Scene text";
-                    placeholder: "Write the scene";
-                    decorations: root.scene-marks;
-                    // Markers are hidden while the text is unsaved (their
-                    // offsets are into the saved text); early names are
-                    // found in the draft itself, so they always show.
-                    show-decorations: true;
-                    edited(text) => { root.draft-edited(text); }
-                // B-14: what is true and known here, for whom the scene
-                // mentions; B-15: names used before the reader learns them.
-                if root.active-scene != "": Rectangle {
-                    width: 260px;
-                    background: Theme.color.surface-raised;
-                    accessible-role: groupbox;
-                    accessible-label: "At " + root.here-at;
-                    Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.color.border; }
-                    Flickable {
-                        content-height: here-layout.preferred-height;
-                        here-layout := VerticalLayout {
-                            alignment: start;
-                            padding: 10px;
-                            spacing: 6px;
-                            Label { text: "At " + root.here-at; font-size: 11px; font-weight: 600; color: Theme.color.text-muted; accessible-role: none; }
-                            if root.early-names.length > 0: Label { text: "Names too early"; font-size: 11px; font-weight: 600; color: Theme.color.danger; accessible-role: none; }
-                            for line in root.early-names: Paragraph { text: line; font-size: 11px; color: Theme.color.danger; }
-                            if root.early-names.length == 0 && root.here-rows.length > 0: Label { text: "No early names in this scene"; font-size: 11px; color: Theme.color.text-muted; accessible-role: none; }
-                            if root.here-rows.length == 0: Paragraph { text: "Nobody in the canon is mentioned in this scene yet."; font-size: 11px; color: Theme.color.text-muted; }
-                            for row in root.here-rows: VerticalLayout {
-                                spacing: 2px;
-                                Label { text: row.name; font-size: 12px; font-weight: 600; accessible-role: none; }
-                                if row.known != "": Paragraph { text: row.known; font-size: 11px; color: Theme.color.text-muted; }
-                                if row.facts != "": Paragraph { text: row.facts; font-size: 11px; }
-                                if row.voice != "": Paragraph { text: "Voice: " + row.voice; font-size: 11px; color: Theme.color.text-muted; }
-                                if row.later != "" && root.here-show-later: Paragraph { text: row.later; font-size: 11px; color: Theme.color.text-muted; opacity: 0.7; }
-                            }
-                            if root.here-rows.length > 0: Button {
-                                text: root.here-show-later ? "Hide what comes later" : "Show what comes later";
-                                variant: ButtonVariant.ghost;
-                                size: ControlSize.sm;
-                                clicked => { root.here-show-later = !root.here-show-later; }
-                            }
-                        }
-                    }
-                }
-            }
-            }
-            // Markers that lost their words wait here until they are given
-            // a new selection or let go.
-            for waiting in root.waiting-markers: Notice {
-                message: "A marker's words were rewritten. Select where it belongs now.";
-                detail: waiting.summary;
-                primary: "Attach to the selection";
-                secondary: "Let it go";
-                primary-clicked => { root.reattach-to-editor-selection(waiting.proposal); }
-                secondary-clicked => { root.reject-marker(waiting.proposal); }
-            }
-            if root.active-scene != "": VerticalLayout {
-                vertical-stretch: 0;
-                Rectangle { height: 1px; background: Theme.color.border; }
-                HorizontalLayout {
-                    padding: 8px;
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 8px;
-                    Select {
-                        width: 190px;
-                        label: "Mark the selection as";
-                        value <=> root.marker-kind;
-                        options: [
-                            { value: "foreshadow", label: "Foreshadowing", enabled: true },
-                            { value: "payoff", label: "Payoff", enabled: true },
-                            { value: "motif", label: "Motif", enabled: true },
-                            { value: "wordplay", label: "Wordplay", enabled: true },
-                            { value: "meaningful_name", label: "Meaningful name", enabled: true },
-                            { value: "load_bearing", label: "Load-bearing", enabled: true },
-                            { value: "note", label: "Note", enabled: true },
-                        ];
-                    }
-                    TextField { horizontal-stretch: 1; label: "Why (your note)"; text <=> root.marker-note; }
-                    Select { width: 190px; label: "For the thread"; value <=> root.marker-thread; options: root.marker-thread-options; }
-                    Select { width: 220px; label: "Resting on the fact"; value <=> root.marker-fact; options: root.marker-fact-options; }
-                    VerticalLayout {
-                        alignment: end;
-                        Button {
-                            text: "Mark selection";
-                            variant: ButtonVariant.outline;
-                            enabled: editor.has-selection;
-                            clicked => { root.mark-editor-selection(); }
-                        }
-                    }
-                }
-                if root.marker-error != "": HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    padding-bottom: 8px;
-                    spacing: 8px;
-                    Paragraph { text: root.marker-error + " " + root.marker-next; font-size: 12px; color: Theme.color.danger; }
-                }
-            }
-            Rectangle { height: 1px; background: Theme.color.border; }
-            HorizontalLayout {
-                padding: 8px;
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 10px;
-                Label {
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                    font-size: 11px;
-                    color: root.desk-state == DeskState.error ? Theme.color.danger : Theme.color.text-muted;
-                    text: root.active-scene == "" ? "" : root.desk-state == DeskState.clean ? "All changes saved" : root.desk-state == DeskState.dirty ? "Unsaved changes" : "Save failed";
-                }
-                Button {
-                    text: "Save";
-                    size: ControlSize.sm;
-                    enabled: root.active-scene != "" && root.desk-state != DeskState.clean;
-                    clicked => { root.save(); }
-                }
-            }
-        }
-        }
-    }
-    }
-}
+        workspace-keys := FocusScope { width: 0px; height: 0px; }
 
-
-/// Story Lines in a window of its own (B-49), to put on a second screen
-/// while the Desk stays on the first. It shows what the main window's
-/// Story Lines shows; a selection made in either is the other's too.
-export component MapWindow inherits Window {
-    title: "Byron — Story Lines";
-    preferred-width: 1000px;
-    preferred-height: 620px;
-    background: Theme.color.surface;
-    in property <[string]> columns;
-    in property <[MapThread]> threads;
-    in property <[MapSpan]> spans;
-    in property <[MapBeat]> beats;
-    in property <[MapSharedScene]> shared;
-    in property <string> summary;
-    in-out property <string> selected;
-    in-out property <string> selected-thread;
-    callback selection-changed(id: string);
-    callback return-to-main();
-    /// Open the scene an item is in, on the Desk in the main window.
-    callback open-item(id: string);
-    public function focus-map() { lines-map.focus-map(); }
-    VerticalLayout {
-        Rectangle {
-            height: 40px;
-            background: Theme.color.surface-raised;
-            HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 10px;
-                Label { horizontal-stretch: 1; text: "Story Lines · " + root.summary; vertical-alignment: center; overflow: elide; }
-                VerticalLayout { alignment: center; Button { text: "Open on the Desk"; variant: ButtonVariant.outline; size: ControlSize.sm; enabled: root.selected != ""; clicked => { root.open-item(root.selected); } } }
-                VerticalLayout { alignment: center; Button { text: "Back to the main window"; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.return-to-main(); } } }
-            }
+        // Screen-reader announcements (preserves every NVDA assertion!)
+        Announcement { text: root.announce; }
+        Announcement {
+            text: !root.project-open ? ""
+                : root.view == "dashboard" ? "Series overview"
+                : root.view == "desk" ? "Desk"
+                : root.view == "checkpoints" ? "Checkpoints"
+                : root.view == "kits" ? "Kits and publishing"
+                : root.view == "canon" ? "Canon"
+                : root.view == "returns" ? "Translator returns"
+                : root.view == "ledger" ? "Ledger, " + root.ledger-summary
+                : root.view == "check" ? "Continuity check, " + root.check-summary
+                : root.view == "lines" ? "Story Lines, " + root.lines-summary
+                : root.view == "settings" ? "Settings"
+                : root.view == "voices" ? "Voice phases, " + root.voice-rows.length
+                : root.view == "map" ? "Map, " + root.plan-rows.length + (root.plan-rows.length == 1 ? " plan node" : " plan nodes")
+                : root.view == "notebook" ? "Notebook, " + root.notebook-notes.length + (root.notebook-notes.length == 1 ? " note" : " notes")
+                : root.view == "assist" ? "Assist"
+                : root.view == "action" ? root.action-title
+                : "";
         }
-        Flickable {
-            vertical-stretch: 1;
-            content-width: max(self.width, lines-map.content-width);
-            content-height: max(self.height, lines-map.content-height);
-            lines-map := ThreadMap {
-                width: max(parent.width, self.content-width);
-                height: max(parent.height, self.content-height);
-                label: "Story Lines";
-                columns: root.columns;
-                threads: root.threads;
-                spans: root.spans;
-                beats: root.beats;
-                shared-scenes: root.shared;
-                selected <=> root.selected;
-                selected-thread <=> root.selected-thread;
-                selected-changed(id) => { root.selection-changed(id); }
-                activated(id) => { root.open-item(id); }
-            }
+        Announcement {
+            text: root.active-scene != "" && root.desk-state == DeskState.error ? "Not saved. " + root.save-error : "";
+        }
+
+        // 1. Launcher (no project open)
+        if !root.project-open: LauncherView {
+            width: 100%;
+            height: 100%;
+            launcher-path <=> root.launcher-path;
+            launcher-title <=> root.launcher-title;
+            launcher-kind <=> root.launcher-kind;
+            launcher-error: root.launcher-error;
+            recent-projects: root.recent-projects;
+            browse-folder => { root.browse-folder(); }
+            open-project(p) => { root.open-project(p); }
+            create-project(p, t, k) => { root.create-project(p, t, k); }
+        }
+
+        // 2. Open Project Workspace Views
+        // Note: DeskView stays mounted (visibility toggled) so ProseEditor preserves
+        // undo history, selection, and IME composition across view switches!
+        desk-view := DeskView {
+            visible: root.project-open && root.view == "desk";
+            width: 100%;
+            height: 100%;
+            scenes: root.scenes;
+            active-scene: root.active-scene;
+            active-title: root.active-title;
+            active-position: root.active-position;
+            new-scene-title <=> root.new-scene-title;
+            new-scene-book <=> root.new-scene-book;
+            new-scene-chapter <=> root.new-scene-chapter;
+            new-scene-number <=> root.new-scene-number;
+            scene-error: root.scene-error;
+            desk-state: root.desk-state;
+            save-error: root.save-error;
+            draft-words: root.draft-words;
+            pending-title: root.pending-title;
+            pending-navigation: root.pending-navigation;
+            pending-close: root.pending-close;
+            recovery-offered: root.recovery-offered;
+            recovery-detail: root.recovery-detail;
+            journal-error: root.journal-error;
+            drafts-waiting: root.drafts-waiting;
+            editor-font-size: root.editor-font-size;
+            plan-context: root.plan-context;
+            plan-context-rows: root.plan-context-rows;
+            plan-establish-labels: root.plan-establish-labels;
+            plan-plant-labels: root.plan-plant-labels;
+            plan-thread-labels: root.plan-thread-labels;
+            scene-marks: root.scene-marks;
+            waiting-markers: root.waiting-markers;
+            scene-markers: root.scene-markers;
+            marker-error: root.marker-error;
+            marker-next: root.marker-next;
+            marker-kind <=> root.marker-kind;
+            marker-note <=> root.marker-note;
+            marker-thread <=> root.marker-thread;
+            marker-fact <=> root.marker-fact;
+            marker-thread-options: root.marker-thread-options;
+            marker-fact-options: root.marker-fact-options;
+            here-at: root.here-at;
+            here-rows: root.here-rows;
+            early-names: root.early-names;
+            here-show-later <=> root.here-show-later;
+            alias-offer: root.alias-offer;
+            early-name-offer: root.early-name-offer;
+            notes: root.note-rows;
+
+            select-scene(id) => { root.select-scene(id); }
+            create-scene(t, c, n) => { root.create-scene(t, c, n); }
+            new-chapter => { root.new-chapter(); }
+            finish-chapter => { root.finish-chapter(); }
+            draft-edited(t) => { root.draft-edited(t); }
+            caret-moved(off) => { root.caret-moved(off); }
+            save => { root.save(); }
+            confirm-navigation => { root.confirm-navigation(); }
+            cancel-navigation => { root.cancel-navigation(); }
+            resolve-close(c) => { root.resolve-close(c); }
+            restore-recovery => { root.restore-recovery(); }
+            discard-recovery => { root.discard-recovery(); }
+            discard-waiting-draft(id) => { root.discard-waiting-draft(id); }
+            dismiss-save-error => { root.dismiss-save-error(); }
+            save-quick-intention(t) => { root.save-quick-intention(t); }
+            open-map => { root.navigate-view("map"); }
+            mark-selection(a, c, k, n) => { root.mark-selection(a, c, k, n); }
+            reattach-marker(p, a, c) => { root.reattach-marker(p, a, c); }
+            reject-marker(p) => { root.reject-marker(p); }
+            delete-marker(id) => { root.delete-marker(id); }
+            open-queue-waiting => { root.queue-tab = "waiting"; root.navigate-view("check"); }
+            accept-alias-offer(n, eid) => { root.accept-alias-offer(n, eid); }
+            ignore-alias-offer(n) => { root.ignore-alias-offer(n); }
+            apply-early-name-fix(s, e, r) => { root.apply-early-name-fix(s, e, r); }
+            open-alias-in-canon(eid) => { root.open-alias-in-canon(eid); }
+            submit-quick-note(b) => { root.jot-note(b); }
+            delete-note(id) => { root.delete-note(id); }
+        }
+
+        if root.project-open && root.view == "dashboard": DashboardView {
+            width: 100%;
+            height: 100%;
+            project-title: root.project-title;
+            project-kind: root.project-kind;
+            project-path: root.project-path;
+            summary: root.dashboard;
+            drafts-waiting: root.drafts-waiting;
+            continue-desk => { root.navigate-view("desk"); }
+            new-chapter => { root.new-chapter(); }
+            open-view(v) => { root.navigate-view(v); }
+            open-queue-tab(tab) => { root.queue-tab = tab; root.navigate-view("check"); }
+            open-scene(id) => { root.select-scene(id); }
+            discard-waiting-draft(id) => { root.discard-waiting-draft(id); }
+            record-quick-checkpoint => { root.record-quick-checkpoint(); }
+        }
+
+        lines-view := StoryLinesView {
+            visible: root.project-open && root.view == "lines";
+            width: 100%;
+            height: 100%;
+            columns: root.lines-columns;
+            column-titles: root.lines-column-titles;
+            bands: root.lines-bands;
+            threads: root.lines-threads;
+            spans: root.lines-spans;
+            beats: root.lines-beats;
+            shared-scenes: root.lines-shared;
+            notes: root.lines-notes;
+            writing-position: root.lines-writing-position;
+            writing-position-label: root.lines-writing-position-label;
+            kit-bound: root.lines-kit-bound;
+            kit-bound-label: root.lines-kit-bound-label;
+            kit-after-label: root.lines-kit-after-label;
+            summary: root.lines-summary;
+            thread-rows: root.lines-thread-rows;
+            unplaced-ideas: root.lines-unplaced-ideas;
+            scope-mode <=> root.lines-scope-mode;
+            reader-scope-label: root.lines-reader-scope-label;
+            translator-scope-label: root.lines-translator-scope-label;
+            lines-table <=> root.lines-table;
+            lines-window-open: root.lines-window-open;
+            selected <=> root.lines-selected;
+            selected-thread <=> root.lines-selected-thread;
+            inspector-kicker: root.lines-inspector-kicker;
+            inspector-title: root.lines-inspector-title;
+            inspector-subtitle: root.lines-inspector-subtitle;
+            inspector-cards: root.lines-inspector-cards;
+            inspector-notebook: root.lines-inspector-notebook;
+            inspector-checker-title: root.lines-inspector-checker-title;
+            inspector-checker-body: root.lines-inspector-checker-body;
+            inspector-checker-tone: root.lines-inspector-checker-tone;
+            selection-changed(id) => { root.lines-selection-changed(id); }
+            thread-selected(id) => { root.lines-thread-selected(id); }
+            open-item(id) => { root.open-line-item(id); }
+            move-to-window => { root.move-lines-to-window(); }
+            new-thread => { root.navigate-view("ledger"); }
+            add-beat => { root.navigate-view("map"); }
+            extend-thread => { root.navigate-view("ledger"); }
+            scope-changed(m) => { root.lines-scope-changed(m); }
+            arrange-changed(m) => { root.lines-arrange-changed(m); }
+            filters-changed(sp, so) => { root.lines-filters-changed(sp, so); }
+            place-idea-at(id, col) => { root.lines-place-idea(id, col); }
+        }
+
+        if root.project-open && root.view == "canon": CanonView {
+            width: 100%;
+            height: 100%;
+            canon-mode <=> root.canon-mode;
+            canon-tab <=> root.canon-tab;
+            entity-options: root.entity-options;
+            entity-cards: root.entity-cards;
+            entity-name <=> root.entity-name;
+            entity-kind <=> root.entity-kind;
+            entity-edit-id <=> root.entity-edit-id;
+            entity-edit-name <=> root.entity-edit-name;
+            entity-edit-kind <=> root.entity-edit-kind;
+            entity-edit-notes <=> root.entity-edit-notes;
+            namesake-name: root.namesake-name;
+            namesake-kind: root.namesake-kind;
+            canon-error: root.canon-error;
+            facts: root.facts;
+            fact-id <=> root.fact-id;
+            fact-subject <=> root.fact-subject;
+            fact-predicate <=> root.fact-predicate;
+            fact-object <=> root.fact-object;
+            fact-object-kind <=> root.fact-object-kind;
+            fact-object-entity <=> root.fact-object-entity;
+            fact-from <=> root.fact-from;
+            fact-until <=> root.fact-until;
+            fact-revealed <=> root.fact-revealed;
+            fact-when <=> root.fact-when;
+            fact-confidence <=> root.fact-confidence;
+            fact-knowers: root.fact-knowers;
+            fact-knower-pick <=> root.fact-knower-pick;
+            fact-note <=> root.fact-note;
+            fact-source <=> root.fact-source;
+            alias-entity <=> root.alias-entity;
+            alias-name <=> root.alias-name;
+            alias-from <=> root.alias-from;
+            alias-until <=> root.alias-until;
+            alias-register <=> root.alias-register;
+            alias-lines: root.alias-lines;
+            alias-rows: root.alias-rows;
+            names-error: root.names-error;
+            preview-position <=> root.preview-position;
+            previewed-at: root.previewed-at;
+            preview-entities: root.preview-entities;
+            preview-facts: root.preview-facts;
+            preview-entity-chips: root.preview-entity-chips;
+            preview-fact-rows: root.preview-fact-rows;
+            scrubber-positions: root.scrubber-positions;
+            scrubber-index <=> root.scrubber-index;
+            scrubber-range-label: root.scrubber-range-label;
+            is-fix-it: root.is-fix-it;
+            reference-title: root.reference-title;
+            fork-path <=> root.fork-path;
+            fork-title <=> root.fork-title;
+            divergence-loaded: root.divergence-loaded;
+            divergences: root.divergences;
+            divergence-error: root.divergence-error;
+            divergence-fact <=> root.divergence-fact;
+            divergence-reason <=> root.divergence-reason;
+            backfill-status: root.backfill-status;
+
+            add-entity(n, k) => { root.add-entity(n, k); }
+            add-namesake(n, k) => { root.add-namesake(n, k); }
+            dismiss-namesake => { root.dismiss-namesake(); }
+            load-entity(id) => { root.load-entity(id); }
+            save-entity-edit => { root.save-entity-edit(); }
+            delete-entity(id) => { root.delete-entity(id); }
+            add-fact-knower(id) => { root.add-fact-knower(id); }
+            remove-fact-knower(id) => { root.remove-fact-knower(id); }
+            new-fact => { root.new-fact(); }
+            save-fact => { root.save-fact(); }
+            edit-fact(id) => { root.edit-fact(id); }
+            delete-fact(id) => { root.delete-fact(id); }
+            mark-fact-authored(id) => { root.mark-fact-authored(id); }
+            record-alias(e, n, f, r) => { root.record-alias(e, n, f, r); }
+            load-alias(idx) => { root.load-alias(idx); }
+            delete-alias(idx) => { root.delete-alias(idx); }
+            preview-reader(pos) => { root.preview-reader(pos); }
+            scrub-position(idx) => { root.scrub-position(idx); }
+            open-bound-in-kits(pos) => { root.open-bound-in-kits(pos); }
+            browse-fork-path => { root.browse-into("fork-path"); }
+            fork-project(p, t) => { root.fork-project(p, t); }
+            compare-divergences => { root.compare-divergences(); }
+            decide-divergence(fid, i, r) => { root.decide-divergence(fid, i, r); }
+            run-backfill-plan => { root.run-backfill-plan(); }
+            run-backfill-step(s, m) => { root.run-backfill-step(s, m); }
+        }
+
+        ledger-view := LedgerView {
+            visible: root.project-open && root.view == "ledger";
+            width: 100%;
+            height: 100%;
+            ledger-rows: root.ledger-rows;
+            ledger-summary: root.ledger-summary;
+            ledger-error: root.ledger-error;
+            ledger-next: root.ledger-next;
+            idea-title <=> root.idea-title;
+            idea-notes <=> root.idea-notes;
+            ledger-selected <=> root.ledger-selected;
+            ledger-selected-status: root.ledger-selected-status;
+            thread-position <=> root.thread-position;
+            thread-gap <=> root.thread-gap;
+            thread-edit-title <=> root.thread-edit-title;
+            thread-edit-notes <=> root.thread-edit-notes;
+            thread-edit-opened <=> root.thread-edit-opened;
+            thread-edit-gap <=> root.thread-edit-gap;
+            thread-edit-load-bearing <=> root.thread-edit-load-bearing;
+            thread-edit-entities: root.thread-edit-entities;
+            orphan-markers: root.orphan-markers;
+            thread-options: root.thread-options;
+
+            catch-idea(t, n) => { root.catch-idea(t, n); }
+            promote-thread(id, o, g) => { root.promote-thread(id, o, g); }
+            pay-thread(id, p) => { root.pay-thread(id, p); }
+            drop-thread(id) => { root.drop-thread(id); }
+            reopen-thread(id) => { root.reopen-thread(id); }
+            select-thread(id) => { root.select-thread(id); }
+            toggle-thread-entity(id, on) => { root.toggle-thread-entity(id, on); }
+            save-thread-edit => { root.save-thread-edit(); }
+            link-orphan-marker(mid, tid) => { root.link-orphan-marker(mid, tid); }
+        }
+
+        map-view := MapView {
+            visible: root.project-open && root.view == "map";
+            width: 100%;
+            height: 100%;
+            plan-rows: root.plan-rows;
+            plan-error: root.plan-error;
+            plan-parent-options: root.plan-parent-options;
+            thread-options: root.thread-options;
+            fact-options: root.fact-options;
+            plan-id <=> root.plan-id;
+            plan-label <=> root.plan-label;
+            plan-parent <=> root.plan-parent;
+            plan-from <=> root.plan-from;
+            plan-until <=> root.plan-until;
+            plan-status <=> root.plan-status;
+            plan-summary <=> root.plan-summary;
+            plan-synopsis <=> root.plan-synopsis;
+            plan-threads: root.plan-threads;
+            plan-establish: root.plan-establish;
+            plan-plant: root.plan-plant;
+            plan-thread-pick <=> root.plan-thread-pick;
+            plan-fact-pick <=> root.plan-fact-pick;
+
+            add-plan-link(k, id) => { root.add-plan-link(k, id); }
+            remove-plan-link(k, id) => { root.remove-plan-link(k, id); }
+            save-plan-node => { root.save-plan-node(); }
+            edit-plan-node(id) => { root.edit-plan-node(id); }
+            new-plan-node => { root.new-plan-node(); }
+            delete-plan-node(id) => { root.delete-plan-node(id); }
+            open-plan-on-desk(id) => { root.open-plan-on-desk(id); }
+            expand-plan-node(id) => { root.expand-plan-node(id); }
+            collapse-plan-node(id) => { root.collapse-plan-node(id); }
+            synopsise-plan-node(id) => { root.synopsise-plan-node(id); }
+            apply-template(t, ch) => { root.apply-plan-template(t, ch); }
+        }
+
+        queue-view := QueueView {
+            visible: root.project-open && (root.view == "check" || root.view == "returns");
+            width: 100%;
+            height: 100%;
+            active-tab <=> root.queue-tab;
+            queue-items: root.queue-items;
+            queue-total: root.queue-total;
+            findings: root.findings;
+            check-ran: root.check-ran;
+            check-summary: root.check-summary;
+            check-error: root.check-error;
+            checker-rules: root.checker-rules;
+            all-waiting-markers: root.all-waiting-markers;
+            return-notes: root.return-notes;
+            return-pending: root.return-pending;
+            returns-path <=> root.returns-path;
+            return-selected <=> root.return-selected;
+            returns-message: root.returns-message;
+            returns-error: root.returns-error;
+
+            run-check => { root.run-check(); }
+            apply-finding-fix(id) => { root.apply-finding-fix(id); }
+            open-position(p) => { root.open-position(p); }
+            toggle-checker-rule(rid, en) => { root.toggle-checker-rule(rid, en); }
+            open-scene(sid) => { root.select-scene(sid); }
+            reject-marker(p) => { root.reject-marker(p); }
+            browse-returns => { root.browse-returns(); }
+            import-returns(p) => { root.import-returns(p); }
+            decide-return(id, r) => { root.decide-return(id, r); }
+            act-on-queue(k, id, a) => { root.act-on-queue(k, id, a); }
+        }
+
+        voices-view := VoicesView {
+            visible: root.project-open && root.view == "voices";
+            width: 100%;
+            height: 100%;
+            voice-rows: root.voice-rows;
+            entity-options: root.entity-options;
+            card-target-options: root.card-target-options;
+            voice-error: root.voice-error;
+            voice-id <=> root.voice-id;
+            voice-entity <=> root.voice-entity;
+            voice-label <=> root.voice-label;
+            voice-from <=> root.voice-from;
+            voice-until <=> root.voice-until;
+            voice-description <=> root.voice-description;
+            voice-personality <=> root.voice-personality;
+            voice-scenario <=> root.voice-scenario;
+            voice-example <=> root.voice-example;
+            voice-from-prose <=> root.voice-from-prose;
+            card-import-path <=> root.card-import-path;
+            card-import-target <=> root.card-import-target;
+            card-import-from <=> root.card-import-from;
+            card-export-path <=> root.card-export-path;
+            card-message: root.card-message;
+
+            save-voice-phase => { root.save-voice-phase(); }
+            edit-voice-phase(id) => { root.edit-voice-phase(id); }
+            new-voice-phase => { root.new-voice-phase(); }
+            browse-card-import => { root.browse-card-import(); }
+            import-voice-card(p, e, f) => { root.import-voice-card(p, e, f); }
+            browse-card-export => { root.browse-card-export(); }
+            export-voice-card(pid, out) => { root.export-voice-card(pid, out); }
+        }
+
+        assist-view := AssistView {
+            visible: root.project-open && root.view == "assist";
+            width: 100%;
+            height: 100%;
+            assist-operation <=> root.assist-operation;
+            assist-question <=> root.assist-question;
+            assist-selection <=> root.assist-selection;
+            assist-at <=> root.assist-at;
+            assist-scene-label: root.assist-scene-label;
+            assist-previewed: root.assist-previewed;
+            assist-config: root.assist-config;
+            assist-items: root.assist-items;
+            assist-item-rows: root.assist-item-rows;
+            assist-estimate: root.assist-estimate;
+            assist-messages: root.assist-messages;
+            assist-sending: root.assist-sending;
+            assist-answered: root.assist-answered;
+            assist-response <=> root.assist-response;
+            assist-response-for <=> root.assist-response-for;
+            assist-kept: root.assist-kept;
+            assist-can-keep: root.assist-can-keep;
+            assist-suggestions: root.assist-suggestions;
+            assist-error: root.assist-error;
+            assist-next: root.assist-next;
+
+            assist-preview(op, q, at) => { root.assist-preview(op, q, at); }
+            assist-toggle-exclude(id) => { root.assist-toggle-exclude(id); }
+            assist-send => { root.assist-send(); }
+            assist-cancel => { root.assist-cancel(); }
+            assist-keep(t) => { root.assist-keep(t); }
+            assist-accept(idx) => { root.assist-accept(idx); }
+        }
+
+        if root.project-open && root.view == "kits": KitsView {
+            width: 100%;
+            height: 100%;
+            kits-tab <=> root.kits-tab;
+            kit-scope <=> root.kit-scope;
+            kit-bound-mode <=> root.kit-bound-mode;
+            kit-scene-options: root.kit-scene-options;
+            kit-bound-scene <=> root.kit-bound-scene;
+            kit-bound-chapter <=> root.kit-bound-chapter;
+            kit-upto <=> root.kit-upto;
+            kit-preview: root.kit-preview;
+            kit-preview-problem: root.kit-preview-problem;
+            kit-notebook-count: root.kit-notebook-count;
+            kit-bunny-count: root.kit-bunny-count;
+            kit-out <=> root.kit-out;
+            diff-a <=> root.diff-a;
+            diff-b <=> root.diff-b;
+            diff-loaded: root.diff-loaded;
+            diff-entries: root.diff-entries;
+            diff-rows: root.diff-rows;
+            publish-format <=> root.publish-format;
+            publish-out <=> root.publish-out;
+            import-path <=> root.import-path;
+            obsidian-export-out <=> root.obsidian-export-out;
+            obsidian-import-path <=> root.obsidian-import-path;
+            kit-message: root.kit-message;
+            kit-error: root.kit-error;
+
+            kit-bound-changed => { root.kit-bound-changed(); }
+            export-kit(s, m, o) => { root.export-kit(s, m, o); }
+            open-bound-in-canon => { root.open-kit-bound-in-canon(); }
+            diff-kits(a, b) => { root.diff-kits(a, b); }
+            publish(f, o) => { root.publish(f, o); }
+            import-kit(p, m) => { root.import-kit(p, m); }
+            import-format(k, p, d) => { root.import-format(k, p, d); }
+            obsidian-export(s, u, o, d) => { root.obsidian-export(s, u, o, d); }
+            obsidian-import(p, d) => { root.obsidian-import(p, d); }
+            browse-into(f) => { root.browse-into(f); }
+        }
+
+        if root.project-open && root.view == "checkpoints": CheckpointsView {
+            width: 100%;
+            height: 100%;
+            checkpoints: root.checkpoints;
+            checkpoints-empty: root.checkpoints-empty;
+            checkpoint-error: root.checkpoint-error;
+            checkpoint-recorded: root.checkpoint-recorded;
+            pending-loaded: root.pending-loaded;
+            pending-changes: root.pending-changes;
+            pending-diff-rows: root.pending-diff-rows;
+            checkpoint-message <=> root.checkpoint-message;
+            restore-id <=> root.restore-id;
+            restore-destination <=> root.restore-destination;
+
+            record-checkpoint(m) => { root.record-checkpoint(m); }
+            show-pending-changes => { root.show-pending-changes(); }
+            browse-restore-destination => { root.browse-restore-destination(); }
+            restore-checkpoint(id, d) => { root.restore-checkpoint(id, d); }
+        }
+
+        notebook-view := NotebookView {
+            visible: root.project-open && root.view == "notebook";
+            width: 100%;
+            height: 100%;
+            notebook-notes: root.notebook-notes;
+            note-rows: root.note-rows;
+            notebook-error: root.notebook-error;
+            note-draft <=> root.note-draft;
+            jot-note(b) => { root.jot-note(b); }
+            delete-note(id) => { root.delete-note(id); }
+        }
+
+        if root.project-open && root.view == "settings": SettingsView {
+            width: 100%;
+            height: 100%;
+            theme-choice <=> root.theme-choice;
+            editor-font-size-choice <=> root.editor-font-size-choice;
+            provider-rows: root.provider-rows;
+            provider-options: root.provider-options;
+            binding-lines: root.binding-lines;
+            settings-error: root.settings-error;
+            provider-name <=> root.provider-name;
+            provider-url <=> root.provider-url;
+            provider-model <=> root.provider-model;
+            provider-key-name <=> root.provider-key-name;
+            key-provider <=> root.key-provider;
+            key-value <=> root.key-value;
+            bind-role <=> root.bind-role;
+            bind-provider <=> root.bind-provider;
+            bind-budget <=> root.bind-budget;
+
+            choose-theme(n) => { root.choose-theme(n); }
+            choose-editor-font-size(s) => { root.choose-editor-font-size(s); }
+            save-provider => { root.save-provider(); }
+            remove-provider(n) => { root.remove-provider(n); }
+            store-key => { root.store-key(); }
+            bind-role-to-provider => { root.bind-role-to-provider(); }
+            unbind-role(r) => { root.unbind-role(r); }
+        }
+
+        if root.project-open && root.view == "action": ActionFormView {
+            width: 100%;
+            height: 100%;
+            action-name: root.action-name;
+            action-title: root.action-title;
+            action-description: root.action-description;
+            action-writes: root.action-writes;
+            action-fields: root.action-fields;
+            action-ran: root.action-ran;
+            action-result: root.action-result;
+            action-error: root.action-error;
+            action-next: root.action-next;
+
+            action-field-edited(i, v) => { root.action-field-edited(i, v); }
+            submit-action(p) => { root.submit-action(p); }
+            close-action => { root.close-action(); }
         }
     }
 }

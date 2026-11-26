@@ -1,0 +1,137 @@
+// Typed Action Form (A-01, A-06): runs any registry action with Preview (dry run) & Run.
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Checkbox,
+    Icons, Icon,
+    Badge, BadgeTone, Banner, BannerTone,
+    PaneHeader, SectionHeader, Card
+} from "@jethaforge";
+import { ActionField } from "types.slint";
+
+export component ActionFormView inherits VerticalLayout {
+    in property <string> action-name;
+    in property <string> action-title;
+    in property <string> action-description;
+    in property <bool> action-writes;
+    in property <[ActionField]> action-fields;
+    in property <bool> action-ran;
+    in property <string> action-result;
+    in property <string> action-error;
+    in property <string> action-next;
+
+    callback action-field-edited(index: int, value: string);
+    callback submit-action(preview: bool);
+    callback close-action();
+
+    spacing: 0px;
+
+    PaneHeader {
+        title: root.action-title != "" ? root.action-title : "Action";
+        icon: Icons.sparkles;
+        badge: root.action-name;
+        badge-tone: root.action-writes ? BadgeTone.warning : BadgeTone.info;
+        Button {
+            text: "Close";
+            left-icon: Icons.close;
+            variant: ButtonVariant.ghost;
+            size: ControlSize.xs;
+            clicked => { root.close-action(); }
+        }
+    }
+
+    Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: max(self.height, body.preferred-height);
+
+        body := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: Theme.space-5;
+            spacing: Theme.space-4;
+
+            Card {
+                raised: false;
+                card-padding: Theme.space-4;
+                label: root.action-title;
+                VerticalLayout {
+                    spacing: Theme.space-3;
+                    if root.action-description != "": Paragraph {
+                        text: root.action-description;
+                        font-size: 12px;
+                        color: Theme.color.text-muted;
+                    }
+
+                    for field[index] in root.action-fields: VerticalLayout {
+                        spacing: 4px;
+                        if field.kind == "boolean": Checkbox {
+                            label: field.name + (field.help != "" ? " — " + field.help : "");
+                            checked: field.value == "true";
+                            toggled(c) => { root.action-field-edited(index, c ? "true" : "false"); }
+                        }
+                        if field.kind != "boolean": TextField {
+                            size: ControlSize.sm;
+                            label: field.required ? field.name + " *" : field.name;
+                            placeholder: field.help;
+                            text: field.value;
+                            edited(v) => { root.action-field-edited(index, v); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-top: 4px;
+                        spacing: 8px;
+                        alignment: end;
+                        if root.action-writes: Button {
+                            text: "Preview (dry run)";
+                            left-icon: Icons.eye;
+                            variant: ButtonVariant.outline;
+                            size: ControlSize.sm;
+                            clicked => { root.submit-action(true); }
+                        }
+                        Button {
+                            text: "Run";
+                            left-icon: Icons.check;
+                            variant: ButtonVariant.primary;
+                            size: ControlSize.sm;
+                            clicked => { root.submit-action(false); }
+                        }
+                    }
+                }
+            }
+
+            if root.action-error != "": Banner {
+                tone: BannerTone.danger;
+                show-icon: true;
+                title: root.action-error;
+                body: root.action-next;
+            }
+
+            if root.action-ran && root.action-result != "": Card {
+                raised: false;
+                card-padding: Theme.space-4;
+                label: "Action result";
+                VerticalLayout {
+                    spacing: Theme.space-2;
+                    SectionHeader { title: "RESULT"; }
+                    Rectangle {
+                        border-radius: Theme.radius-sm;
+                        background: Theme.color.surface-sunken;
+                        border-width: 1px;
+                        border-color: Theme.color.border-subtle;
+                        min-height: res-p.preferred-height + 20px;
+                        res-p := Text {
+                            x: 12px;
+                            y: 10px;
+                            width: parent.width - 24px;
+                            text: root.action-result;
+                            font-size: 11px;
+                            font-family: Theme.font-mono;
+                            color: Theme.color.text;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

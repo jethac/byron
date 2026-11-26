@@ -1,0 +1,209 @@
+// Checkpoints (B-40, B-41): Record checkpoints, inspect pending changes with DiffBlock,
+// and safely restore any checkpoint as an independent copy.
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField,
+    Icons, Icon,
+    Badge, BadgeTone, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, EmptyState,
+    SplitHandle, SplitOrientation, PathField, DiffBlock, DiffRow
+} from "@jethaforge";
+import { CheckpointRow } from "types.slint";
+
+export component CheckpointsView inherits VerticalLayout {
+    in property <[CheckpointRow]> checkpoints;
+    in property <bool> checkpoints-empty;
+    in property <string> checkpoint-error;
+    in property <string> checkpoint-recorded;
+    in property <bool> pending-loaded;
+    in property <string> pending-changes;
+    in property <[DiffRow]> pending-diff-rows;
+    in-out property <string> checkpoint-message;
+    in-out property <string> restore-id;
+    in-out property <string> restore-destination;
+
+    in-out property <length> history-width: 380px;
+
+    callback record-checkpoint(message: string);
+    callback show-pending-changes();
+    callback browse-restore-destination();
+    callback restore-checkpoint(id: string, destination: string);
+
+    spacing: 0px;
+
+    PaneHeader {
+        title: "Checkpoints";
+        icon: Icons.history;
+        badge: root.checkpoints.length + (root.checkpoints.length == 1 ? " checkpoint" : " checkpoints");
+        Button {
+            text: "Show pending changes";
+            left-icon: Icons.eye;
+            variant: ButtonVariant.outline;
+            size: ControlSize.xs;
+            clicked => { root.show-pending-changes(); }
+        }
+    }
+
+    // Record Checkpoint Bar
+    Rectangle {
+        background: Theme.color.surface;
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+        VerticalLayout {
+            padding: Theme.space-3;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: end;
+                TextField {
+                    horizontal-stretch: 1;
+                    size: ControlSize.sm;
+                    label: "Checkpoint message";
+                    placeholder: "Finished chapter 16 — the bell loft scene";
+                    text <=> root.checkpoint-message;
+                    accepted => { root.record-checkpoint(root.checkpoint-message); }
+                }
+                Button {
+                    text: "Record checkpoint";
+                    left-icon: Icons.history;
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.sm;
+                    clicked => { root.record-checkpoint(root.checkpoint-message); }
+                }
+            }
+            if root.checkpoint-recorded != "": Banner { tone: BannerTone.success; compact: true; show-icon: true; body: root.checkpoint-recorded; }
+            if root.checkpoint-error != "": Banner { tone: BannerTone.danger; compact: true; show-icon: true; body: root.checkpoint-error; }
+        }
+    }
+
+    // Resizable 2-Pane Split: Checkpoint Timeline Left | Restore + Pending Changes Diff Right
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 0px;
+
+        // Left: Timeline
+        Rectangle {
+            width: clamp(root.history-width, 280px, 520px);
+            background: Theme.color.surface;
+
+            Flickable {
+                width: 100%;
+                height: 100%;
+                content-width: self.width;
+                content-height: max(self.height, cp-col.preferred-height);
+
+                cp-col := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    padding: Theme.space-3;
+                    spacing: 6px;
+
+                    SectionHeader { title: "CHECKPOINT TIMELINE"; count: root.checkpoints.length; }
+
+                    if root.checkpoints-empty: EmptyState {
+                        icon: Icons.history;
+                        title: "No checkpoints yet";
+                        description: "Record your first checkpoint above whenever you reach a good stopping point.";
+                    }
+
+                    for cp in root.checkpoints: Card {
+                        raised: true;
+                        selected: cp.id == root.restore-id;
+                        interactive: true;
+                        left-bar: cp.id == root.restore-id ? Theme.color.accent : transparent;
+                        card-padding: Theme.space-3;
+                        label: cp.message + ", " + cp.when;
+                        clicked => { root.restore-id = cp.id; }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: center;
+                                Badge { text: cp.short-id; mono: true; tone: BadgeTone.neutral; compact: true; }
+                                Label { horizontal-stretch: 1; text: cp.when; font-size: 10px; font-family: Theme.font-mono; color: Theme.color.text-muted; horizontal-alignment: right; }
+                            }
+                            Paragraph { text: cp.message; font-size: 12px; font-weight: 500; }
+                        }
+                    }
+                }
+            }
+        }
+
+        SplitHandle {
+            orientation: SplitOrientation.horizontal;
+            size <=> root.history-width;
+            min-size: 280px;
+            max-size: 520px;
+            default-size: 380px;
+            label: "Resize checkpoint history";
+        }
+
+        // Right: Restore as a Copy + Pending Changes Diff
+        Flickable {
+            horizontal-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, detail-col.preferred-height);
+
+            detail-col := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                padding: Theme.space-4;
+                spacing: Theme.space-4;
+
+                // Restore-as-copy Card (B-41)
+                Card {
+                    raised: false;
+                    card-padding: Theme.space-4;
+                    label: "Restore checkpoint as a copy";
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+                        SectionHeader { title: "RESTORE AS AN INDEPENDENT COPY (B-41)"; }
+                        Paragraph {
+                            text: root.restore-id != ""
+                                ? "Restoring writes the chosen checkpoint into a fresh empty folder. Your current project folder is never overwritten."
+                                : "Select any checkpoint on the left to restore it into a new folder.";
+                            font-size: 12px;
+                            color: Theme.color.text-muted;
+                        }
+                        if root.restore-id != "": VerticalLayout {
+                            spacing: 8px;
+                            PathField {
+                                label: "Empty destination folder";
+                                placeholder: "C:\\Writing\\restored-copy.byron";
+                                text <=> root.restore-destination;
+                                browse-clicked => { root.browse-restore-destination(); }
+                            }
+                            HorizontalLayout {
+                                alignment: end;
+                                Button {
+                                    text: "Restore as a copy";
+                                    left-icon: Icons.undo;
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    enabled: root.restore-destination != "";
+                                    clicked => { root.restore-checkpoint(root.restore-id, root.restore-destination); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pending Changes Diff Viewer (B-40)
+                if root.pending-loaded: VerticalLayout {
+                    spacing: Theme.space-2;
+                    SectionHeader { title: "PENDING CHANGES SINCE LAST CHECKPOINT"; }
+                    if root.pending-diff-rows.length > 0: DiffBlock {
+                        title: "Changes in working folder";
+                        before-label: "Last checkpoint";
+                        after-label: "Current";
+                        rows: root.pending-diff-rows;
+                    }
+                    if root.pending-diff-rows.length == 0: Banner {
+                        tone: BannerTone.success;
+                        show-icon: true;
+                        body: "No uncommitted changes since the last checkpoint.";
+                    }
+                }
+            }
+        }
+    }
+}

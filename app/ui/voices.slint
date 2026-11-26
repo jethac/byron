@@ -1,0 +1,287 @@
+// Voice Phases (B-34, B-07 SillyTavern character card import & export).
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, TextArea,
+    Select, SelectOption, Checkbox, Icons, Icon, IconButton,
+    Badge, BadgeTone, Banner, BannerTone,
+    PaneHeader, SectionHeader, Card, EmptyState,
+    SplitHandle, SplitOrientation, PathField
+} from "@jethaforge";
+import { VoiceRow } from "types.slint";
+
+export component VoicesView inherits VerticalLayout {
+    in property <[VoiceRow]> voice-rows;
+    in property <[SelectOption]> entity-options;
+    in property <[SelectOption]> card-target-options;
+    in property <string> voice-error;
+    in-out property <string> voice-id;
+    in-out property <string> voice-entity;
+    in-out property <string> voice-label;
+    in-out property <string> voice-from: "1.1.1";
+    in-out property <string> voice-until;
+    in-out property <string> voice-description;
+    in-out property <string> voice-personality;
+    in-out property <string> voice-scenario;
+    in-out property <string> voice-example;
+    in-out property <bool> voice-from-prose;
+
+    in-out property <string> card-import-path;
+    in-out property <string> card-import-target: "__new__";
+    in-out property <string> card-import-from: "1.1.1";
+    in-out property <string> card-export-path;
+    in-out property <bool> show-card-drawer: false;
+    in property <string> card-message;
+    in-out property <length> list-width: 340px;
+
+    callback save-voice-phase();
+    callback edit-voice-phase(id: string);
+    callback new-voice-phase();
+    callback browse-card-import();
+    callback import-voice-card(path: string, entity: string, from: string);
+    callback browse-card-export();
+    callback export-voice-card(phase-id: string, out-path: string);
+
+    public function focus-voice-label() { voice-label-field.focus-input(); }
+
+    spacing: 0px;
+
+    PaneHeader {
+        title: "Voice Phases";
+        icon: Icons.users;
+        badge: root.voice-rows.length + (root.voice-rows.length == 1 ? " phase" : " phases");
+        Button {
+            text: root.show-card-drawer ? "Hide card import" : "Import / Export card…";
+            left-icon: Icons.upload;
+            variant: ButtonVariant.outline;
+            size: ControlSize.xs;
+            clicked => { root.show-card-drawer = !root.show-card-drawer; }
+        }
+        Button {
+            text: "New phase";
+            left-icon: Icons.plus;
+            variant: ButtonVariant.primary;
+            size: ControlSize.xs;
+            clicked => { root.new-voice-phase(); voice-label-field.focus-input(); }
+        }
+    }
+
+    // SillyTavern Character Card V2/V3 JSON & PNG Drawer (B-07)
+    if root.show-card-drawer: Rectangle {
+        background: Theme.color.surface-raised;
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+        VerticalLayout {
+            padding: Theme.space-3;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: end;
+                PathField {
+                    horizontal-stretch: 2;
+                    size: ControlSize.sm;
+                    label: "Import SillyTavern Character Card (V2/V3 JSON or PNG)";
+                    placeholder: "character-card.png or .json";
+                    text <=> root.card-import-path;
+                    browse-clicked => { root.browse-card-import(); }
+                }
+                Select {
+                    horizontal-stretch: 1;
+                    size: ControlSize.sm;
+                    label: "Import destination";
+                    value <=> root.card-import-target;
+                    options: root.card-target-options;
+                }
+                TextField {
+                    width: 110px;
+                    size: ControlSize.sm;
+                    label: "Starts at";
+                    placeholder: "1.1.1";
+                    text <=> root.card-import-from;
+                }
+                Button {
+                    text: "Import card";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.sm;
+                    enabled: root.card-import-path != "";
+                    clicked => {
+                        root.import-voice-card(
+                            root.card-import-path,
+                            root.card-import-target == "__new__" ? "" : root.card-import-target,
+                            root.card-import-from
+                        );
+                    }
+                }
+            }
+            if root.voice-id != "": HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: end;
+                PathField {
+                    horizontal-stretch: 1;
+                    size: ControlSize.sm;
+                    label: "Export selected phase as SillyTavern Card (.json or .png)";
+                    placeholder: "ilse-after-vote.json";
+                    text <=> root.card-export-path;
+                    browse-clicked => { root.browse-card-export(); }
+                }
+                Button {
+                    text: "Export card";
+                    variant: ButtonVariant.outline;
+                    size: ControlSize.sm;
+                    enabled: root.card-export-path != "";
+                    clicked => { root.export-voice-card(root.voice-id, root.card-export-path); }
+                }
+            }
+            if root.card-message != "": Banner { tone: BannerTone.success; compact: true; body: root.card-message; }
+        }
+    }
+
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 0px;
+
+        // Left Pane: Voice Phases List
+        Rectangle {
+            width: clamp(root.list-width, 260px, 480px);
+            background: Theme.color.surface;
+
+            Flickable {
+                width: 100%;
+                height: 100%;
+                content-width: self.width;
+                content-height: max(self.height, list-col.preferred-height);
+
+                list-col := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    padding: Theme.space-3;
+                    spacing: 6px;
+
+                    if root.voice-rows.length == 0: EmptyState {
+                        icon: Icons.users;
+                        title: "No voice phases yet";
+                        description: "Define how a character speaks over a span of chapters, or import an existing SillyTavern character card.";
+                        primary-action: "Import card…";
+                        primary-clicked => { root.show-card-drawer = true; }
+                    }
+
+                    for row in root.voice-rows: Card {
+                        raised: true;
+                        selected: row.id == root.voice-id;
+                        interactive: true;
+                        left-bar: row.id == root.voice-id ? Theme.color.accent : Theme.color.purple;
+                        card-padding: Theme.space-3;
+                        label: row.title;
+                        clicked => { root.edit-voice-phase(row.id); }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: center;
+                                Label { horizontal-stretch: 1; text: row.title; font-size: 13px; font-weight: 600; overflow: elide; }
+                                if row.has-card: Badge { text: "Card"; tone: BadgeTone.purple; compact: true; }
+                            }
+                            if row.span != "": Label { text: row.span; font-size: 10px; font-family: Theme.font-mono; color: Theme.color.text-muted; }
+                            Paragraph { text: row.detail; font-size: 11px; color: Theme.color.text-muted; }
+                        }
+                    }
+                }
+            }
+        }
+
+        SplitHandle {
+            orientation: SplitOrientation.horizontal;
+            size <=> root.list-width;
+            min-size: 260px;
+            max-size: 480px;
+            default-size: 340px;
+            label: "Resize voice phases list";
+        }
+
+        // Right Pane: Phase Editor Card
+        Flickable {
+            horizontal-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, edit-col.preferred-height);
+
+            edit-col := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+
+                if root.voice-error != "": Banner { tone: BannerTone.danger; compact: true; show-icon: true; body: root.voice-error; }
+
+                Card {
+                    raised: false;
+                    left-bar: root.voice-id != "" ? Theme.color.accent : transparent;
+                    card-padding: Theme.space-4;
+                    label: root.voice-id == "" ? "New voice phase" : "Edit voice phase";
+
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+
+                        SectionHeader {
+                            title: root.voice-id == "" ? "NEW VOICE PHASE" : "EDIT VOICE PHASE";
+                            hint: "Phases follow story positions, never guesses";
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Select { horizontal-stretch: 1; size: ControlSize.sm; label: "Character"; value <=> root.voice-entity; options: root.entity-options; }
+                            voice-label-field := TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Phase label"; placeholder: "After the vote"; text <=> root.voice-label; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Voice from"; placeholder: "1.15.1"; text <=> root.voice-from; }
+                            TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Voice until (optional)"; placeholder: "blank = current"; text <=> root.voice-until; }
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Label { text: "Description"; font-size: 12px; font-weight: 500; }
+                            TextArea { height: 68px; placeholder: "Salt Office clerk, 30s. Sure of the vote, unsure of everything else."; text <=> root.voice-description; }
+                        }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Label { text: "Personality & speech register"; font-size: 12px; font-weight: 500; }
+                            TextArea { height: 68px; placeholder: "Clipped. Answers with questions. Drops “Miss Venn” for “Mara”."; text <=> root.voice-personality; }
+                        }
+
+                        TextField { label: "Scenario (optional)"; size: ControlSize.sm; text <=> root.voice-scenario; }
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Label { text: "Example dialogue lines"; font-size: 12px; font-weight: 500; }
+                            TextArea { height: 68px; placeholder: "Example lines for this voice phase…"; text <=> root.voice-example; }
+                        }
+
+                        Checkbox {
+                            label: "Fill example dialogue from the manuscript inside this phase's span";
+                            checked <=> root.voice-from-prose;
+                        }
+
+                        HorizontalLayout {
+                            padding-top: 4px;
+                            spacing: 8px;
+                            alignment: end;
+                            if root.voice-id != "": Button {
+                                text: "New phase";
+                                variant: ButtonVariant.ghost;
+                                size: ControlSize.sm;
+                                clicked => { root.new-voice-phase(); }
+                            }
+                            Button {
+                                text: root.voice-id == "" ? "Save voice phase" : "Update voice phase";
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.voice-entity != "" && root.voice-label != "";
+                                clicked => { root.save-voice-phase(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

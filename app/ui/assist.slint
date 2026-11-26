@@ -1,0 +1,345 @@
+// Assist (B-23, B-24, B-38 itemized context preview with per-item exclusion, B-39 Continue & Rewrite).
+// Nothing is sent until previewed; nothing ever edits the manuscript directly.
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, TextArea,
+    Icons, Icon, IconButton,
+    Badge, BadgeTone, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, CollapsibleSection, EmptyState,
+    SegmentedControl, SplitHandle, SplitOrientation
+} from "@jethaforge";
+import { AssistSuggestion, AssistItemRow } from "types.slint";
+
+export component AssistView inherits VerticalLayout {
+    in-out property <string> assist-operation: "ask"; // "ask" | "critique" | "extract" | "continue" | "rewrite"
+    in-out property <string> assist-question;
+    in-out property <string> assist-selection;
+    in-out property <string> assist-at;
+    in property <string> assist-scene-label;
+    in property <bool> assist-previewed;
+    in property <string> assist-config;
+    in property <[string]> assist-items;
+    in property <[AssistItemRow]> assist-item-rows;
+    in property <string> assist-estimate;
+    in property <string> assist-messages;
+    in property <bool> assist-sending;
+    in property <bool> assist-answered;
+    in-out property <string> assist-response;
+    in-out property <string> assist-response-for;
+    in property <bool> assist-kept;
+    in property <bool> assist-can-keep;
+    in property <[AssistSuggestion]> assist-suggestions;
+    in property <string> assist-error;
+    in property <string> assist-next;
+
+    in-out property <length> left-width: 480px;
+    private property <bool> show-exact-messages: false;
+
+    callback assist-preview(operation: string, question: string, at: string);
+    callback assist-toggle-exclude(id: string);
+    callback assist-send();
+    callback assist-cancel();
+    callback assist-keep(text: string);
+    callback assist-accept(index: int);
+
+    public function focus-assist() { assist-keys.focus(); }
+
+    spacing: 0px;
+
+    assist-keys := FocusScope { width: 0px; height: 0px; }
+
+    // Top Header + Operation Segmented Control (B-23, B-24, B-39)
+    PaneHeader {
+        title: "Assist";
+        icon: Icons.sparkles;
+        badge: "Preview before send";
+        badge-tone: BadgeTone.info;
+        SegmentedControl {
+            compact: true;
+            label: "Assist operation";
+            value <=> root.assist-operation;
+            options: [
+                { id: "ask", label: "Ask" },
+                { id: "critique", label: "Critique" },
+                { id: "extract", label: "Suggest facts" },
+                { id: "continue", label: "Continue" },
+                { id: "rewrite", label: "Rewrite" },
+            ];
+        }
+    }
+
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 0px;
+
+        // ============================================================
+        // LEFT PANE: Prompt + Itemized Context Preview (B-38)
+        // ============================================================
+        Rectangle {
+            width: clamp(root.left-width, 320px, 680px);
+            background: Theme.color.surface;
+
+            Flickable {
+                width: 100%;
+                height: 100%;
+                content-width: self.width;
+                content-height: max(self.height, left-col.preferred-height);
+
+                left-col := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    padding: Theme.space-4;
+                    spacing: Theme.space-3;
+
+                    // Prompt Card
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Assist request";
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+
+                            if root.assist-operation == "ask": VerticalLayout {
+                                spacing: 8px;
+                                TextField {
+                                    label: "Question for the canon";
+                                    size: ControlSize.sm;
+                                    placeholder: "What does Mara know about the Corran by chapter 16?";
+                                    text <=> root.assist-question;
+                                    accepted => { root.assist-preview(root.assist-operation, root.assist-question, root.assist-at); }
+                                }
+                                TextField {
+                                    width: 160px;
+                                    label: "As of position";
+                                    size: ControlSize.sm;
+                                    placeholder: "1.16.2";
+                                    text <=> root.assist-at;
+                                }
+                            }
+
+                            if root.assist-operation != "ask": VerticalLayout {
+                                spacing: 8px;
+                                CalloutCard {
+                                    tone: BannerTone.neutral;
+                                    compact: true;
+                                    body: root.assist-scene-label;
+                                }
+                                if root.assist-operation == "rewrite": TextArea {
+                                    label: "Selected passage from saved scene (required)";
+                                    placeholder: "Paste or select the exact passage from the saved scene to rewrite…";
+                                    preferred-height: 76px;
+                                    text <=> root.assist-selection;
+                                }
+                                if root.assist-operation == "continue" || root.assist-operation == "rewrite" || root.assist-operation == "critique": TextField {
+                                    label: root.assist-operation == "rewrite" ? "Rewrite instruction (required)"
+                                        : root.assist-operation == "continue" ? "Direction for continuation (optional)"
+                                        : "Focus for critique (optional)";
+                                    size: ControlSize.sm;
+                                    placeholder: "Tighten pacing, stay in Mara's clipped register…";
+                                    text <=> root.assist-question;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button {
+                                    text: "Preview what would be sent";
+                                    left-icon: Icons.eye;
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    enabled: !root.assist-sending;
+                                    clicked => { root.assist-preview(root.assist-operation, root.assist-question, root.assist-at); }
+                                }
+                                Button {
+                                    text: root.assist-sending ? "Sending…" : "Send to model";
+                                    left-icon: Icons.sparkles;
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    enabled: root.assist-previewed && !root.assist-sending;
+                                    clicked => { root.assist-send(); }
+                                }
+                                if root.assist-sending: Button {
+                                    text: "Cancel";
+                                    variant: ButtonVariant.danger;
+                                    size: ControlSize.sm;
+                                    clicked => { root.assist-cancel(); }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.assist-error != "": Banner {
+                        tone: BannerTone.danger;
+                        show-icon: true;
+                        title: root.assist-error;
+                        body: root.assist-next;
+                    }
+
+                    // Itemized Context Preview Card (B-38 / B-34 step 5)
+                    if root.assist-previewed: Card {
+                        raised: false;
+                        left-bar: Theme.color.accent;
+                        card-padding: Theme.space-4;
+                        label: "Itemized context preview";
+
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+                            SectionHeader {
+                                title: "EXACT CONTEXT TO SEND";
+                                count: root.assist-item-rows.length;
+                            }
+                            Paragraph { text: root.assist-config; font-size: 11px; color: Theme.color.text-muted; }
+                            Badge { text: root.assist-estimate; tone: BadgeTone.info; mono: true; }
+
+                            // Per-item rows with toggle/exclude × button (B-38!)
+                            VerticalLayout {
+                                spacing: 4px;
+                                for item in root.assist-item-rows: Rectangle {
+                                    border-radius: Theme.radius-sm;
+                                    background: item.excluded ? Theme.color.surface-sunken : Theme.color.surface-raised;
+                                    border-width: 1px;
+                                    border-color: Theme.color.border-subtle;
+                                    opacity: item.excluded ? 0.52 : 1;
+                                    min-height: row-inner.preferred-height;
+                                    preferred-height: row-inner.preferred-height;
+
+                                    row-inner := HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 6px;
+                                        padding-top: 6px;
+                                        padding-bottom: 6px;
+                                        spacing: 8px;
+                                        cross-axis-alignment: center;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+                                            Label { text: item.label; font-size: 11px; font-weight: 600; overflow: elide; }
+                                            Label { text: item.preview; font-size: 10px; color: Theme.color.text-muted; overflow: elide; }
+                                        }
+                                        Badge { text: item.tokens + " tok"; mono: true; tone: BadgeTone.neutral; compact: true; }
+                                        if item.removable: IconButton {
+                                            icon: item.excluded ? Icons.plus : Icons.close;
+                                            label: item.excluded ? "Re-include " + item.label : "Exclude " + item.label;
+                                            clicked => { root.assist-toggle-exclude(item.id); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            CollapsibleSection {
+                                title: "Exact messages payload";
+                                expanded <=> root.show-exact-messages;
+                                Rectangle {
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.color.surface-sunken;
+                                    border-width: 1px;
+                                    border-color: Theme.color.border-subtle;
+                                    min-height: msg-p.preferred-height + 16px;
+                                    msg-p := Text {
+                                        x: 10px;
+                                        y: 8px;
+                                        width: parent.width - 20px;
+                                        text: root.assist-messages;
+                                        font-size: 11px;
+                                        font-family: Theme.font-mono;
+                                        color: Theme.color.text-muted;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SplitHandle {
+            orientation: SplitOrientation.horizontal;
+            size <=> root.left-width;
+            min-size: 320px;
+            max-size: 680px;
+            default-size: 480px;
+            label: "Resize assist preview";
+        }
+
+        // ============================================================
+        // RIGHT PANE: Scratch Pad & Suggested Facts (B-24, B-39)
+        // ============================================================
+        Flickable {
+            horizontal-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, right-col.preferred-height);
+
+            right-col := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+
+                if !root.assist-answered: EmptyState {
+                    icon: Icons.sparkles;
+                    title: "Scratch pad — advisory only";
+                    description: "Preview your exact context on the left, drop any items you prefer to withhold, then click Send. Replies land here and never touch your manuscript.";
+                    dashed: true;
+                }
+
+                if root.assist-answered && root.assist-operation != "extract": Card {
+                    raised: false;
+                    card-padding: Theme.space-4;
+                    label: "Scratch output";
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            SectionHeader {
+                                horizontal-stretch: 1;
+                                title: "SCRATCH OUTPUT · NEVER TOUCHES YOUR MANUSCRIPT";
+                            }
+                            if root.assist-kept: Badge { text: "Kept in notebook"; tone: BadgeTone.success; compact: true; }
+                        }
+                        TextArea {
+                            height: 360px;
+                            text <=> root.assist-response;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            if root.assist-can-keep: Button {
+                                text: root.assist-kept ? "Kept in notebook" : "Keep in notebook";
+                                left-icon: Icons.bookmark;
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.assist-response != "" && !root.assist-kept;
+                                clicked => { root.assist-keep(root.assist-response); }
+                            }
+                        }
+                    }
+                }
+
+                if root.assist-answered && root.assist-suggestions.length > 0: VerticalLayout {
+                    spacing: Theme.space-2;
+                    SectionHeader { title: "SUGGESTED FACTS (PROPOSED ONLY)"; count: root.assist-suggestions.length; }
+                    for sug in root.assist-suggestions: Card {
+                        raised: true;
+                        left-bar: sug.accepted ? Theme.color.success : Theme.color.purple;
+                        card-padding: Theme.space-3;
+                        label: sug.text;
+                        HorizontalLayout {
+                            spacing: Theme.space-3;
+                            cross-axis-alignment: center;
+                            Paragraph { horizontal-stretch: 1; text: sug.text; font-size: 12px; }
+                            if sug.accepted: Badge { text: "Recorded as proposed"; tone: BadgeTone.success; compact: true; }
+                            if !sug.accepted: Button {
+                                text: sug.acceptable ? "Accept as proposed" : "Unknown entity";
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.xs;
+                                enabled: sug.acceptable;
+                                clicked => { root.assist-accept(sug.index); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
