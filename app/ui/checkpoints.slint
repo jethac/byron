@@ -156,7 +156,7 @@ export component CheckpointsView inherits VerticalLayout {
                     label: "Restore checkpoint as a copy";
                     VerticalLayout {
                         spacing: Theme.space-3;
-                        SectionHeader { title: "RESTORE AS AN INDEPENDENT COPY (B-41)"; }
+                        SectionHeader { title: "RESTORE AS AN INDEPENDENT COPY"; }
                         Paragraph {
                             text: root.restore-id != ""
                                 ? "Restoring writes the chosen checkpoint into a fresh empty folder. Your current project folder is never overwritten."

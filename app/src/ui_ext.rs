@@ -675,47 +675,133 @@ fn sync_canon_extended(app: &App, ws: &Workspace, snapshot: &byron_studio::Proje
         positions.first().map(|s| s.to_string()).unwrap_or_default()
     };
     w.set_scrubber_range_label(range_label.into());
-    w.set_scrubber_positions(ModelRc::new(VecModel::from(positions)));
-
-    // Highlight newly-named entities & newly-revealed facts at `previewed_at` (B-22 step 3)
     let names = ws.names();
     let preview_at = names.previewed_at.as_str();
-    let new_alias_names: BTreeSet<&str> = snapshot
-        .aliases
-        .iter()
-        .filter(|a| a.known_from.to_string() == preview_at)
-        .map(|a| a.name.as_str())
-        .collect();
-    let chips: Vec<PreviewEntityChip> = names
-        .known_entities
-        .iter()
-        .map(|line| {
-            let is_new = new_alias_names.iter().any(|n| line.contains(n));
-            PreviewEntityChip {
+    if !preview_at.is_empty() {
+        if let Some(idx) = positions.iter().position(|p| p.as_str() == preview_at) {
+            w.set_scrubber_index(idx as i32);
+        }
+        if w.get_preview_position().as_str() != preview_at {
+            w.set_preview_position(preview_at.into());
+        }
+    }
+    w.set_scrubber_positions(ModelRc::new(VecModel::from(positions)));
+
+    // Reader-friendly entity chips & facts at `preview_at` (B-22 step 3):
+    // show the reader's active alias(es) rather than raw `[unrevealed character]`,
+    // falling back to "a stranger" / "an unnamed <kind>" only when no alias is known yet.
+    let parse_pos = |s: &str| -> Option<(u16, u32, u16, u32)> {
+        let mut parts = s.trim().split('.');
+        let b: u16 = parts.next()?.parse().ok()?;
+        let c: u32 = parts.next()?.parse().ok()?;
+        let sc: u16 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let para: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        Some((b, c, sc, para))
+    };
+    let pos_tuple = |p: &byron_studio::Position| (p.book, p.chapter, p.scene, p.para.unwrap_or(0));
+    let parsed_at = parse_pos(preview_at);
+    let reader_name_for = |entity_id: &byron_studio::EntityId| -> (String, bool) {
+        let Some(pos) = parsed_at else {
+            return ("a stranger".to_string(), false);
+        };
+        let mut active: Vec<(&str, bool)> = snapshot
+            .aliases
+            .iter()
+            .filter(|a| {
+                &a.entity == entity_id
+                    && pos_tuple(&a.known_from) <= pos
+                    && a.known_until.is_none_or(|u| pos < pos_tuple(&u))
+            })
+            .map(|a| (a.name.as_str(), pos_tuple(&a.known_from) == pos))
+            .collect();
+        if !active.is_empty() {
+            let is_new = active.iter().any(|(_, n)| *n);
+            let primary = active.remove(0).0;
+            let display = if active.is_empty() {
+                primary.to_string()
+            } else {
+                let rest: Vec<&str> = active.into_iter().map(|(n, _)| n).collect();
+                format!("{primary} ({})", rest.join(", "))
+            };
+            return (display, is_new);
+        }
+        let kind = snapshot
+            .entities
+            .iter()
+            .find(|e| &e.id == entity_id)
+            .map(|e| e.kind);
+        let fallback = match kind {
+            Some(byron_studio::EntityKind::Character) => "a stranger".to_string(),
+            Some(k) => format!("an unnamed {}", crate::byron_app_kind_word(k)),
+            None => "unknown".to_string(),
+        };
+        (fallback, false)
+    };
+
+    let chips: Vec<PreviewEntityChip> = if parsed_at.is_some() {
+        snapshot
+            .entities
+            .iter()
+            .map(|ent| {
+                let (display, is_new) = reader_name_for(&ent.id);
+                let kind_word = crate::byron_app_kind_word(ent.kind);
+                let label =
+                    if display.starts_with("a stranger") || display.starts_with("an unnamed") {
+                        display
+                    } else {
+                        format!("{display} · {kind_word}")
+                    };
+                PreviewEntityChip {
+                    name: label.into(),
+                    is_new,
+                }
+            })
+            .collect()
+    } else {
+        names
+            .known_entities
+            .iter()
+            .map(|line| PreviewEntityChip {
                 name: line.as_str().into(),
-                is_new,
-            }
-        })
-        .collect();
+                is_new: false,
+            })
+            .collect()
+    };
     w.set_preview_entity_chips(ModelRc::new(VecModel::from(chips)));
 
-    let fact_rows: Vec<PreviewFactRow> = names
-        .known_facts
-        .iter()
-        .map(|line| {
-            let matching_fact = snapshot.facts.iter().find(|f| {
-                line.contains(f.predicate.as_str()) && f.revealed_at.to_string() == preview_at
-            });
-            PreviewFactRow {
+    let fact_rows: Vec<PreviewFactRow> = if let Some(pos) = parsed_at {
+        snapshot
+            .facts
+            .iter()
+            .filter(|f| {
+                pos_tuple(&f.revealed_at) <= pos
+                    && f.confidence != byron_studio::Confidence::Proposed
+            })
+            .map(|f| {
+                let (subj, _) = reader_name_for(&f.subject);
+                let obj = match &f.object {
+                    byron_studio::FactObject::Literal(s) => s.clone(),
+                    byron_studio::FactObject::Entity(eid) => reader_name_for(eid).0,
+                };
+                let is_new = pos_tuple(&f.revealed_at) == pos;
+                PreviewFactRow {
+                    statement: format!("{subj} · {} · {obj}", f.predicate).into(),
+                    revealed_at: f.revealed_at.to_string().into(),
+                    is_new,
+                }
+            })
+            .collect()
+    } else {
+        names
+            .known_facts
+            .iter()
+            .map(|line| PreviewFactRow {
                 statement: line.as_str().into(),
-                revealed_at: matching_fact
-                    .map(|f| f.revealed_at.to_string())
-                    .unwrap_or_default()
-                    .into(),
-                is_new: matching_fact.is_some(),
-            }
-        })
-        .collect();
+                revealed_at: SharedString::default(),
+                is_new: false,
+            })
+            .collect()
+    };
     w.set_preview_fact_rows(ModelRc::new(VecModel::from(fact_rows)));
 }
 
@@ -1296,9 +1382,25 @@ pub fn sync_story_lines_extended(
         })
         .collect();
 
-    // Rich map notes (amber overdue pills, purple offstage pills, paid/dropped captions)
+    // Rich map notes: place overdue/offstage pills cleanly ABOVE each span
+    // (matching `Main.png` / `GofMap.png`) and "Paid · ch N" cleanly BELOW its
+    // green line to the left of the writing-position rule so nothing collides.
     let mut notes = Vec::new();
     if scope_mode == "author" {
+        let safe_max_at = if writing_at >= 0.0 {
+            (writing_at - 1.5).max(0.5)
+        } else {
+            (lines.columns.len().saturating_sub(2)) as f32
+        };
+        let place_pill = |from: f32, to: f32, offset: f32| -> f32 {
+            let raw = (from + to) / 2.0 - offset;
+            let lo = from + 0.4;
+            if safe_max_at >= lo {
+                raw.clamp(lo, safe_max_at)
+            } else {
+                raw.max(lo)
+            }
+        };
         for s in &lines.spans {
             let span_width = s.to - s.from;
             if s.style == "overdue"
@@ -1306,9 +1408,10 @@ pub fn sync_story_lines_extended(
                 && let Some(q) = s.chapters_quiet
                 && q >= 3
             {
+                let mid = place_pill(s.from, s.to, 0.5);
                 notes.push(MapNote {
-                    at: (s.from + s.to) / 2.0 - 0.4,
-                    lane: s.thread as f32,
+                    at: mid,
+                    lane: s.thread as f32 - 0.34,
                     text: format!("{q} chapters, no beat").into(),
                     tone: MapTone::Warning,
                     pill: true,
@@ -1319,9 +1422,10 @@ pub fn sync_story_lines_extended(
                 && let Some(q) = s.chapters_quiet
                 && q >= 4
             {
+                let mid = place_pill(s.from, s.to, 0.4);
                 notes.push(MapNote {
-                    at: (s.from + s.to) / 2.0 - 0.4,
-                    lane: s.thread as f32,
+                    at: mid,
+                    lane: s.thread as f32 - 0.34,
                     text: format!("Offstage · {q} ch").into(),
                     tone: MapTone::Purple,
                     pill: true,
@@ -1341,8 +1445,8 @@ pub fn sync_story_lines_extended(
                     .map(|c| c.label.as_str())
                     .unwrap_or("");
                 notes.push(MapNote {
-                    at: b.at,
-                    lane: i as f32,
+                    at: (b.at - 1.1).max(0.0),
+                    lane: i as f32 + 0.34,
                     text: format!("Paid · {ch_lbl}").into(),
                     tone: MapTone::Success,
                     pill: false,
@@ -1359,8 +1463,8 @@ pub fn sync_story_lines_extended(
                     .map(|c| c.label.as_str())
                     .unwrap_or("");
                 notes.push(MapNote {
-                    at: b.at + 0.5,
-                    lane: i as f32,
+                    at: (b.at - 0.6).max(0.0),
+                    lane: i as f32 + 0.34,
                     text: format!("Dropped after {ch_lbl}").into(),
                     tone: MapTone::Danger,
                     pill: false,

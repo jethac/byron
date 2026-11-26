@@ -283,10 +283,14 @@ impl App {
                         .last_scene
                         .map(|s| format!("; the last scene with prose in the kit is {s}"))
                         .unwrap_or_default();
+                    let clean_bound = p
+                        .upto
+                        .trim_end_matches(".4294967295")
+                        .trim_end_matches(".65535");
                     w.set_kit_preview(
                         format!(
                             "The kit goes {} (bound {}): {} of {} scenes, {} of {} chunks of prose{last}.",
-                            p.description, p.upto, p.scenes, p.total_scenes, p.chunks, p.total_chunks
+                            p.description, clean_bound, p.scenes, p.total_scenes, p.chunks, p.total_chunks
                         )
                         .into(),
                     );
