@@ -13,7 +13,7 @@
         @{ Name = 'saving with Ctrl+S is announced'; Press = 'ctrl+s'; Expect = 'Scene saved' }
         @{ Name = 'the character is deleted and the scene saved again'; Press = 'backspace', 'ctrl+s'; Expect = 'Scene saved' }
 
-        # The Ledger: one shortcut, then type the idea.
+        # The Ledger: one shortcut, then type the idea and inspect the thread edit form.
         @{ Name = 'Ctrl+6 announces the Ledger with its counts and lands in a text field'; Press = 'ctrl+6'; Expect = 'Ledger', 'idea', 'open', 'edit' }
         # One key to a step: two keys sent together can both be handled
         # before the screen reader is told of the first move.
@@ -21,6 +21,10 @@
         @{ Name = 'Shift+Tab comes back, and the field says its name'; Press = 'shift+tab'; Expect = 'New idea', 'edit' }
         @{ Name = 'typing an idea is echoed'; Type = 'Lamp'; Expect = 'p' }
         @{ Name = 'Enter keeps the idea and says so, with the new counts'; Press = 'enter'; Expect = 'Idea kept', 'idea' }
+        @{ Name = 'selecting the new idea opens the thread edit form'; Focus = 'Lamp, Idea'; Press = 'space'; Expect = 'Lamp, Idea' }
+        @{ Name = 'thread edit Title field says its name'; Focus = 'Title'; ControlType = 'Edit'; Expect = 'Title', 'edit' }
+        @{ Name = 'thread edit Notes field says its name'; Focus = 'Notes (author only)'; ControlType = 'Edit'; Expect = 'Notes (author only)', 'edit' }
+        @{ Name = 'load-bearing checkbox says its name'; Focus = 'The plot rests on it (load-bearing)'; Expect = 'load-bearing' }
 
         # The notebook: one shortcut, then type the note.
         @{ Name = 'Ctrl+7 announces the notebook with its count and lands in a text field'; Press = 'ctrl+7'; Expect = 'Notebook', 'note', 'edit' }
@@ -29,16 +33,22 @@
         @{ Name = 'typing a note is echoed'; Type = 'Tide'; Expect = 'e' }
         @{ Name = 'Enter keeps the note and says so, with the count'; Press = 'enter'; Expect = 'Note kept', 'note' }
 
-        # Canon: its fields say their names, and the reader preview says
-        # what it found. The fields are reached with Tab, so the counts
-        # follow the form: Canon's first three stops are the new-scene
-        # fields beside it.
+        # Canon (Wave 2 tabbed Master-Detail + Author | Reader at... scope):
+        # focus controls by accessible name and ControlType rather than brittle Tab counts.
         @{ Name = 'Ctrl+4 announces Canon'; Press = 'ctrl+4'; Expect = 'Canon' }
-        @{ Name = 'Tab reaches the entity field, which says its name'; Press = 'tab'; Times = 4; Expect = 'New entity', 'edit' }
-        @{ Name = 'Tab reaches the end of a fact, which says its name'; Press = 'tab'; Times = 7; Expect = 'True until', 'edit' }
-        @{ Name = 'Tab reaches the name field, which says its name'; Press = 'tab'; Times = 8; Expect = 'Name the reader learns', 'edit' }
-        @{ Name = 'Tab reaches the preview field, which says its name'; Press = 'tab'; Times = 3; Expect = 'What does a reader know at', 'edit' }
+        @{ Name = 'entity field says its name'; Focus = 'New entity'; ControlType = 'Edit'; Expect = 'New entity', 'edit' }
+        @{ Name = 'fact end-position field says its name'; Focus = 'True until (optional)'; ControlType = 'Edit'; Expect = 'True until', 'edit' }
+        @{ Name = 'switching to Names and Aliases sub-tab announces it'; Focus = 'Backfill'; Press = 'left', 'left'; Expect = 'Names & Aliases' }
+        @{ Name = 'alias name field says its name'; Focus = 'Name the reader learns'; ControlType = 'Edit'; Expect = 'Name the reader learns', 'edit' }
+        @{ Name = 'switching to Reader scope announces Reader preview'; Focus = 'Author'; Press = 'right'; Expect = 'Reader at' }
+        @{ Name = 'preview position field says its name'; Focus = 'What does a reader know at (book.chapter.scene)'; ControlType = 'Edit'; Expect = 'What does a reader know at', 'edit' }
         @{ Name = 'Enter in the preview field says what a reader knows there'; Press = 'enter'; Expect = 'A reader at 1.1.1 knows', 'facts' }
+
+        # Assist (Ctrl+Shift+A): preview-gated model assistance and operation switcher.
+        @{ Name = 'Ctrl+Shift+A announces Assist'; Press = 'ctrl+shift+a'; Expect = 'Assist' }
+        @{ Name = 'Assist question field says its name'; Focus = 'Question for the canon'; ControlType = 'Edit'; Expect = 'Question for the canon', 'edit' }
+        @{ Name = 'Assist position field says its name'; Focus = 'As of position'; ControlType = 'Edit'; Expect = 'As of position', 'edit' }
+        @{ Name = 'Assist operation tabs respond to arrow keys'; Focus = 'Ask'; Press = 'right'; Expect = 'Critique' }
 
         # The command palette and a registry action.
         @{ Name = 'the palette is announced as a dialog'; Press = 'ctrl+k'; Expect = 'Command palette', 'dialog', 'Search commands', 'edit' }
@@ -46,8 +56,12 @@
         @{ Name = 'the highlighted action is read'; Press = 'down'; Expect = 'Check continuity' }
         @{ Name = 'Enter runs it and the result is said in a line'; Press = 'enter'; Expect = 'Check continuity', 'findings' }
 
-        # Back to writing.
+        # Back to writing, plus Desk marker bar and thread/fact link pickers.
         @{ Name = 'Ctrl+1 returns to the Desk and the editor'; Press = 'ctrl+1'; Expect = 'Desk', 'Scene text', 'edit' }
+        @{ Name = 'Ctrl+M opens the contextual marker bar'; Press = 'ctrl+m' }
+        @{ Name = 'marker note field says its name'; Focus = 'Why (your note)'; ControlType = 'Edit'; Expect = 'Why (your note)', 'edit' }
+        @{ Name = 'marker thread link picker says its name'; Focus = 'For the thread'; ControlType = 'ComboBox'; Expect = 'For the thread' }
+        @{ Name = 'marker fact link picker says its name'; Focus = 'Resting on the fact'; ControlType = 'ComboBox'; Expect = 'Resting on the fact' }
 
         # Story Lines (B-33): the map has the focus, arrows read the beats
         # in story words, and Enter opens the scene on the Desk.

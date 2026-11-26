@@ -3,7 +3,26 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-26 (Wave 2 Slint UI/UX design-system overhaul on `ui/design-system-overhaul`).
+Last updated: 2026-11-26 (Wave 3 Final Verification & NVDA step prep on `bd52882`).
+
+**State at 2026-11-26, Wave 3 (Release Build, Selftest & Cross-App Verification):**
+- **Fresh Flagship Release Builds (`bd52882`, `--locked`, `D:\build\qa\*`):**
+  - `byron.exe` (`D:\build\qa\byron\release\byron.exe`) and `byron-studio.exe` (`D:\build\qa\byron-app\release\byron-studio.exe`) built cleanly in release profile.
+  - **Release `--selftest`:** `byron-studio.exe --selftest D:\build\scratch\qa-byron-st` (isolated scratch dir, `BYRON_CLI=D:\build\qa\byron\release\byron.exe`) passed **69/69 steps across 46/46 journeys** (exit 0).
+  - **Cross-App MCP (`X-01..X-03`, `A-05`):** `HOUSECAT_HEADLESS=D:\build\qa\housecat\release\housecat-headless.exe cargo test --release -p byron-cli --test cross_app_mcp --locked -- --ignored` passed **1/1** (`an_agent_drives_the_kit_round_trip_across_both_apps`, 10.54s) against freshly built Housecat `96db07a4`.
+- **NVDA & Real-Input Prep (`app/checks/byron-nvda.psd1`):**
+  - Updated `byron-nvda.psd1` for the Wave 2 tabbed Canon layout (`Author | Reader at...`, `Facts | Names & Aliases`) and added NVDA steps covering Assist (`Ctrl+Shift+A`), Ledger thread edit form (`Title`, `Notes (author only)`, load-bearing checkbox), and Desk marker bar + thread/fact link pickers (`Ctrl+M`).
+  - **Interactive desktop rerun owed (`WinSta0\Default`):** automated workers run on an isolated `WinSta0\exebox-*` desktop where `GetForegroundWindow()` returns `0` and `tools/ui-harness` (`SendInput` / `SetForegroundWindow`) rightly refuses to send keys. Run on an interactive desktop (zero rebuild needed; uses the already-built `D:\build\qa\*` binaries and `D:\build\scratch\qa-byron-st` scratch projects):
+    ```powershell
+    $env:UI_HARNESS_LANE = 'byron'; Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+    # Google Japanese Input + Microsoft Japanese IME on Desk editor & Notebook field:
+    powershell -NoProfile -ExecutionPolicy Bypass -File B:\dev\atelier-ws\jethaforge\tools\ui-harness\Test-Ime.ps1 -Exe D:\build\qa\byron-app\release\byron-studio.exe -Arguments '--open','D:\build\scratch\qa-byron-st\selftest.byron','--scene','Arrival','--journal','D:\build\scratch\qa-byron-ime-journal' -EditName 'Scene text' -ComposingLike 'IME composing*' -ReportPath D:\build\scratch\qa-byron-ime-google.txt
+    powershell -NoProfile -ExecutionPolicy Bypass -File B:\dev\atelier-ws\jethaforge\tools\ui-harness\Test-Ime.ps1 -Exe D:\build\qa\byron-app\release\byron-studio.exe -Arguments '--open','D:\build\scratch\qa-byron-st\selftest.byron','--scene','Arrival','--journal','D:\build\scratch\qa-byron-ime-journal' -EditName 'Scene text' -ComposingLike 'IME composing*' -JapaneseIme Microsoft -ReportPath D:\build\scratch\qa-byron-ime-ms.txt
+    powershell -NoProfile -ExecutionPolicy Bypass -File B:\dev\atelier-ws\jethaforge\tools\ui-harness\Test-Ime.ps1 -Exe D:\build\qa\byron-app\release\byron-studio.exe -Arguments '--open','D:\build\scratch\qa-byron-st\selftest.byron','--scene','Arrival','--panel','notebook','--journal','D:\build\scratch\qa-byron-ime-journal' -EditName 'New note' -ReportPath D:\build\scratch\qa-byron-ime-note-google.txt
+    powershell -NoProfile -ExecutionPolicy Bypass -File B:\dev\atelier-ws\jethaforge\tools\ui-harness\Test-Ime.ps1 -Exe D:\build\qa\byron-app\release\byron-studio.exe -Arguments '--open','D:\build\scratch\qa-byron-st\selftest.byron','--scene','Arrival','--panel','notebook','--journal','D:\build\scratch\qa-byron-ime-journal' -EditName 'New note' -JapaneseIme Microsoft -ReportPath D:\build\scratch\qa-byron-ime-note-ms.txt
+    # NVDA (Desk, Ledger + thread edit, Notebook, tabbed Canon, Assist, Command Palette, Marker bar, Story Lines + 2nd window):
+    powershell -NoProfile -ExecutionPolicy Bypass -File B:\dev\atelier-ws\jethaforge\tools\ui-harness\Test-Nvda.ps1 -Exe D:\build\qa\byron-app\release\byron-studio.exe -Arguments '--open','D:\build\scratch\qa-byron-st\moved.byron','--scene','Bridge','--journal','D:\build\scratch\qa-byron-nvda-journal' -Steps B:\dev\writing\mundane\app\checks\byron-nvda.psd1 -WorkDirectory D:\build\scratch\qa-byron-nvda -ReportPath D:\build\scratch\qa-byron-nvda.txt
+    ```
 
 **State at 2026-11-26, Wave 2 (Slint UI/UX Design-System Overhaul):**
 - **Foundation & Modularization:**
