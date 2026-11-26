@@ -22,6 +22,7 @@ pub mod actions;
 mod actions_assist;
 mod actions_checks;
 mod actions_here;
+mod actions_interchange;
 mod actions_lines;
 mod actions_markers;
 mod actions_notebook;

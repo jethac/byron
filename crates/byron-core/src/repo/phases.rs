@@ -89,6 +89,8 @@ impl Store {
         if !scope.is_author() {
             for p in &mut out {
                 p.card.remove("system_prompt");
+                p.card.remove("post_history_instructions");
+                p.card.remove("character_book");
                 // mes_example must draw only from chunks <= N: if the card
                 // marks examples_from_prose, rebuild it from scoped chunks.
                 if p.examples_from_prose {

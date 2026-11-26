@@ -170,6 +170,7 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
             ("story_lines", json!({})),
             ("plan_context", json!({"at": "1.1.1"})),
             ("plan_context", json!({"at": format!("1.{n}.1")})),
+            ("plan_templates", json!({})),
             ("series_overview", json!({})),
             ("queue_list", json!({})),
         ] {

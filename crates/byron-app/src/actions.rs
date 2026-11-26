@@ -25,6 +25,7 @@ use std::path::Path;
 use crate::actions_assist as assist;
 use crate::actions_checks as c;
 use crate::actions_here as h;
+use crate::actions_interchange as ic;
 use crate::actions_lines as sl;
 use crate::actions_markers as m;
 use crate::actions_notebook as n;
@@ -1764,6 +1765,87 @@ static REGISTRY: &[ActionSpec] = &[
         writes: false,
         aliases: &[],
         run: pl::plan_context,
+    },
+    ActionSpec {
+        name: "card_import",
+        title: "Import a character card",
+        journey: "B-07",
+        description: "Import a SillyTavern V2 or V3 character card (.json or .png with chara/ccv3 tEXt chunk) verbatim into a Character and voice phase. Any embedded character_book entries become Proposed facts with Imported provenance (never auto-asserted). Author sessions only.",
+        params: &[
+            ParamSpec { name: "path", kind: ParamKind::String, required: true, help: "Path to the .json or .png character card file." },
+            ParamSpec { name: "entity", kind: ParamKind::String, required: false, help: "Attach the voice phase to an existing character (id or name) instead of creating a new one." },
+            ParamSpec { name: "label", kind: ParamKind::String, required: false, help: "Voice phase label (defaults to \"Imported card\")." },
+            ParamSpec { name: "from", kind: ParamKind::String, required: false, help: "Where the voice phase starts (book.chapter.scene; defaults to 1.1.1)." },
+            ParamSpec { name: "until", kind: ParamKind::String, required: false, help: "Where the voice phase stops, exclusive (book.chapter.scene)." },
+            ParamSpec { name: "source", kind: ParamKind::String, required: false, help: "Provenance source label for any imported lorebook entries." },
+            ParamSpec { name: "import_lorebook", kind: ParamKind::Boolean, required: false, help: "Whether to import an embedded character_book as Proposed facts (default true)." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Stable key so retrying the same import maps to the same entity/phase ids." },
+        ],
+        writes: true,
+        aliases: &["voice_phase_import_card"],
+        run: ic::card_import,
+    },
+    ActionSpec {
+        name: "card_export",
+        title: "Export a character card",
+        journey: "B-07",
+        description: "Export a character's voice phase as a lossless SillyTavern V2 or V3 JSON or PNG card. Non-Author scopes gate unrevealed canonical names and strip system_prompt. Author sessions only.",
+        params: &[
+            ParamSpec { name: "phase", kind: ParamKind::String, required: false, help: "Voice phase id from voice_phase_list." },
+            ParamSpec { name: "entity", kind: ParamKind::String, required: false, help: "Character id or name (used when the character has one phase)." },
+            ParamSpec { name: "format", kind: ParamKind::String, required: false, help: "json (default) or png." },
+            ParamSpec { name: "version", kind: ParamKind::String, required: false, help: "auto (default, preserves original spec), v2, or v3." },
+            ParamSpec { name: "out", kind: ParamKind::String, required: false, help: "Destination file path; must not exist yet. Not needed for a dry run." },
+            ParamSpec { name: "base_png", kind: ParamKind::String, required: false, help: "Optional existing PNG image to embed the card chunk into (when format is png)." },
+            ParamSpec { name: "scope", kind: ParamKind::String, required: false, help: "author (default), reader, or translator." },
+            ParamSpec { name: "upto", kind: ParamKind::String, required: false, help: "Position bound when scope is reader or translator (book.chapter.scene)." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: ic::card_export,
+    },
+    ActionSpec {
+        name: "lorebook_import",
+        title: "Import a lorebook",
+        journey: "B-07",
+        description: "Import a SillyTavern/Agnai lorebook or world-info JSON (or PNG card character_book) into Proposed canon facts with Imported provenance and keyword triggers in the note. Never auto-asserted. Author sessions only.",
+        params: &[
+            ParamSpec { name: "path", kind: ParamKind::String, required: true, help: "Path to the lorebook .json (or .png card with character_book)." },
+            ParamSpec { name: "subject", kind: ParamKind::String, required: false, help: "Attach imported facts to an existing entity (id or name); otherwise creates a Concept entity for the lorebook." },
+            ParamSpec { name: "source", kind: ParamKind::String, required: false, help: "Provenance source label (defaults to file name)." },
+            ParamSpec { name: "at", kind: ParamKind::String, required: false, help: "Start/reveal position for the proposed facts (defaults to 1.1.1)." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Stable key so retrying the same import maps to the same ids." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: ic::lorebook_import,
+    },
+    ActionSpec {
+        name: "plan_templates",
+        title: "List story-method templates",
+        journey: "B-08",
+        description: "List the built-in optional story-method plan tree templates (Three-Act, Save the Cat, Hero's Journey, Kishōtenketsu, Seven-Point, Snowflake).",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: ic::plan_templates,
+    },
+    ActionSpec {
+        name: "plan_apply_template",
+        title: "Apply a story-method template",
+        journey: "B-08",
+        description: "Seed a hierarchical plan tree with empty summaries from a built-in story-method template. Optional, never enforced, dry-run previewable, and idempotent. Author sessions only.",
+        params: &[
+            ParamSpec { name: "template", kind: ParamKind::String, required: true, help: "Template id: three_act, save_the_cat, heros_journey, kishotenketsu, seven_point, or snowflake." },
+            ParamSpec { name: "book", kind: ParamKind::Integer, required: false, help: "Book number from 1 (default 1)." },
+            ParamSpec { name: "start_chapter", kind: ParamKind::Integer, required: false, help: "First chapter covered by the template from 1 (default 1)." },
+            ParamSpec { name: "chapters", kind: ParamKind::Integer, required: false, help: "Number of chapters the template spans." },
+            ParamSpec { name: "parent", kind: ParamKind::String, required: false, help: "Optional parent plan node id to nest the template under." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Stable key so retrying the same call maps to the same plan nodes." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: ic::plan_apply_template,
     },
     ActionSpec {
         name: "series_overview",

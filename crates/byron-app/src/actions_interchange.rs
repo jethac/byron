@@ -1,0 +1,544 @@
+//! Actions for interchange formats and story-method templates:
+//! - B-07 Character cards (SillyTavern V2/V3 JSON & PNG) and lorebooks (`#74`, `#82`)
+//! - B-08 Story-method plan templates (`#81`)
+//!
+//! Registered in [`crate::actions`]. Every write action requires an Author
+//! session, honours `dry_run`, reports `changed`, is idempotent, and returns
+//! actionable `{error, next}` messages.
+
+use std::path::{Path, PathBuf};
+
+use byron_core::ids::{EntityId, NodeId, PhaseId};
+use byron_core::{Position, Scope};
+use byron_formats::{
+    apply_story_template, export_card_json_bytes, export_card_png_bytes, export_phase_card,
+    import_card_file, import_lorebook_file, list_story_templates, CardImportOptions, CardVersion,
+    LorebookImportOptions, TemplateApplyOptions,
+};
+use serde_json::{json, Map, Value};
+
+use crate::actions::{path_text, store_error, text, ActionError, AgentSession};
+use crate::actions_checks::resolve_entity;
+
+type ActionResult = Result<Value, ActionError>;
+
+fn need<'a>(
+    args: &'a Map<String, Value>,
+    name: &str,
+    example: &str,
+) -> Result<&'a str, ActionError> {
+    text(args, name).ok_or_else(|| {
+        ActionError::new(
+            format!("`{name}` is required."),
+            format!("Call again with `{name}`, for example {example}."),
+        )
+    })
+}
+
+fn need_path<'a>(
+    args: &'a Map<String, Value>,
+    name: &str,
+    example: &str,
+) -> Result<&'a str, ActionError> {
+    path_text(args, name).ok_or_else(|| {
+        ActionError::new(
+            format!("`{name}` is required."),
+            format!("Call again with `{name}`, for example {example}."),
+        )
+    })
+}
+
+fn parse_position(name: &str, value: &str) -> Result<Position, ActionError> {
+    Position::parse(value).map_err(|e| {
+        ActionError::new(
+            format!("`{name}` is not a position: {e}"),
+            format!("Give `{name}` as book.chapter.scene, for example 1.1.1."),
+        )
+    })
+}
+
+fn failed(what: &str, error: impl std::fmt::Display) -> ActionError {
+    ActionError::new(
+        format!("{what}: {error:#}"),
+        "Nothing was changed. Fix what the message names and call again.",
+    )
+}
+
+/// Run an import closure inside a store transaction, detecting whether the
+/// project snapshot changed and rolling back on `dry_run` or no-op.
+pub(crate) fn run_import_atomic(
+    session: &AgentSession,
+    dry_run: bool,
+    what: &str,
+    run: impl FnOnce(&byron_core::Store) -> anyhow::Result<Value>,
+) -> ActionResult {
+    let store = session.project.store();
+    let before = serde_json::to_value(session.project.snapshot().map_err(store_error)?)
+        .unwrap_or(Value::Null);
+    let mut outcome: Option<(Value, bool)> = None;
+    let mut error: Option<String> = None;
+    let result = store.atomic(|s| match run(s) {
+        Ok(report) => {
+            let after = session
+                .project
+                .snapshot()
+                .map(|snap| serde_json::to_value(snap).unwrap_or(Value::Null))
+                .map_err(|e| byron_core::Error::Other(format!("{e:#}")))?;
+            let changed = after != before;
+            outcome = Some((report, changed));
+            if dry_run || !changed {
+                return Err(byron_core::Error::Other("rolled back".into()));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            error = Some(format!("{e:#}"));
+            Err(byron_core::Error::Other("failed".into()))
+        }
+    });
+    if let Some(message) = error {
+        return Err(failed(&format!("{what} failed"), message));
+    }
+    match outcome {
+        Some((report, changed)) => {
+            if !dry_run && changed {
+                result.map_err(store_error)?;
+            }
+            Ok(json!({
+                "dry_run": dry_run,
+                "changed": changed,
+                "imported": report,
+            }))
+        }
+        None => Err(failed(what, "no result")),
+    }
+}
+
+/// Write a single output file idempotently with atomic no-clobber creation:
+/// never overwrites an existing file (even under concurrent invocations), and
+/// reports `changed: false` when the destination already holds identical bytes.
+pub(crate) fn write_fresh_file(out: &Path, what: &str, bytes: &[u8]) -> Result<bool, ActionError> {
+    use std::io::Write;
+    if out.is_dir() {
+        return Err(ActionError::new(
+            format!("{} is a directory, not a file.", out.display()),
+            "Choose a file path that does not exist yet.",
+        ));
+    }
+    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| failed(&format!("Could not create {}", parent.display()), e))?;
+    }
+    // Write to a unique temporary file in the same directory, then publish with
+    // `hard_link` (atomic no-clobber on POSIX & Windows) so concurrent writers
+    // can never replace an already-published destination.
+    let file_name = out
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export".to_string());
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = out.with_file_name(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| failed(&format!("{what} temp file was not created"), e))?;
+    if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+        drop(f);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(failed(&format!("{what} was not written"), e));
+    }
+    drop(f);
+
+    match std::fs::hard_link(&tmp, out) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tmp);
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&tmp);
+            if out.is_dir() {
+                return Err(ActionError::new(
+                    format!("{} is a directory, not a file.", out.display()),
+                    "Choose a file path that does not exist yet.",
+                ));
+            }
+            if let Ok(existing) = std::fs::read(out) {
+                if existing == bytes {
+                    return Ok(false);
+                }
+            }
+            Err(ActionError::new(
+                format!("{} already exists with different content.", out.display()),
+                "Choose a file path that does not exist yet. Byron never overwrites existing exports.",
+            ))
+        }
+        Err(e) => {
+            // Fallback for filesystems that disallow hard links: atomic `create_new` directly.
+            let _ = std::fs::remove_file(&tmp);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(out)
+            {
+                Ok(mut dest) => {
+                    if let Err(we) = dest.write_all(bytes).and_then(|()| dest.sync_all()) {
+                        drop(dest);
+                        let _ = std::fs::remove_file(out);
+                        return Err(failed(&format!("{what} was not written"), we));
+                    }
+                    Ok(true)
+                }
+                Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(existing) = std::fs::read(out) {
+                        if existing == bytes {
+                            return Ok(false);
+                        }
+                    }
+                    Err(ActionError::new(
+                        format!("{} already exists with different content.", out.display()),
+                        "Choose a file path that does not exist yet. Byron never overwrites existing exports.",
+                    ))
+                }
+                Err(_) => Err(failed(&format!("{what} was not published"), e)),
+            }
+        }
+    }
+}
+
+// ------------------------------------------------ B-07 Character Cards -----
+
+pub(crate) fn card_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a character card")?;
+    let path = PathBuf::from(need_path(
+        args,
+        "path",
+        "path to a SillyTavern V2/V3 .json or .png character card",
+    )?);
+    let entity: Option<EntityId> = match text(args, "entity") {
+        Some(wanted) => Some(resolve_entity(session, &Scope::Author, wanted)?),
+        None => None,
+    };
+    let from = text(args, "from")
+        .map(|s| parse_position("from", s))
+        .transpose()?;
+    let until = text(args, "until")
+        .map(|s| parse_position("until", s))
+        .transpose()?;
+    let opts = CardImportOptions {
+        entity,
+        label: text(args, "label").map(str::to_string),
+        from,
+        until,
+        source: text(args, "source").map(str::to_string),
+        import_lorebook: args.get("import_lorebook").and_then(Value::as_bool),
+        request_key: text(args, "request_key").map(str::to_string),
+    };
+    run_import_atomic(session, dry_run, "The character card import", |store| {
+        let r = import_card_file(store, &path, &opts)?;
+        Ok(serde_json::to_value(r)?)
+    })
+}
+
+pub(crate) fn card_export(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Exporting a character card")?;
+    let store = session.project.store();
+    let format = text(args, "format").unwrap_or("json");
+    if !matches!(format, "json" | "png") {
+        return Err(ActionError::new(
+            format!("`format` is `{format}`."),
+            "Use `json` or `png`.",
+        ));
+    }
+    let version = match text(args, "version").unwrap_or("auto") {
+        "auto" => CardVersion::Auto,
+        "v2" | "2" | "2.0" => CardVersion::V2,
+        "v3" | "3" | "3.0" => CardVersion::V3,
+        other => {
+            return Err(ActionError::new(
+                format!("`version` is `{other}`."),
+                "Use `auto`, `v2`, or `v3`.",
+            ))
+        }
+    };
+
+    let scope = resolve_export_scope(args)?;
+
+    // Resolve phase either directly by `phase` id or via `entity` (when the entity has a phase).
+    let phase_id = resolve_phase_id(session, args, &scope)?;
+
+    let (card, card_json) = export_phase_card(store, &scope, &phase_id, version).map_err(|e| {
+        ActionError::new(
+            format!("The character card could not be exported: {e:#}"),
+            "Call voice_phase_list to check which phases are visible at this scope.",
+        )
+    })?;
+
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "changed": true,
+            "format": format,
+            "spec": card_json["spec"],
+            "spec_version": card_json["spec_version"],
+            "phase": phase_id.as_str(),
+            "card": card_json,
+        }));
+    }
+
+    let out = PathBuf::from(need_path(
+        args,
+        "out",
+        "destination .json or .png file path that does not exist yet",
+    )?);
+    let bytes = if format == "png" {
+        let base_png = match path_text(args, "base_png") {
+            Some(p) => Some(std::fs::read(p).map_err(|e| {
+                ActionError::new(
+                    format!("Could not read base_png `{p}`: {e}"),
+                    "Pass an existing valid PNG file for `base_png`, or leave it out.",
+                )
+            })?),
+            None => None,
+        };
+        export_card_png_bytes(store, &scope, &phase_id, version, base_png.as_deref())
+            .map_err(|e| failed("The PNG character card could not be encoded", e))?
+    } else {
+        export_card_json_bytes(store, &scope, &phase_id, version)
+            .map_err(|e| failed("The JSON character card could not be encoded", e))?
+    };
+
+    let changed = write_fresh_file(&out, "The character card", &bytes)?;
+    Ok(json!({
+        "dry_run": false,
+        "changed": changed,
+        "format": format,
+        "spec": card.spec,
+        "spec_version": card.spec_version,
+        "phase": phase_id.as_str(),
+        "path": out.display().to_string(),
+        "bytes": bytes.len(),
+    }))
+}
+
+fn resolve_export_scope(args: &Map<String, Value>) -> Result<Scope, ActionError> {
+    let scope_name = text(args, "scope").unwrap_or("author");
+    match scope_name {
+        "author" => {
+            if text(args, "upto").is_some() {
+                return Err(ActionError::new(
+                    "`upto` is only used with `reader` or `translator` scope.",
+                    "Set `scope` to `reader` or `translator`, or omit `upto`.",
+                ));
+            }
+            Ok(Scope::Author)
+        }
+        "reader" => {
+            let upto = parse_position("upto", need(args, "upto", "\"1.5.1\"")?)?;
+            Ok(Scope::Reader { upto })
+        }
+        "translator" => {
+            let upto = parse_position("upto", need(args, "upto", "\"1.5.1\"")?)?;
+            Ok(Scope::Translator {
+                upto,
+                redact: Default::default(),
+            })
+        }
+        other => Err(ActionError::new(
+            format!("`scope` is `{other}`."),
+            "Use `author`, `reader`, or `translator`.",
+        )),
+    }
+}
+
+fn resolve_phase_id(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    scope: &Scope,
+) -> Result<PhaseId, ActionError> {
+    if let Some(pid) = text(args, "phase") {
+        return Ok(PhaseId::from_string(pid));
+    }
+    if let Some(ent) = text(args, "entity") {
+        let eid = resolve_entity(session, &Scope::Author, ent)?;
+        let phases = session
+            .project
+            .store()
+            .phases(scope, Some(&eid))
+            .map_err(store_error)?;
+        match phases.as_slice() {
+            [one] => return Ok(one.id.clone()),
+            [] => {
+                return Err(ActionError::new(
+                    format!("Entity `{ent}` has no voice phase visible in this scope."),
+                    "Add or import a voice phase first, or widen the export scope.",
+                ))
+            }
+            many => {
+                let ids: Vec<&str> = many.iter().map(|p| p.id.as_str()).collect();
+                return Err(ActionError::new(
+                    format!(
+                        "Entity `{ent}` has {} voice phases; specify which one with `phase`.",
+                        many.len()
+                    ),
+                    format!("Pass `phase` set to one of: {}.", ids.join(", ")),
+                ));
+            }
+        }
+    }
+    Err(ActionError::new(
+        "Either `phase` or `entity` is required.",
+        "Call voice_phase_list and pass `phase` (or `entity` if the character has one phase).",
+    ))
+}
+
+// ------------------------------------------------ B-07 Lorebook Import -----
+
+pub(crate) fn lorebook_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a lorebook")?;
+    let path = PathBuf::from(need_path(
+        args,
+        "path",
+        "path to a SillyTavern or Agnai lorebook .json (or PNG card with character_book)",
+    )?);
+    let subject: Option<EntityId> = match text(args, "subject") {
+        Some(wanted) => Some(resolve_entity(session, &Scope::Author, wanted)?),
+        None => None,
+    };
+    let at = text(args, "at")
+        .map(|s| parse_position("at", s))
+        .transpose()?;
+    let opts = LorebookImportOptions {
+        subject,
+        source: text(args, "source").map(str::to_string),
+        at,
+        request_key: text(args, "request_key").map(str::to_string),
+    };
+    run_import_atomic(session, dry_run, "The lorebook import", |store| {
+        let r = import_lorebook_file(store, &path, &opts)?;
+        Ok(serde_json::to_value(r)?)
+    })
+}
+
+// ------------------------------------------------ B-08 Story Templates -----
+
+pub(crate) fn plan_templates(
+    _session: &AgentSession,
+    _args: &Map<String, Value>,
+    _dry_run: bool,
+) -> ActionResult {
+    let templates = list_story_templates();
+    Ok(json!({ "templates": templates }))
+}
+
+pub(crate) fn plan_apply_template(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Applying a story-method template")?;
+    let template = need(
+        args,
+        "template",
+        "\"three_act\", \"save_the_cat\", \"heros_journey\", \"kishotenketsu\", \"seven_point\", or \"snowflake\"",
+    )?;
+
+    let positive_u64 = |name: &str| -> Result<Option<u64>, ActionError> {
+        match args.get(name) {
+            None => Ok(None),
+            Some(Value::Number(n)) => match n.as_u64() {
+                Some(v) if v >= 1 => Ok(Some(v)),
+                _ => Err(ActionError::new(
+                    format!("`{name}` must be a whole number, 1 or more."),
+                    format!("Pass `{name}` as a positive integer, or omit it."),
+                )),
+            },
+            _ => Err(ActionError::new(
+                format!("`{name}` must be an integer."),
+                format!("Pass `{name}` as a positive integer, or omit it."),
+            )),
+        }
+    };
+
+    let book = match positive_u64("book")? {
+        Some(v) => u16::try_from(v).map_err(|_| {
+            ActionError::new(
+                "`book` is too large.",
+                "Use a book number between 1 and 65535.",
+            )
+        })?,
+        None => 1,
+    };
+    let start_chapter = match positive_u64("start_chapter")? {
+        Some(v) => u32::try_from(v).map_err(|_| {
+            ActionError::new(
+                "`start_chapter` is too large.",
+                "Use a valid chapter number from 1.",
+            )
+        })?,
+        None => 1,
+    };
+    let chapters = match positive_u64("chapters")? {
+        Some(v) => Some(u32::try_from(v).map_err(|_| {
+            ActionError::new(
+                "`chapters` is too large.",
+                "Use a valid chapter count from 1.",
+            )
+        })?),
+        None => None,
+    };
+    let parent = text(args, "parent").map(NodeId::from_string);
+    let opts = TemplateApplyOptions {
+        book,
+        start_chapter,
+        chapters,
+        parent,
+        request_key: text(args, "request_key").map(str::to_string),
+    };
+
+    let report =
+        apply_story_template(session.project.store(), template, &opts, dry_run).map_err(|e| {
+            ActionError::new(
+                format!("The template could not be applied: {e:#}"),
+                "Call plan_templates to see valid template ids, and check `parent`/`chapters`.",
+            )
+        })?;
+
+    let nodes: Vec<Value> = report
+        .nodes
+        .iter()
+        .map(|n| {
+            json!({
+                "id": n.id.as_str(),
+                "parent": n.parent.as_ref().map(|p| p.as_str()),
+                "order": n.order,
+                "label": n.label,
+                "from": n.span.0.to_string(),
+                "until": n.span.1.map(|p| p.to_string()),
+                "summary": n.summary,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "dry_run": dry_run,
+        "changed": report.changed,
+        "created": report.created,
+        "template": report.template_id,
+        "name": report.template_name,
+        "nodes": nodes,
+    }))
+}
