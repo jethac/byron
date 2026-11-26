@@ -1,0 +1,1150 @@
+// The Desk (B-10..B-19, B-31): resizable 3-pane writing workspace with
+// collapsible Plan Context, caret-level B-14 Canon sidebar, B-15 early-reveal
+// fix offer, B-14 alias Link/Ignore offer, B-16 marker bar & sidebar, and
+// B-18 quick notebook popover.
+import { ListView } from "std-widgets.slint";
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption,
+    ProseEditor, EditorMark, MarkStyle, Icons, Icon, IconButton,
+    Badge, BadgeTone, StatusPill, Chip, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, CollapsibleSection, EmptyState,
+    SegmentedControl, HorizontalSplitPane, SplitHandle, SplitOrientation,
+    InlineOffer, Popover
+} from "@jethaforge";
+import {
+    SceneRow, DeskState, WaitingMarkerRow, SceneMarkerRow, NoteRow,
+    HereRow, AliasOffer, EarlyNameOffer, PlanContextRow
+} from "types.slint";
+
+export component DeskView inherits Rectangle {
+    // ---- scenes rail
+    in property <[SceneRow]> scenes;
+    in property <string> active-scene;
+    in property <string> active-title;
+    in property <string> active-position;
+    in-out property <string> new-scene-title;
+    in-out property <string> new-scene-book: "1";
+    in-out property <string> new-scene-chapter: "1";
+    in-out property <string> new-scene-number: "1";
+    in property <string> scene-error;
+    in-out property <bool> show-new-scene-form: false;
+    callback select-scene(id: string);
+    callback create-scene(title: string, chapter: string, number: string);
+    callback new-chapter();
+    callback finish-chapter();
+
+    // ---- draft & banners
+    in property <DeskState> desk-state;
+    in property <string> save-error;
+    in property <int> draft-words;
+    in property <string> pending-title;
+    in property <bool> pending-navigation;
+    in property <string> pending-close;
+    in property <bool> recovery-offered;
+    in property <string> recovery-detail;
+    in property <string> journal-error;
+    in property <[SceneRow]> drafts-waiting;
+    in-out property <string> draft-text <=> editor.text;
+    in property <length> editor-font-size: 16px;
+    out property <bool> editor-has-selection: editor.has-selection;
+    out property <bool> editor-composing: editor.composing;
+    out property <string> editor-preedit-text: editor.preedit-text;
+    out property <int> editor-cursor-offset: editor.cursor-offset;
+    out property <int> editor-anchor-offset: editor.anchor-offset;
+
+    callback draft-edited(text: string);
+    callback caret-moved(offset: int);
+    callback save();
+    callback confirm-navigation();
+    callback cancel-navigation();
+    callback resolve-close(choice: string);
+    callback restore-recovery();
+    callback discard-recovery();
+    callback discard-waiting-draft(id: string);
+    callback dismiss-save-error();
+
+    // ---- plan context (B-17)
+    in property <[string]> plan-context;
+    in property <[PlanContextRow]> plan-context-rows;
+    in property <[string]> plan-establish-labels;
+    in property <[string]> plan-plant-labels;
+    in property <[string]> plan-thread-labels;
+    in-out property <bool> plan-context-expanded: true;
+    in-out property <string> quick-intention;
+    callback save-quick-intention(text: string);
+    callback open-map();
+
+    // ---- markers (B-16, B-31)
+    in property <[EditorMark]> scene-marks;
+    in property <[WaitingMarkerRow]> waiting-markers;
+    in property <[SceneMarkerRow]> scene-markers;
+    in property <string> marker-error;
+    in property <string> marker-next;
+    in-out property <string> marker-kind: "foreshadow";
+    in-out property <string> marker-note;
+    in-out property <string> marker-thread;
+    in-out property <string> marker-fact;
+    in property <[SelectOption]> marker-thread-options;
+    in property <[SelectOption]> marker-fact-options;
+    in-out property <bool> marker-bar-expanded: false;
+    callback mark-selection(anchor: int, cursor: int, kind: string, note: string);
+    callback reattach-marker(proposal: string, anchor: int, cursor: int);
+    callback reject-marker(proposal: string);
+    callback delete-marker(id: string);
+    callback open-queue-waiting();
+
+    // ---- canon at cursor (B-14) & early names (B-15)
+    in property <string> here-at;
+    in property <[HereRow]> here-rows;
+    in property <[string]> early-names;
+    in-out property <bool> here-show-later: false;
+    in property <AliasOffer> alias-offer;
+    in property <EarlyNameOffer> early-name-offer;
+    callback accept-alias-offer(name: string, entity-id: string);
+    callback ignore-alias-offer(name: string);
+    callback dismiss-alias-offer();
+    callback apply-early-name-fix(start: int, end: int, replacement: string);
+    callback open-alias-in-canon(entity-id: string);
+    callback dismiss-early-name-offer();
+
+    // ---- quick notebook & notebook sidebar tab (B-18)
+    in property <[NoteRow]> notes;
+    in-out property <bool> quick-note-open: false;
+    in-out property <string> quick-note-draft;
+    callback submit-quick-note(body: string);
+    callback delete-note(id: string);
+
+    // ---- layout state
+    in-out property <length> scenes-width: 232px;
+    in-out property <length> right-width: 288px;
+    in-out property <bool> show-scenes-rail: true;
+    in-out property <bool> show-right-rail: true;
+    in-out property <string> right-tab: "cursor"; // "cursor" | "markers" | "notebook"
+
+    public function focus-editor() { editor.focus-input(); }
+    public function replace-draft(old-length: int, text: string) { editor.replace-range(0, old-length, text); }
+    public function replace-editor-range(start: int, end: int, text: string) { editor.replace-range(start, end, text); }
+    public function mark-editor-selection() {
+        root.mark-selection(editor.anchor-offset, editor.cursor-offset, root.marker-kind, root.marker-note);
+    }
+    public function reattach-to-editor-selection(proposal: string) {
+        root.reattach-marker(proposal, editor.anchor-offset, editor.cursor-offset);
+    }
+    public function open-marker-bar() {
+        root.marker-bar-expanded = true;
+    }
+
+    background: Theme.color.canvas;
+
+    HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        spacing: 0px;
+
+        // ============================================================
+        // LEFT PANE: Scenes list + compact toggleable New Scene drawer
+        // ============================================================
+        if root.show-scenes-rail: Rectangle {
+            width: clamp(root.scenes-width, 196px, 380px);
+            background: Theme.color.surface;
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 0px;
+
+                PaneHeader {
+                    title: "Scenes";
+                    badge: "" + root.scenes.length;
+                    badge-tone: BadgeTone.neutral;
+                    IconButton {
+                        icon: root.show-new-scene-form ? Icons.close : Icons.plus;
+                        label: root.show-new-scene-form ? "Close new scene form" : "New scene";
+                        clicked => { root.show-new-scene-form = !root.show-new-scene-form; }
+                    }
+                }
+
+                // Scene rows list
+                ListView {
+                    vertical-stretch: 1;
+                    accessible-label: "Scenes, " + root.scenes.length + " rows";
+                    for row[index] in root.scenes: Rectangle {
+                        height: 44px;
+                        background: row.id == root.active-scene ? Theme.color.accent-subtle
+                            : sc-touch.has-hover ? Theme.color.surface-hover
+                            : transparent;
+                        accessible-role: list-item;
+                        accessible-label: row.position + " " + row.title + ", " + row.words + " words";
+                        accessible-item-index: index;
+                        accessible-item-selectable: true;
+                        accessible-item-selected: row.id == root.active-scene;
+                        accessible-action-default => { root.select-scene(row.id); }
+
+                        if row.id == root.active-scene: Rectangle {
+                            x: 0px;
+                            y: 6px;
+                            width: 3px;
+                            height: parent.height - 12px;
+                            border-radius: 1.5px;
+                            background: Theme.color.accent;
+                        }
+                        sc-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-scene(row.id); }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border-subtle; }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            cross-axis-alignment: center;
+                            Label {
+                                width: 46px;
+                                text: row.position;
+                                font-size: 10px;
+                                font-family: Theme.font-mono;
+                                color: row.id == root.active-scene ? Theme.color.accent : Theme.color.text-muted;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                            Label {
+                                horizontal-stretch: 1;
+                                text: row.title == "" ? "Untitled" : row.title;
+                                font-size: 12px;
+                                font-weight: row.id == root.active-scene ? 600 : 400;
+                                overflow: elide;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                            if row.has-waiting || row.has-draft: Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Theme.color.warning;
+                            }
+                            Label {
+                                text: row.words;
+                                font-size: 10px;
+                                font-family: Theme.font-mono;
+                                color: Theme.color.text-muted;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                        }
+                    }
+                }
+
+                // Collapsible New Scene form
+                if root.show-new-scene-form: Rectangle {
+                    background: Theme.color.surface-raised;
+                    VerticalLayout {
+                        padding: Theme.space-3;
+                        spacing: 8px;
+                        Rectangle { height: 1px; background: Theme.color.border; }
+                        SectionHeader { title: "ADD SCENE"; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            TextField { horizontal-stretch: 1; label: "Book"; size: ControlSize.sm; text <=> root.new-scene-book; }
+                            TextField { horizontal-stretch: 1; label: "Chapter"; size: ControlSize.sm; text <=> root.new-scene-chapter; }
+                            TextField { horizontal-stretch: 1; label: "Scene"; size: ControlSize.sm; text <=> root.new-scene-number; }
+                        }
+                        TextField {
+                            label: "Scene title";
+                            size: ControlSize.sm;
+                            placeholder: "Low Water at the Bell Loft";
+                            text <=> root.new-scene-title;
+                            accepted => { root.create-scene(root.new-scene-title, root.new-scene-chapter, root.new-scene-number); }
+                        }
+                        if root.scene-error != "": Paragraph { text: root.scene-error; font-size: 11px; color: Theme.color.danger; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+                            Button { text: "Cancel"; variant: ButtonVariant.ghost; size: ControlSize.xs; clicked => { root.show-new-scene-form = false; } }
+                            Button {
+                                text: "Add scene";
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.xs;
+                                enabled: root.new-scene-title != "";
+                                clicked => { root.create-scene(root.new-scene-title, root.new-scene-chapter, root.new-scene-number); }
+                            }
+                        }
+                    }
+                }
+
+                // Compact quick footer
+                Rectangle {
+                    height: 36px;
+                    background: Theme.color.surface;
+                    Rectangle { y: 0px; height: 1px; background: Theme.color.border; }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        cross-axis-alignment: center;
+                        Button {
+                            horizontal-stretch: 1;
+                            text: "Scene";
+                            left-icon: Icons.plus;
+                            variant: ButtonVariant.outline;
+                            size: ControlSize.xs;
+                            clicked => { root.show-new-scene-form = !root.show-new-scene-form; }
+                        }
+                        Button {
+                            horizontal-stretch: 1;
+                            text: "Chapter";
+                            left-icon: Icons.book-open;
+                            variant: ButtonVariant.outline;
+                            size: ControlSize.xs;
+                            clicked => { root.new-chapter(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.show-scenes-rail: SplitHandle {
+            orientation: SplitOrientation.horizontal;
+            size <=> root.scenes-width;
+            min-size: 196px;
+            max-size: 380px;
+            default-size: 248px;
+            label: "Resize scenes panel";
+        }
+
+        // ============================================================
+        // CENTER PANE: Scene Header + Banners + Plan Context + Editor
+        // ============================================================
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            // Scene Header Bar (B-14 / B-15 / B-19 style)
+            Rectangle {
+                height: 40px;
+                background: Theme.color.surface;
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+                HorizontalLayout {
+                    padding-left: Theme.space-3;
+                    padding-right: Theme.space-3;
+                    spacing: Theme.space-2;
+                    cross-axis-alignment: center;
+
+                    IconButton {
+                        icon: Icons.columns;
+                        label: root.show-scenes-rail ? "Hide scenes sidebar" : "Show scenes sidebar";
+                        clicked => { root.show-scenes-rail = !root.show-scenes-rail; }
+                    }
+
+                    if root.active-position != "": Badge {
+                        text: root.active-position;
+                        tone: BadgeTone.neutral;
+                        mono: true;
+                        compact: true;
+                    }
+                    Label {
+                        horizontal-stretch: 1;
+                        text: root.active-scene == "" ? "No scene open" : (root.active-title == "" ? "Untitled scene" : root.active-title);
+                        font-size: 13px;
+                        font-weight: 650;
+                        overflow: elide;
+                    }
+
+                    if root.active-scene != "": StatusPill {
+                        text: root.desk-state == DeskState.clean ? "Saved"
+                            : root.desk-state == DeskState.dirty ? "Unsaved changes"
+                            : "Save failed";
+                        tone: root.desk-state == DeskState.clean ? BadgeTone.success
+                            : root.desk-state == DeskState.dirty ? BadgeTone.warning
+                            : BadgeTone.danger;
+                        dot-color: root.desk-state == DeskState.clean ? Theme.color.success
+                            : root.desk-state == DeskState.dirty ? Theme.color.warning
+                            : Theme.color.danger;
+                        compact: true;
+                    }
+
+                    if root.active-scene != "": Button {
+                        text: "Quick note";
+                        left-icon: Icons.bookmark;
+                        variant: ButtonVariant.ghost;
+                        size: ControlSize.xs;
+                        clicked => { root.quick-note-open = !root.quick-note-open; }
+                    }
+
+                    if root.active-scene != "": Button {
+                        text: "Finish";
+                        left-icon: Icons.check;
+                        variant: ButtonVariant.outline;
+                        size: ControlSize.xs;
+                        clicked => { root.finish-chapter(); }
+                    }
+
+                    if root.active-scene != "": Button {
+                        text: "Save";
+                        left-icon: Icons.save;
+                        variant: root.desk-state == DeskState.dirty ? ButtonVariant.primary : ButtonVariant.outline;
+                        size: ControlSize.xs;
+                        enabled: root.desk-state != DeskState.clean;
+                        clicked => { root.save(); }
+                    }
+
+                    IconButton {
+                        icon: Icons.eye;
+                        label: root.show-right-rail ? "Hide canon sidebar" : "Show canon sidebar";
+                        clicked => { root.show-right-rail = !root.show-right-rail; }
+                    }
+                }
+            }
+
+            // Contextual Banners Stack (only when active)
+            if root.pending-close != "": VerticalLayout {
+                padding: Theme.space-2;
+                Banner {
+                    tone: BannerTone.danger;
+                    show-icon: true;
+                    title: "This scene has unsaved changes.";
+                    body: root.pending-close == "window"
+                        ? "Closing Byron without saving discards them."
+                        : "Closing the project without saving discards them.";
+                    HorizontalLayout {
+                        padding-top: 4px;
+                        spacing: 6px;
+                        Button { text: "Save and close"; variant: ButtonVariant.primary; size: ControlSize.xs; clicked => { root.resolve-close("save"); } }
+                        Button { text: "Discard and close"; variant: ButtonVariant.danger; size: ControlSize.xs; clicked => { root.resolve-close("discard"); } }
+                        Button { text: "Keep editing"; variant: ButtonVariant.outline; size: ControlSize.xs; clicked => { root.resolve-close("keep"); } }
+                    }
+                }
+            }
+
+            if root.pending-navigation: VerticalLayout {
+                padding: Theme.space-2;
+                Banner {
+                    tone: BannerTone.danger;
+                    show-icon: true;
+                    title: "This scene has unsaved changes.";
+                    body: "Switching to “" + root.pending-title + "” without saving discards them.";
+                    primary-action: "Discard and switch";
+                    secondary-action: "Keep editing";
+                    primary-clicked => { root.confirm-navigation(); }
+                    secondary-clicked => { root.cancel-navigation(); }
+                }
+            }
+
+            if root.desk-state == DeskState.error: VerticalLayout {
+                padding: Theme.space-2;
+                Banner {
+                    tone: BannerTone.danger;
+                    show-icon: true;
+                    title: "The scene was not saved. Your text is kept.";
+                    body: root.save-error;
+                    primary-action: "Try again";
+                    secondary-action: "Dismiss";
+                    primary-clicked => { root.save(); }
+                    secondary-clicked => { root.dismiss-save-error(); }
+                }
+            }
+
+            if root.recovery-offered: VerticalLayout {
+                padding: Theme.space-2;
+                Banner {
+                    tone: BannerTone.warning;
+                    show-icon: true;
+                    title: "An unsaved draft of this scene was recovered.";
+                    body: root.recovery-detail;
+                    primary-action: "Restore draft";
+                    secondary-action: "Discard draft";
+                    primary-clicked => { root.restore-recovery(); }
+                    secondary-clicked => { root.discard-recovery(); }
+                }
+            }
+
+            for waiting in root.drafts-waiting: VerticalLayout {
+                padding-left: Theme.space-2;
+                padding-right: Theme.space-2;
+                padding-top: 4px;
+                Banner {
+                    tone: BannerTone.warning;
+                    compact: true;
+                    show-icon: true;
+                    title: "Recovered draft in “" + waiting.title + "”";
+                    body: "Open the scene to restore it, or discard the recovered draft.";
+                    primary-action: "Open " + waiting.title;
+                    secondary-action: "Discard";
+                    primary-clicked => { root.select-scene(waiting.id); }
+                    secondary-clicked => { root.discard-waiting-draft(waiting.id); }
+                }
+            }
+
+            if root.journal-error != "": VerticalLayout {
+                padding: Theme.space-2;
+                Banner {
+                    tone: BannerTone.warning;
+                    compact: true;
+                    title: "Draft recovery is unavailable. You can keep writing and saving.";
+                    body: root.journal-error;
+                }
+            }
+
+            // B-31 Waiting Markers Banner on the open scene
+            if root.waiting-markers.length > 0: VerticalLayout {
+                padding-left: Theme.space-2;
+                padding-right: Theme.space-2;
+                padding-top: 4px;
+                spacing: 4px;
+                for waiting in root.waiting-markers: Banner {
+                    tone: BannerTone.warning;
+                    compact: true;
+                    show-icon: true;
+                    title: "Marker needs reattaching — select the new words in the scene";
+                    body: waiting.summary;
+                    primary-action: "Attach to selection";
+                    secondary-action: "Let it go";
+                    primary-clicked => { root.reattach-to-editor-selection(waiting.proposal); }
+                    secondary-clicked => { root.reject-marker(waiting.proposal); }
+                }
+            }
+
+            // B-17 Collapsible Plan Context Drawer
+            if root.active-scene != "": Rectangle {
+                background: Theme.color.surface-raised;
+                accessible-role: groupbox;
+                accessible-label: "Plan context: " + (root.plan-context.length == 0 ? "no plan node covers this scene yet" : root.plan-context[0]);
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+                VerticalLayout {
+                    padding-left: Theme.space-3;
+                    padding-right: Theme.space-3;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    CollapsibleSection {
+                        title: root.active-position != "" ? "PLAN CONTEXT · " + root.active-position : "PLAN CONTEXT";
+                        badge: root.plan-context-rows.length > 0
+                            ? root.plan-context-rows.length + (root.plan-context-rows.length == 1 ? " node" : " nodes")
+                            : "unplanned";
+                        badge-tone: root.plan-context-rows.length > 0 ? BadgeTone.accent : BadgeTone.subtle;
+                        expanded <=> root.plan-context-expanded;
+
+                        if root.plan-context-rows.length == 0: HorizontalLayout {
+                            spacing: Theme.space-2;
+                            cross-axis-alignment: center;
+                            TextField {
+                                horizontal-stretch: 1;
+                                size: ControlSize.sm;
+                                placeholder: "One-line intention for this scene (optional)…";
+                                text <=> root.quick-intention;
+                                accepted(t) => { root.save-quick-intention(t); }
+                            }
+                            Button {
+                                text: "Add to Map";
+                                variant: ButtonVariant.outline;
+                                size: ControlSize.xs;
+                                enabled: root.quick-intention != "";
+                                clicked => { root.save-quick-intention(root.quick-intention); }
+                            }
+                            Button {
+                                text: "Open Map";
+                                variant: ButtonVariant.ghost;
+                                size: ControlSize.xs;
+                                clicked => { root.open-map(); }
+                            }
+                        }
+
+                        if root.plan-context-rows.length > 0: VerticalLayout {
+                            spacing: 4px;
+                            for node in root.plan-context-rows: HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: center;
+                                Badge { text: node.label; tone: BadgeTone.neutral; compact: true; }
+                                Label {
+                                    horizontal-stretch: 1;
+                                    text: node.summary != "" ? node.summary : "(" + node.status + ")";
+                                    font-size: 11px;
+                                    color: node.summary != "" ? Theme.color.text : Theme.color.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+                            if root.plan-establish-labels.length > 0 || root.plan-plant-labels.length > 0: HorizontalLayout {
+                                padding-top: 2px;
+                                spacing: 6px;
+                                alignment: start;
+                                cross-axis-alignment: center;
+                                for est in root.plan-establish-labels: Badge {
+                                    text: "Establish: " + est;
+                                    tone: BadgeTone.info;
+                                    compact: true;
+                                }
+                                for pl in root.plan-plant-labels: Badge {
+                                    text: "Plant only, do not state · " + pl;
+                                    tone: BadgeTone.warning;
+                                    compact: true;
+                                }
+                            }
+                            if root.plan-thread-labels.length > 0: HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for tr in root.plan-thread-labels: Badge {
+                                    text: tr;
+                                    tone: BadgeTone.accent;
+                                    compact: true;
+                                    dot-color: Theme.color.accent;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Main Prose Editor or Empty State
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.color.canvas;
+
+                if root.active-scene == "": EmptyState {
+                    width: parent.width;
+                    height: parent.height;
+                    icon: Icons.file-text;
+                    title: root.scenes.length == 0 ? "Your desk is ready" : "Choose a scene to write";
+                    description: root.scenes.length == 0
+                        ? "Start a new chapter or add your first scene from the sidebar to begin writing."
+                        : "Pick any scene from the left list, or create a new chapter to continue your series.";
+                    primary-action: "New chapter";
+                    secondary-action: "Add scene";
+                    primary-clicked => { root.new-chapter(); }
+                    secondary-clicked => { root.show-scenes-rail = true; root.show-new-scene-form = true; }
+                }
+
+                editor := ProseEditor {
+                    width: 100%;
+                    height: 100%;
+                    visible: root.active-scene != "";
+                    label: "Scene text";
+                    placeholder: "Start writing…";
+                    font-size: root.editor-font-size;
+                    measure: 740px;
+                    content-padding: 24px;
+                    decorations: root.scene-marks;
+                    show-decorations: true;
+                    edited(text) => { root.draft-edited(text); }
+                    cursor-moved => { root.caret-moved(self.cursor-offset); }
+                }
+
+                // Floating Quick Notebook Popover (B-18 step 1, Ctrl+Shift+N)
+                if root.quick-note-open && root.active-scene != "": Rectangle {
+                    x: max(16px, (parent.width - 440px) / 2);
+                    y: max(16px, parent.height - 128px);
+                    width: min(440px, parent.width - 32px);
+                    height: quick-note-card.preferred-height;
+                    z: 40;
+                    quick-note-card := Card {
+                        width: 100%;
+                        raised: true;
+                        selected: true;
+                        card-padding: Theme.space-3;
+                        label: "Notebook quick note";
+                        VerticalLayout {
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                Label { horizontal-stretch: 1; text: "Notebook quick note"; font-size: 11px; font-weight: 650; color: Theme.color.accent; }
+                                Label { text: "Enter saves · Esc closes"; font-size: 10px; color: Theme.color.text-muted; }
+                                IconButton { icon: Icons.close; label: "Close quick note"; clicked => { root.quick-note-open = false; } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                TextField {
+                                    horizontal-stretch: 1;
+                                    size: ControlSize.sm;
+                                    placeholder: "Jot an author-only idea without leaving your sentence…";
+                                    text <=> root.quick-note-draft;
+                                    accepted(t) => {
+                                        if (t != "") {
+                                            root.submit-quick-note(t);
+                                            root.quick-note-open = false;
+                                        }
+                                    }
+                                }
+                                Button {
+                                    text: "To notebook";
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    enabled: root.quick-note-draft != "";
+                                    clicked => {
+                                        root.submit-quick-note(root.quick-note-draft);
+                                        root.quick-note-open = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Contextual Selection Marker Bar (B-16)
+            if root.active-scene != "": Rectangle {
+                background: Theme.color.surface;
+                Rectangle { y: 0px; height: 1px; background: Theme.color.border; }
+                VerticalLayout {
+                    padding-left: Theme.space-3;
+                    padding-right: Theme.space-3;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 6px;
+
+                    // Top compact bar: shows selection prompt or collapses cleanly
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Icon { icon: Icons.tag; size: 13px; color: editor.has-selection ? Theme.color.accent : Theme.color.text-muted; }
+                        Label {
+                            text: editor.has-selection ? "Selection ready to mark" : "Highlight prose to anchor a marker (Ctrl+M)";
+                            font-size: 11px;
+                            font-weight: editor.has-selection ? 600 : 400;
+                            color: editor.has-selection ? Theme.color.text : Theme.color.text-muted;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Label {
+                            text: root.draft-words + (root.draft-words == 1 ? " word" : " words");
+                            font-size: 11px;
+                            font-family: Theme.font-mono;
+                            color: Theme.color.text-muted;
+                        }
+                        Button {
+                            text: root.marker-bar-expanded || editor.has-selection ? "Hide marker options" : "Mark selection…";
+                            variant: ButtonVariant.ghost;
+                            size: ControlSize.xs;
+                            clicked => { root.marker-bar-expanded = !root.marker-bar-expanded; }
+                        }
+                    }
+
+                    // Expanded marker controls (auto-shows when text is selected!)
+                    if editor.has-selection || root.marker-bar-expanded: VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 5px;
+                            alignment: start;
+                            Chip { text: "Foreshadow"; selected: root.marker-kind == "foreshadow"; clicked => { root.marker-kind = "foreshadow"; } }
+                            Chip { text: "Payoff"; tone: BadgeTone.success; selected: root.marker-kind == "payoff"; clicked => { root.marker-kind = "payoff"; } }
+                            Chip { text: "Motif"; tone: BadgeTone.purple; selected: root.marker-kind == "motif"; clicked => { root.marker-kind = "motif"; } }
+                            Chip { text: "Wordplay"; tone: BadgeTone.info; selected: root.marker-kind == "wordplay"; clicked => { root.marker-kind = "wordplay"; } }
+                            Chip { text: "Meaningful name"; selected: root.marker-kind == "meaningful_name"; clicked => { root.marker-kind = "meaningful_name"; } }
+                            Chip { text: "Load-bearing"; tone: BadgeTone.warning; selected: root.marker-kind == "load_bearing"; clicked => { root.marker-kind = "load_bearing"; } }
+                            Chip { text: "Note"; selected: root.marker-kind == "note"; clicked => { root.marker-kind = "note"; } }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            cross-axis-alignment: end;
+                            TextField {
+                                horizontal-stretch: 1;
+                                size: ControlSize.sm;
+                                label: "Why (your note)";
+                                placeholder: "She does not know yet what it opens…";
+                                text <=> root.marker-note;
+                            }
+                            Select {
+                                width: 170px;
+                                size: ControlSize.sm;
+                                label: "For the thread";
+                                value <=> root.marker-thread;
+                                options: root.marker-thread-options;
+                            }
+                            Select {
+                                width: 190px;
+                                size: ControlSize.sm;
+                                label: "Resting on the fact";
+                                value <=> root.marker-fact;
+                                options: root.marker-fact-options;
+                            }
+                            Button {
+                                text: "Mark selection";
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: editor.has-selection;
+                                clicked => { root.mark-editor-selection(); }
+                            }
+                        }
+                    }
+
+                    if root.marker-error != "": Banner {
+                        tone: BannerTone.danger;
+                        compact: true;
+                        body: root.marker-error + " " + root.marker-next;
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // RIGHT PANE: Contextual Sidebar (At Cursor | Markers | Notebook)
+        // ============================================================
+        if root.show-right-rail && root.active-scene != "": SplitHandle {
+            orientation: SplitOrientation.horizontal;
+            size <=> root.right-width;
+            min-size: 240px;
+            max-size: 460px;
+            default-size: 300px;
+            reverse: true;
+            label: "Resize canon sidebar";
+        }
+
+        if root.show-right-rail && root.active-scene != "": Rectangle {
+            width: clamp(root.right-width, 240px, 460px);
+            background: Theme.color.surface;
+            accessible-role: groupbox;
+            accessible-label: "At " + root.here-at;
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 0px;
+
+                // Right rail mode switcher
+                Rectangle {
+                    height: 40px;
+                    background: Theme.color.surface;
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        SegmentedControl {
+                            compact: true;
+                            value <=> root.right-tab;
+                            label: "Desk sidebar view";
+                            options: [
+                                { id: "cursor", label: "Cursor" },
+                                { id: "markers", label: "Markers (" + root.scene-markers.length + ")" },
+                                { id: "notebook", label: "Notes" },
+                            ];
+                        }
+                    }
+                }
+
+                // ---- TAB 1: AT CURSOR (B-14 & B-15) ----
+                if root.right-tab == "cursor": Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(self.height, here-col.preferred-height);
+
+                    here-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        padding: Theme.space-3;
+                        spacing: Theme.space-3;
+
+                        VerticalLayout {
+                            spacing: 6px;
+                            SectionHeader {
+                                title: "AT CURSOR · " + root.here-at;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Badge {
+                                    text: root.early-names.length == 0 ? "No early reveals in this scene" : root.early-names.length + " early reveal(s)";
+                                    tone: root.early-names.length == 0 ? BadgeTone.success : BadgeTone.danger;
+                                    compact: true;
+                                }
+                            }
+                        }
+
+                        // B-15 Early-Reveal Quick-Fix Card (anchored in sidebar when caret/scene hits early name)
+                        if root.early-name-offer.visible: CalloutCard {
+                            tone: BannerTone.danger;
+                            show-icon: true;
+                            title: "Early reveal · “" + root.early-name-offer.used-name + "”";
+                            body: root.early-name-offer.reason;
+                            HorizontalLayout {
+                                padding-top: 4px;
+                                spacing: 6px;
+                                if root.early-name-offer.replacement != "": Button {
+                                    text: "Use “" + root.early-name-offer.replacement + "”";
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.xs;
+                                    clicked => {
+                                        root.apply-early-name-fix(
+                                            root.early-name-offer.byte-start,
+                                            root.early-name-offer.byte-end,
+                                            root.early-name-offer.replacement
+                                        );
+                                    }
+                                }
+                                Button {
+                                    text: "Open in Canon";
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.xs;
+                                    clicked => { root.open-alias-in-canon(root.early-name-offer.entity-id); }
+                                }
+                            }
+                        }
+
+                        // Additional early names list (B-15)
+                        if root.early-names.length > 0 && !root.early-name-offer.visible: CalloutCard {
+                            tone: BannerTone.danger;
+                            show-icon: true;
+                            title: "Names used too early";
+                            VerticalLayout {
+                                spacing: 4px;
+                                for line in root.early-names: Paragraph { text: line; font-size: 11px; color: Theme.color.danger; }
+                            }
+                        }
+
+                        // B-14 Unlinked Alias Match Offer (Link / Ignore — never silent!)
+                        if root.alias-offer.visible: CalloutCard {
+                            tone: BannerTone.accent;
+                            title: "Alias match";
+                            body: "“" + root.alias-offer.text + "” looks like " + root.alias-offer.entity-name + ". Link it as a known alias?";
+                            primary-action: "Link";
+                            secondary-action: "Ignore";
+                            primary-clicked => { root.accept-alias-offer(root.alias-offer.text, root.alias-offer.entity-id); }
+                            secondary-clicked => { root.ignore-alias-offer(root.alias-offer.text); }
+                        }
+
+                        if root.here-rows.length == 0: EmptyState {
+                            icon: Icons.users;
+                            title: "No canon mentioned here";
+                            description: "Mention a character, place, or object from Canon and their truth at " + root.here-at + " appears here.";
+                        }
+
+                        // Entity cards (B-14 steps 1, 3, 4)
+                        for row in root.here-rows: Card {
+                            raised: true;
+                            selected: row.at-caret;
+                            left-bar: row.at-caret ? Theme.color.accent : transparent;
+                            card-padding: Theme.space-3;
+                            label: row.name;
+
+                            VerticalLayout {
+                                spacing: 5px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    cross-axis-alignment: center;
+                                    Label {
+                                        horizontal-stretch: 1;
+                                        text: row.name;
+                                        font-size: 13px;
+                                        font-weight: 650;
+                                        overflow: elide;
+                                    }
+                                    if row.at-caret: Rectangle {
+                                        width: 7px;
+                                        height: 7px;
+                                        border-radius: 3.5px;
+                                        background: Theme.color.accent;
+                                    }
+                                }
+
+                                // Current known aliases
+                                if row.current-aliases != "": Paragraph {
+                                    text: "Known as " + row.current-aliases;
+                                    font-size: 11px;
+                                    color: Theme.color.text-muted;
+                                }
+                                if row.current-aliases == "" && row.known != "": Paragraph {
+                                    text: row.known;
+                                    font-size: 11px;
+                                    color: Theme.color.text-muted;
+                                }
+
+                                // Expired aliases shown struck-through (B-14 step 3)
+                                if row.expired-aliases != "": Rectangle {
+                                    height: exp-lbl.preferred-height + 2px;
+                                    exp-lbl := Label {
+                                        text: "No longer: " + row.expired-aliases;
+                                        font-size: 11px;
+                                        color: Theme.color.text-muted;
+                                        opacity: 0.72;
+                                        overflow: elide;
+                                    }
+                                    Rectangle {
+                                        x: 56px;
+                                        y: parent.height / 2;
+                                        width: max(0px, min(parent.width - 56px, exp-lbl.preferred-width - 56px));
+                                        height: 1px;
+                                        background: Theme.color.text-muted.with-alpha(0.6);
+                                    }
+                                }
+
+                                // Facts true here
+                                if row.facts != "": Paragraph {
+                                    text: row.facts;
+                                    font-size: 11px;
+                                    color: Theme.color.text;
+                                }
+
+                                // Voice phase
+                                if row.voice != "": HorizontalLayout {
+                                    spacing: 6px;
+                                    cross-axis-alignment: center;
+                                    Label { text: "Voice"; font-size: 10px; font-weight: 600; color: Theme.color.text-muted; }
+                                    Badge { text: row.voice; tone: BadgeTone.purple; compact: true; }
+                                }
+
+                                // Open threads
+                                if row.threads != "": HorizontalLayout {
+                                    spacing: 5px;
+                                    cross-axis-alignment: center;
+                                    Rectangle { width: 8px; height: 3px; border-radius: 1.5px; background: Theme.color.accent; }
+                                    Label { text: row.threads; font-size: 10px; color: Theme.color.text-muted; overflow: elide; }
+                                }
+
+                                // Collapsible dimmed Later (N) section (B-14 step 4)
+                                if row.later != "": CollapsibleSection {
+                                    title: "Later";
+                                    count: row.later-count;
+                                    dashed: true;
+                                    expanded: root.here-show-later;
+                                    toggled(e) => { root.here-show-later = e; }
+                                    Badge { text: "later"; tone: BadgeTone.subtle; compact: true; }
+                                    Paragraph {
+                                        text: row.later;
+                                        font-size: 11px;
+                                        color: Theme.color.text-muted;
+                                        opacity: 0.8;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- TAB 2: MARKERS HERE (B-16 step 4) ----
+                if root.right-tab == "markers": Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(self.height, mk-col.preferred-height);
+
+                    mk-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        padding: Theme.space-3;
+                        spacing: Theme.space-2;
+
+                        SectionHeader { title: "MARKERS HERE"; count: root.scene-markers.length; }
+
+                        if root.scene-markers.length == 0: EmptyState {
+                            icon: Icons.tag;
+                            title: "No markers in this scene";
+                            description: "Select prose in the editor and click Mark selection (Ctrl+M) to track foreshadowing, payoffs, and load-bearing lines.";
+                        }
+
+                        for mk in root.scene-markers: Card {
+                            raised: true;
+                            left-bar: mk.thread-color != transparent ? mk.thread-color : Theme.color.accent;
+                            card-padding: Theme.space-3;
+                            label: mk.kind-label + ": " + mk.quote;
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    cross-axis-alignment: center;
+                                    Badge {
+                                        text: mk.kind-label;
+                                        tone: mk.kind == "load_bearing" ? BadgeTone.warning
+                                            : mk.kind == "payoff" ? BadgeTone.success
+                                            : BadgeTone.accent;
+                                        compact: true;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    IconButton {
+                                        icon: Icons.trash;
+                                        label: "Delete marker";
+                                        clicked => { root.delete-marker(mk.id); }
+                                    }
+                                }
+                                Paragraph {
+                                    text: "“" + mk.quote + "”";
+                                    font-size: 11px;
+                                    color: Theme.color.text;
+                                }
+                                if mk.note != "": Paragraph {
+                                    text: mk.note;
+                                    font-size: 11px;
+                                    color: Theme.color.text-muted;
+                                }
+                                if mk.thread-name != "": HorizontalLayout {
+                                    spacing: 5px;
+                                    cross-axis-alignment: center;
+                                    Rectangle { width: 10px; height: 3px; border-radius: 1.5px; background: mk.thread-color != transparent ? mk.thread-color : Theme.color.accent; }
+                                    Label { text: mk.thread-name; font-size: 10px; font-weight: 500; color: Theme.color.text-muted; overflow: elide; }
+                                }
+                                if mk.fact-label != "": Label {
+                                    text: "Fact: " + mk.fact-label;
+                                    font-size: 10px;
+                                    color: Theme.color.text-muted;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- TAB 3: NOTEBOOK SIDEBAR (B-18 step 3) ----
+                if root.right-tab == "notebook": Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(self.height, nb-col.preferred-height);
+
+                    nb-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        padding: Theme.space-3;
+                        spacing: Theme.space-2;
+
+                        SectionHeader { title: "NOTEBOOK · AUTHOR ONLY"; count: root.notes.length; }
+                        Label {
+                            text: "Never exported to kits. Never sent to models.";
+                            font-size: 10px;
+                            color: Theme.color.text-muted;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            TextField {
+                                horizontal-stretch: 1;
+                                size: ControlSize.sm;
+                                placeholder: "Jot an idea…";
+                                text <=> root.quick-note-draft;
+                                accepted(t) => { if (t != "") { root.submit-quick-note(t); } }
+                            }
+                            Button {
+                                text: "Keep";
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.quick-note-draft != "";
+                                clicked => { root.submit-quick-note(root.quick-note-draft); }
+                            }
+                        }
+
+                        if root.notes.length == 0: EmptyState {
+                            icon: Icons.bookmark;
+                            title: "Notebook is empty";
+                            description: "Drop ideas here any time with Ctrl+7 or Quick note.";
+                            dashed: true;
+                        }
+
+                        for n in root.notes: Card {
+                            raised: true;
+                            dashed: true;
+                            card-padding: Theme.space-2;
+                            label: n.body;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 3px;
+                                    Paragraph { text: n.body; font-size: 12px; }
+                                    Label { text: "no position · " + (n.when != "" ? n.when : "author only"); font-size: 10px; color: Theme.color.text-muted; }
+                                }
+                                IconButton {
+                                    icon: Icons.trash;
+                                    label: "Delete note";
+                                    clicked => { root.delete-note(n.id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

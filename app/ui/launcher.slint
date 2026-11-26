@@ -1,0 +1,188 @@
+// Byron project launcher (B-01, B-02).
+import { Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption, Icons, Icon, Card, Banner, BannerTone, PathField, SectionHeader, Badge, BadgeTone } from "@jethaforge";
+import { RecentProjectRow } from "types.slint";
+
+export component LauncherView inherits Rectangle {
+    in-out property <string> launcher-path;
+    in-out property <string> launcher-title;
+    in-out property <string> launcher-kind: "original";
+    in property <string> launcher-error;
+    in property <[RecentProjectRow]> recent-projects;
+
+    callback browse-folder();
+    callback open-project(path: string);
+    callback create-project(path: string, title: string, kind: string);
+
+    background: Theme.color.canvas;
+
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: max(self.height, outer.preferred-height);
+
+        outer := VerticalLayout {
+            width: parent.width;
+            min-height: parent.height;
+            alignment: center;
+            padding: Theme.space-6;
+
+            HorizontalLayout {
+                alignment: center;
+
+                VerticalLayout {
+                    width: min(600px, max(360px, root.width - 48px));
+                    spacing: Theme.space-4;
+
+                    // Brand Hero Header
+                    HorizontalLayout {
+                        spacing: Theme.space-3;
+                        cross-axis-alignment: center;
+                        Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: Theme.radius-lg;
+                            background: Theme.color.accent-subtle;
+                            border-width: 1px;
+                            border-color: Theme.color.accent.with-alpha(0.35);
+                            Icon {
+                                icon: Icons.book-open;
+                                size: 22px;
+                                color: Theme.color.accent;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Label {
+                                text: "Byron";
+                                font-size: 22px;
+                                font-weight: 700;
+                                letter-spacing: -0.3px;
+                            }
+                            Label {
+                                text: "Continuity-aware writing studio — every fact, reveal, and promise kept in order.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    // Recent Projects Card (B-02 quick reopen)
+                    if root.recent-projects.length > 0: Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Recent projects";
+                        SectionHeader { title: "RECENT PROJECTS"; count: root.recent-projects.length; }
+                        VerticalLayout {
+                            spacing: 4px;
+                            for proj in root.recent-projects: Card {
+                                raised: true;
+                                interactive: true;
+                                card-padding: Theme.space-2;
+                                label: proj.title + " — " + proj.path;
+                                clicked => { root.open-project(proj.path); }
+                                HorizontalLayout {
+                                    spacing: Theme.space-2;
+                                    cross-axis-alignment: center;
+                                    Icon { icon: Icons.folder-open; size: 14px; color: Theme.color.accent; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 1px;
+                                        Label { text: proj.title; font-size: 12px; font-weight: 600; overflow: elide; }
+                                        Label { text: proj.path; font-size: 10px; font-family: Theme.font-mono; color: Theme.color.text-muted; overflow: elide; }
+                                    }
+                                    if proj.kind != "": Badge { text: proj.kind; tone: BadgeTone.neutral; compact: true; }
+                                    Icon { icon: Icons.chevron-right; size: 14px; color: Theme.color.text-muted; }
+                                }
+                            }
+                        }
+                    }
+
+                    // Main Open / Create Project Card
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-5;
+                        label: "Open or create a project";
+
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                Label { text: "Open or create a project"; font-size: 16px; font-weight: 650; letter-spacing: -0.15px; }
+                                Paragraph {
+                                    text: "A Byron project is a folder on your disk. Choose an existing project folder to open it, or an empty folder to start a new series.";
+                                    font-size: 12px;
+                                    color: Theme.color.text-muted;
+                                }
+                            }
+
+                            PathField {
+                                label: "Project folder";
+                                placeholder: "C:\\Writing\\my-series.byron";
+                                text <=> root.launcher-path;
+                                browse-clicked => { root.browse-folder(); }
+                                accepted(t) => {
+                                    if (root.launcher-title == "") {
+                                        root.open-project(t);
+                                    } else {
+                                        root.create-project(t, root.launcher-title, root.launcher-kind);
+                                    }
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.color.border-subtle; }
+
+                            SectionHeader { title: "NEW PROJECT DETAILS"; hint: "Needed only when creating"; }
+
+                            TextField {
+                                label: "Title (for a new project)";
+                                placeholder: "The Drowned Bell";
+                                text <=> root.launcher-title;
+                            }
+
+                            Select {
+                                label: "Kind (for a new project)";
+                                value <=> root.launcher-kind;
+                                options: [
+                                    { value: "original", label: "Original work — your own series and canon", enabled: true },
+                                    { value: "fix_it", label: "Fix-it fiction — forked from a reference canon with divergence tracking", enabled: true },
+                                    { value: "reference", label: "Reference canon — cited source work to fork from later", enabled: true },
+                                ];
+                            }
+
+                            if root.launcher-error != "": Banner {
+                                tone: BannerTone.danger;
+                                show-icon: true;
+                                compact: true;
+                                body: root.launcher-error;
+                            }
+
+                            HorizontalLayout {
+                                padding-top: Theme.space-1;
+                                spacing: Theme.space-2;
+                                alignment: end;
+                                Button {
+                                    text: "Open existing";
+                                    variant: ButtonVariant.outline;
+                                    left-icon: Icons.folder-open;
+                                    enabled: root.launcher-path != "";
+                                    clicked => { root.open-project(root.launcher-path); }
+                                }
+                                Button {
+                                    text: "Create project";
+                                    variant: ButtonVariant.primary;
+                                    left-icon: Icons.plus;
+                                    enabled: root.launcher-path != "" && root.launcher-title != "";
+                                    clicked => { root.create-project(root.launcher-path, root.launcher-title, root.launcher-kind); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

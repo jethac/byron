@@ -1,0 +1,642 @@
+// Unified Queue (B-36) uniting Continuity Check (B-35), Waiting Markers (B-31),
+// Extraction Proposals (B-24), Stale Reviews (#47), Translator Returns (B-44/X-02),
+// and Checker Rules toggles (B-35 step 5).
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, Checkbox,
+    Icons, Icon, IconButton,
+    Badge, BadgeTone, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, EmptyState,
+    SegmentedControl, SplitHandle, SplitOrientation, PathField
+} from "@jethaforge";
+import {
+    FindingView, CheckerRuleRow, WaitingMarkerRow, ReturnNoteRow, QueueItemRow
+} from "types.slint";
+
+export component QueueView inherits VerticalLayout {
+    // Active sub-tab: "all" | "findings" | "waiting" | "proposals" | "returns" | "rules"
+    in-out property <string> active-tab: "findings";
+    in-out property <length> list-width: 380px;
+
+    // Unified queue items (B-36)
+    in property <[QueueItemRow]> queue-items;
+    in property <int> queue-total;
+
+    // Continuity check (B-35)
+    in property <[FindingView]> findings;
+    in property <bool> check-ran;
+    in property <string> check-summary;
+    in property <string> check-error;
+    in-out property <string> selected-finding-id;
+    in property <[CheckerRuleRow]> checker-rules;
+    callback run-check();
+    callback apply-finding-fix(id: string);
+    callback open-position(position: string);
+    callback toggle-checker-rule(rule-id: string, enabled: bool);
+
+    // Cross-scene waiting markers (B-31)
+    in property <[WaitingMarkerRow]> all-waiting-markers;
+    callback open-scene(scene-id: string);
+    callback reject-marker(proposal: string);
+
+    // Translator returns (B-44 / X-02)
+    in property <[ReturnNoteRow]> return-notes;
+    in property <int> return-pending;
+    in-out property <string> returns-path;
+    in-out property <string> return-selected;
+    in property <string> returns-message;
+    in property <string> returns-error;
+    callback browse-returns();
+    callback import-returns(path: string);
+    callback decide-return(id: string, resolve: bool);
+
+    // Unified queue actions (assert/reject proposed facts, dismiss stale review)
+    callback act-on-queue(kind: string, id: string, action: string);
+
+    public function focus-run-check() { run-check-btn.focus(); }
+
+    spacing: 0px;
+
+    // Top Header + Tab Switcher
+    PaneHeader {
+        title: "Queue";
+        icon: Icons.shield-check;
+        badge: root.queue-total > 0 ? root.queue-total + " open" : "All clear";
+        badge-tone: root.queue-total > 0 ? BadgeTone.warning : BadgeTone.success;
+        hint: root.check-summary;
+        run-check-btn := Button {
+            text: "Run check";
+            left-icon: Icons.refresh;
+            variant: ButtonVariant.primary;
+            size: ControlSize.xs;
+            clicked => { root.run-check(); }
+        }
+    }
+
+    Rectangle {
+        height: 40px;
+        background: Theme.color.surface;
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+        HorizontalLayout {
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            spacing: Theme.space-2;
+            cross-axis-alignment: center;
+            SegmentedControl {
+                compact: true;
+                label: "Queue filter";
+                value <=> root.active-tab;
+                options: [
+                    { id: "all", label: "All (" + root.queue-total + ")" },
+                    { id: "findings", label: "Findings (" + root.findings.length + ")" },
+                    { id: "waiting", label: "Waiting markers (" + root.all-waiting-markers.length + ")" },
+                    { id: "returns", label: "Returns (" + root.return-pending + ")" },
+                    { id: "proposals", label: "Proposals & Stale" },
+                    { id: "rules", label: "Rules" },
+                ];
+            }
+        }
+    }
+
+    // =========================================================================
+    // TAB: ALL UNIFIED QUEUE (B-36)
+    // =========================================================================
+    if root.active-tab == "all": Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: max(self.height, all-col.preferred-height);
+
+        all-col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: Theme.space-4;
+            spacing: Theme.space-2;
+
+            if root.queue-items.length == 0: EmptyState {
+                icon: Icons.circle-check;
+                title: "Queue is clear";
+                description: "No continuity findings, waiting markers, proposed facts, or translator questions need attention right now.";
+                primary-action: "Run continuity check";
+                primary-clicked => { root.run-check(); }
+            }
+
+            for item in root.queue-items: Card {
+                raised: true;
+                left-bar: item.severity == "error" ? Theme.color.danger
+                    : item.severity == "warning" ? Theme.color.warning
+                    : item.kind == "translator_return" ? Theme.color.thread-7
+                    : item.kind == "extraction" ? Theme.color.purple
+                    : Theme.color.accent;
+                card-padding: Theme.space-3;
+                label: item.kind-label + ": " + item.title;
+
+                HorizontalLayout {
+                    spacing: Theme.space-3;
+                    cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            Badge {
+                                text: item.kind-label;
+                                tone: item.severity == "error" ? BadgeTone.danger
+                                    : item.severity == "warning" ? BadgeTone.warning
+                                    : item.kind == "extraction" ? BadgeTone.purple
+                                    : item.kind == "translator_return" ? BadgeTone.info
+                                    : BadgeTone.neutral;
+                                compact: true;
+                            }
+                            if item.position != "": Badge { text: item.position; mono: true; compact: true; }
+                            Label { horizontal-stretch: 1; text: item.title; font-size: 12px; font-weight: 600; overflow: elide; }
+                        }
+                        if item.subtitle != "": Paragraph { text: item.subtitle; font-size: 11px; color: Theme.color.text-muted; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        if item.primary-label != "": Button {
+                            text: item.primary-label;
+                            variant: ButtonVariant.primary;
+                            size: ControlSize.xs;
+                            clicked => { root.act-on-queue(item.kind, item.id, item.primary-action); }
+                        }
+                        if item.secondary-label != "": Button {
+                            text: item.secondary-label;
+                            variant: ButtonVariant.outline;
+                            size: ControlSize.xs;
+                            clicked => { root.act-on-queue(item.kind, item.id, item.secondary-action); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // TAB: CONTINUITY FINDINGS (B-35)
+    // =========================================================================
+    if root.active-tab == "findings": VerticalLayout {
+        vertical-stretch: 1;
+        spacing: 0px;
+
+        if root.check-error != "": VerticalLayout {
+            padding: Theme.space-3;
+            Banner { tone: BannerTone.danger; show-icon: true; compact: true; body: root.check-error; }
+        }
+
+        if root.findings.length == 0: EmptyState {
+            vertical-stretch: 1;
+            icon: Icons.circle-check;
+            title: root.check-ran ? "No continuity findings" : "Run a continuity check";
+            description: root.check-ran
+                ? "Your canon, reveal gates, threads, and markers are consistent."
+                : "Click Run check to scan early reveals, overdue promises, contradictions, and glossary drift.";
+            primary-action: "Run check";
+            primary-clicked => { root.run-check(); }
+        }
+
+        if root.findings.length > 0: HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            // Left: Findings list grouped by severity
+            Rectangle {
+                width: clamp(root.list-width, 280px, 560px);
+                background: Theme.color.surface;
+
+                Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.width;
+                    content-height: max(self.height, find-col.preferred-height);
+
+                    find-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        padding: Theme.space-2;
+                        spacing: 4px;
+
+                        for f in root.findings: Card {
+                            raised: true;
+                            selected: f.id == root.selected-finding-id;
+                            interactive: true;
+                            left-bar: f.severity == "Error" ? Theme.color.danger
+                                : f.severity == "Warning" ? Theme.color.warning
+                                : Theme.color.accent;
+                            card-padding: Theme.space-3;
+                            label: f.severity + ": " + f.message;
+                            clicked => { root.selected-finding-id = f.id; }
+
+                            VerticalLayout {
+                                spacing: 3px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    cross-axis-alignment: center;
+                                    Badge {
+                                        text: f.severity;
+                                        tone: f.severity == "Error" ? BadgeTone.danger
+                                            : f.severity == "Warning" ? BadgeTone.warning
+                                            : BadgeTone.info;
+                                        compact: true;
+                                    }
+                                    Label { horizontal-stretch: 1; text: f.heading; font-size: 11px; font-family: Theme.font-mono; color: Theme.color.text-muted; overflow: elide; }
+                                }
+                                Paragraph { text: f.message; font-size: 12px; font-weight: 500; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            SplitHandle {
+                orientation: SplitOrientation.horizontal;
+                size <=> root.list-width;
+                min-size: 280px;
+                max-size: 560px;
+                default-size: 380px;
+                label: "Resize findings list";
+            }
+
+            // Right: Finding Evidence & Suggested Fix Workbench (B-35 step 3)
+            Flickable {
+                horizontal-stretch: 1;
+                content-width: self.width;
+                content-height: max(self.height, det-col.preferred-height);
+
+                det-col := VerticalLayout {
+                    width: parent.width;
+                    alignment: start;
+                    padding: Theme.space-4;
+                    spacing: Theme.space-3;
+
+                    for f in root.findings: Rectangle {
+                        visible: f.id == root.selected-finding-id || (root.selected-finding-id == "" && f.id == root.findings[0].id);
+                        height: self.visible ? f-card.preferred-height : 0px;
+                        clip: true;
+
+                        f-card := Card {
+                            width: parent.width;
+                            raised: false;
+                            left-bar: f.severity == "Error" ? Theme.color.danger
+                                : f.severity == "Warning" ? Theme.color.warning
+                                : Theme.color.accent;
+                            card-padding: Theme.space-4;
+                            label: f.heading;
+
+                            VerticalLayout {
+                                spacing: Theme.space-3;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: center;
+                                    Badge {
+                                        text: f.severity;
+                                        tone: f.severity == "Error" ? BadgeTone.danger
+                                            : f.severity == "Warning" ? BadgeTone.warning
+                                            : BadgeTone.info;
+                                    }
+                                    Label { horizontal-stretch: 1; text: f.heading; font-size: 14px; font-weight: 650; overflow: elide; }
+                                }
+
+                                Paragraph { text: f.message; font-size: 13px; }
+
+                                if f.evidence != "": VerticalLayout {
+                                    spacing: 4px;
+                                    SectionHeader { title: "EVIDENCE"; }
+                                    Rectangle {
+                                        border-radius: Theme.radius-sm;
+                                        background: Theme.color.surface-sunken;
+                                        border-width: 1px;
+                                        border-color: Theme.color.border-subtle;
+                                        min-height: ev-p.preferred-height + 16px;
+                                        ev-p := Text {
+                                            x: 10px;
+                                            y: 8px;
+                                            width: parent.width - 20px;
+                                            text: f.evidence;
+                                            font-size: 12px;
+                                            font-family: Theme.font-mono;
+                                            color: Theme.color.text-muted;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                if f.fix != "": CalloutCard {
+                                    tone: BannerTone.accent;
+                                    title: "SUGGESTED FIX";
+                                    body: f.fix;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    if f.fixable: Button {
+                                        text: "Apply fix";
+                                        variant: ButtonVariant.primary;
+                                        size: ControlSize.sm;
+                                        clicked => { root.apply-finding-fix(f.id); }
+                                    }
+                                    if f.position != "": Button {
+                                        text: "Open at " + f.position;
+                                        variant: ButtonVariant.outline;
+                                        size: ControlSize.sm;
+                                        clicked => { root.open-position(f.position); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // TAB: WAITING MARKERS ACROSS ALL SCENES (B-31)
+    // =========================================================================
+    if root.active-tab == "waiting": Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: max(self.height, wait-col.preferred-height);
+
+        wait-col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: Theme.space-4;
+            spacing: Theme.space-3;
+
+            SectionHeader { title: "MARKERS WAITING TO REATTACH"; count: root.all-waiting-markers.length; }
+
+            if root.all-waiting-markers.length == 0: EmptyState {
+                icon: Icons.circle-check;
+                title: "No waiting markers";
+                description: "All markers in your project are cleanly anchored to saved prose.";
+            }
+
+            for wm in root.all-waiting-markers: Card {
+                raised: true;
+                left-bar: Theme.color.warning;
+                card-padding: Theme.space-3;
+                label: wm.summary;
+
+                HorizontalLayout {
+                    spacing: Theme.space-3;
+                    cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Badge { text: wm.kind != "" ? wm.kind : "Marker"; tone: BadgeTone.warning; compact: true; }
+                            if wm.scene-title != "": Badge { text: wm.scene-title; tone: BadgeTone.neutral; compact: true; }
+                            Label { text: "anchor text changed"; font-size: 11px; color: Theme.color.warning; }
+                        }
+                        Paragraph { text: wm.summary; font-size: 12px; }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        if wm.scene-id != "": Button {
+                            text: "Open on Desk";
+                            variant: ButtonVariant.primary;
+                            size: ControlSize.xs;
+                            clicked => { root.open-scene(wm.scene-id); }
+                        }
+                        Button {
+                            text: "Reject";
+                            variant: ButtonVariant.outline;
+                            size: ControlSize.xs;
+                            clicked => { root.reject-marker(wm.proposal); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // TAB: TRANSLATOR RETURNS (B-44 / X-02)
+    // =========================================================================
+    if root.active-tab == "returns": VerticalLayout {
+        vertical-stretch: 1;
+        spacing: 0px;
+
+        // Top Import Bar (`X-02` step 3)
+        Rectangle {
+            background: Theme.color.surface;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+            VerticalLayout {
+                padding: Theme.space-3;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: end;
+                    PathField {
+                        horizontal-stretch: 1;
+                        size: ControlSize.sm;
+                        label: "Translator returns file (.jsonl)";
+                        placeholder: "returns-ch12.jsonl";
+                        text <=> root.returns-path;
+                        browse-clicked => { root.browse-returns(); }
+                    }
+                    Button {
+                        text: "Import notes";
+                        left-icon: Icons.download;
+                        variant: ButtonVariant.primary;
+                        size: ControlSize.sm;
+                        enabled: root.returns-path != "";
+                        clicked => { root.import-returns(root.returns-path); }
+                    }
+                }
+                if root.returns-message != "": Banner { tone: BannerTone.success; compact: true; body: root.returns-message + " Prose and canon untouched."; }
+                if root.returns-error != "": Banner { tone: BannerTone.danger; compact: true; body: root.returns-error; }
+            }
+        }
+
+        Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, ret-col.preferred-height);
+
+            ret-col := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+
+                if root.return-notes.length == 0: EmptyState {
+                    icon: Icons.message-square;
+                    title: "No translator notes imported";
+                    description: "Import a returns .jsonl file from Housecat to review questions against your facts and passages.";
+                }
+
+                for rn in root.return-notes: Card {
+                    raised: true;
+                    selected: rn.id == root.return-selected;
+                    left-bar: rn.decision != "" ? Theme.color.border-strong
+                        : rn.status-kind == "verified" ? Theme.color.success
+                        : rn.status-kind == "missing" ? Theme.color.danger
+                        : rn.problem ? Theme.color.warning
+                        : Theme.color.thread-7;
+                    card-padding: Theme.space-3;
+                    label: rn.target + ": " + rn.note;
+
+                    HorizontalLayout {
+                        spacing: Theme.space-3;
+                        cross-axis-alignment: center;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                cross-axis-alignment: center;
+                                Label { text: rn.target; font-size: 12px; font-weight: 650; }
+                                Badge {
+                                    text: rn.status;
+                                    tone: rn.status-kind == "verified" ? BadgeTone.success
+                                        : rn.status-kind == "missing" ? BadgeTone.danger
+                                        : rn.problem ? BadgeTone.warning
+                                        : BadgeTone.neutral;
+                                    compact: true;
+                                }
+                                if rn.decision != "": Badge {
+                                    text: rn.decision;
+                                    tone: rn.decision == "Resolved" ? BadgeTone.success : BadgeTone.subtle;
+                                    compact: true;
+                                }
+                            }
+                            Paragraph { text: rn.note; font-size: 12px; }
+                        }
+                        if rn.decision == "": HorizontalLayout {
+                            spacing: 6px;
+                            Button {
+                                text: "Resolve";
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.xs;
+                                clicked => { root.decide-return(rn.id, true); }
+                            }
+                            Button {
+                                text: "Reject";
+                                variant: ButtonVariant.outline;
+                                size: ControlSize.xs;
+                                clicked => { root.decide-return(rn.id, false); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // TAB: PROPOSALS & STALE REVIEWS (B-24, #47)
+    // =========================================================================
+    if root.active-tab == "proposals": Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: max(self.height, prop-col.preferred-height);
+
+        prop-col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: Theme.space-4;
+            spacing: Theme.space-2;
+
+            SectionHeader { title: "PROPOSED FACTS & STALE REVIEWS"; }
+
+            for item in root.queue-items: Rectangle {
+                property <bool> show-it: item.kind == "extraction" || item.kind == "stale_review";
+                visible: self.show-it;
+                height: self.show-it ? p-card.preferred-height : 0px;
+                clip: true;
+
+                p-card := Card {
+                    width: parent.width;
+                    raised: true;
+                    left-bar: item.kind == "extraction" ? Theme.color.purple : Theme.color.warning;
+                    card-padding: Theme.space-3;
+                    label: item.title;
+                    HorizontalLayout {
+                        spacing: Theme.space-3;
+                        cross-axis-alignment: center;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Badge { text: item.kind-label; tone: item.kind == "extraction" ? BadgeTone.purple : BadgeTone.warning; compact: true; }
+                                if item.position != "": Badge { text: item.position; mono: true; compact: true; }
+                            }
+                            Label { text: item.title; font-size: 12px; font-weight: 600; overflow: elide; }
+                            if item.subtitle != "": Paragraph { text: item.subtitle; font-size: 11px; color: Theme.color.text-muted; }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            if item.primary-label != "": Button {
+                                text: item.primary-label;
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.xs;
+                                clicked => { root.act-on-queue(item.kind, item.id, item.primary-action); }
+                            }
+                            if item.secondary-label != "": Button {
+                                text: item.secondary-label;
+                                variant: ButtonVariant.outline;
+                                size: ControlSize.xs;
+                                clicked => { root.act-on-queue(item.kind, item.id, item.secondary-action); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // TAB: CHECKER RULES TOGGLES (B-35 step 5)
+    // =========================================================================
+    if root.active-tab == "rules": Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: max(self.height, rules-col.preferred-height);
+
+        rules-col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: Theme.space-4;
+            spacing: Theme.space-2;
+
+            SectionHeader {
+                title: "CONTINUITY CHECKER RULES";
+                count: root.checker-rules.length;
+                Button {
+                    text: "Run check now";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.xs;
+                    clicked => { root.active-tab = "findings"; root.run-check(); }
+                }
+            }
+
+            for rule in root.checker-rules: Card {
+                raised: true;
+                card-padding: Theme.space-3;
+                label: rule.title;
+                HorizontalLayout {
+                    spacing: Theme.space-3;
+                    cross-axis-alignment: center;
+                    Checkbox {
+                        label: rule.title;
+                        checked: rule.enabled;
+                        toggled(en) => { root.toggle-checker-rule(rule.id, en); }
+                    }
+                    Label {
+                        horizontal-stretch: 1;
+                        text: rule.description;
+                        font-size: 11px;
+                        color: Theme.color.text-muted;
+                        overflow: elide;
+                    }
+                    Badge { text: rule.id; mono: true; tone: BadgeTone.subtle; compact: true; }
+                }
+            }
+        }
+    }
+}

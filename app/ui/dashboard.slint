@@ -1,0 +1,349 @@
+// B-09 Series Overview Dashboard.
+import { Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, Icons, Icon, Card, Banner, BannerTone, Badge, BadgeTone, SectionHeader, PaneHeader, EmptyState } from "@jethaforge";
+import { DashboardSummary, SceneRow } from "types.slint";
+
+component MetricTile inherits Rectangle {
+    in property <string> caption;
+    in property <string> value;
+    in property <BadgeTone> tone: BadgeTone.neutral;
+    background: Theme.color.surface-raised;
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: Theme.color.border-subtle;
+    min-height: 62px;
+    VerticalLayout {
+        padding: Theme.space-3;
+        spacing: 2px;
+        alignment: center;
+        Label {
+            text: root.value;
+            font-size: 18px;
+            font-weight: 700;
+            font-family: Theme.font-mono;
+            color: root.tone == BadgeTone.warning ? Theme.color.warning
+                : root.tone == BadgeTone.danger ? Theme.color.danger
+                : root.tone == BadgeTone.success ? Theme.color.success
+                : root.tone == BadgeTone.accent ? Theme.color.accent
+                : Theme.color.text;
+        }
+        Label {
+            text: root.caption;
+            font-size: 10px;
+            font-weight: 600;
+            color: Theme.color.text-muted;
+            overflow: elide;
+        }
+    }
+}
+
+component AttentionRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <int> count;
+    in property <BadgeTone> tone: BadgeTone.neutral;
+    callback clicked();
+
+    height: 44px;
+    border-radius: Theme.radius-sm;
+    background: touch.has-hover ? Theme.color.surface-hover : Theme.color.surface-raised;
+    border-width: 1px;
+    border-color: root.count > 0 && root.tone == BadgeTone.warning ? Theme.color.warning.with-alpha(0.35)
+        : root.count > 0 && root.tone == BadgeTone.danger ? Theme.color.danger.with-alpha(0.35)
+        : Theme.color.border-subtle;
+    accessible-role: button;
+    accessible-label: root.title + ", " + root.count;
+    accessible-action-default => { root.clicked(); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: Theme.space-3;
+        padding-right: Theme.space-3;
+        spacing: Theme.space-2;
+        cross-axis-alignment: center;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 1px;
+            alignment: center;
+            Label { text: root.title; font-size: 12px; font-weight: 500; overflow: elide; accessible-role: none; }
+            if root.subtitle != "": Label { text: root.subtitle; font-size: 10px; color: Theme.color.text-muted; overflow: elide; accessible-role: none; }
+        }
+        Badge {
+            text: "" + root.count;
+            tone: root.count > 0 ? root.tone : BadgeTone.neutral;
+            mono: true;
+        }
+        Icon { icon: Icons.chevron-right; size: 13px; color: Theme.color.text-muted; }
+    }
+}
+
+export component DashboardView inherits VerticalLayout {
+    in property <string> project-title;
+    in property <string> project-kind;
+    in property <string> project-path;
+    in property <DashboardSummary> summary;
+    in property <[SceneRow]> drafts-waiting;
+
+    callback continue-desk();
+    callback new-chapter();
+    callback open-view(view: string);
+    callback open-queue-tab(tab: string);
+    callback open-scene(id: string);
+    callback discard-waiting-draft(id: string);
+    callback record-quick-checkpoint();
+
+    spacing: 0px;
+
+    PaneHeader {
+        title: "Series Overview";
+        icon: Icons.book-open;
+        badge: root.project-kind;
+        badge-tone: BadgeTone.neutral;
+        hint: root.project-path;
+        Button {
+            text: "New chapter";
+            left-icon: Icons.plus;
+            variant: ButtonVariant.outline;
+            size: ControlSize.xs;
+            clicked => { root.new-chapter(); }
+        }
+        Button {
+            text: "Continue on Desk";
+            left-icon: Icons.pencil;
+            variant: ButtonVariant.primary;
+            size: ControlSize.xs;
+            clicked => { root.continue-desk(); }
+        }
+    }
+
+    Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: max(self.height, body.preferred-height);
+
+        body := VerticalLayout {
+            width: parent.width;
+            padding: Theme.space-5;
+            spacing: Theme.space-4;
+            alignment: start;
+
+            // Recovered drafts alert (B-13)
+            for waiting in root.drafts-waiting: Banner {
+                tone: BannerTone.warning;
+                show-icon: true;
+                title: "Unsaved draft recovered for “" + waiting.title + "”";
+                body: "Open the scene to compare and restore it, or discard the recovered journal entry.";
+                primary-action: "Open scene";
+                secondary-action: "Discard draft";
+                primary-clicked => { root.open-scene(waiting.id); }
+                secondary-clicked => { root.discard-waiting-draft(waiting.id); }
+            }
+
+            // Hero Resume Writing Card
+            Card {
+                raised: false;
+                left-bar: Theme.color.accent;
+                card-padding: Theme.space-4;
+                label: "Resume writing";
+
+                HorizontalLayout {
+                    spacing: Theme.space-4;
+                    cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        SectionHeader {
+                            title: "CURRENT WRITING POSITION";
+                            hint: root.summary.writing-position != "" ? root.summary.writing-position : "No scenes yet";
+                        }
+                        Label {
+                            text: root.summary.writing-scene-title != "" ? root.summary.writing-position + " · " + root.summary.writing-scene-title : root.project-title;
+                            font-size: 18px;
+                            font-weight: 650;
+                            letter-spacing: -0.2px;
+                            overflow: elide;
+                        }
+                        Label {
+                            text: root.summary.words + " words across " + root.summary.scenes + (root.summary.scenes == 1 ? " scene" : " scenes") + " in " + root.summary.chapters + (root.summary.chapters == 1 ? " chapter" : " chapters") + " · " + root.summary.entities + " entities · " + root.summary.facts + " canon facts";
+                            font-size: 12px;
+                            color: Theme.color.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        alignment: end;
+                        Button {
+                            text: "New chapter";
+                            left-icon: Icons.plus;
+                            variant: ButtonVariant.outline;
+                            clicked => { root.new-chapter(); }
+                        }
+                        Button {
+                            text: "Continue on Desk";
+                            left-icon: Icons.pencil;
+                            variant: ButtonVariant.primary;
+                            clicked => { root.continue-desk(); }
+                        }
+                    }
+                }
+            }
+
+            // Key Counts Row
+            HorizontalLayout {
+                spacing: Theme.space-3;
+                MetricTile { horizontal-stretch: 1; caption: "MANUSCRIPT WORDS"; value: "" + root.summary.words; tone: BadgeTone.accent; }
+                MetricTile { horizontal-stretch: 1; caption: "SCENES"; value: "" + root.summary.scenes; }
+                MetricTile { horizontal-stretch: 1; caption: "CANON FACTS"; value: "" + root.summary.facts; }
+                MetricTile { horizontal-stretch: 1; caption: "OPEN THREADS"; value: "" + root.summary.threads-open; tone: root.summary.threads-overdue > 0 ? BadgeTone.warning : BadgeTone.success; }
+                MetricTile { horizontal-stretch: 1; caption: "QUEUE ITEMS"; value: "" + root.summary.queue-total; tone: root.summary.queue-total > 0 ? BadgeTone.warning : BadgeTone.success; }
+            }
+
+            // Two-Column Main Grid: Attention Queue | Story Health & Checkpoints
+            HorizontalLayout {
+                spacing: Theme.space-4;
+
+                // Left Column: Attention / Queue Summary
+                Card {
+                    horizontal-stretch: 1;
+                    raised: false;
+                    card-padding: Theme.space-4;
+                    label: "Needs your attention";
+
+                    VerticalLayout {
+                        spacing: Theme.space-2;
+                        SectionHeader {
+                            title: "ATTENTION & QUEUE";
+                            count: root.summary.queue-total;
+                            Button {
+                                text: "Open Queue";
+                                variant: ButtonVariant.ghost;
+                                size: ControlSize.xs;
+                                clicked => { root.open-queue-tab("all"); }
+                            }
+                        }
+                        AttentionRow {
+                            title: "Continuity findings";
+                            subtitle: "Early reveals, overdue promises, contradictions";
+                            count: root.summary.continuity-findings;
+                            tone: BadgeTone.danger;
+                            clicked => { root.open-queue-tab("findings"); }
+                        }
+                        AttentionRow {
+                            title: "Waiting markers";
+                            subtitle: "Markers whose prose was rewritten and need reattaching";
+                            count: root.summary.waiting-markers;
+                            tone: BadgeTone.warning;
+                            clicked => { root.open-queue-tab("waiting"); }
+                        }
+                        AttentionRow {
+                            title: "Translator returns";
+                            subtitle: "Questions from translators awaiting your decision";
+                            count: root.summary.pending-returns;
+                            tone: BadgeTone.info;
+                            clicked => { root.open-queue-tab("returns"); }
+                        }
+                        AttentionRow {
+                            title: "Proposed facts & stale reviews";
+                            subtitle: "Extracted facts or retconned canon awaiting review";
+                            count: root.summary.proposed-facts + root.summary.stale-reviews;
+                            tone: BadgeTone.purple;
+                            clicked => { root.open-queue-tab("proposals"); }
+                        }
+                    }
+                }
+
+                // Right Column: Story Health + Last Checkpoint + Quick Jump
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Theme.space-4;
+
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Story health";
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+                            SectionHeader {
+                                title: "STORY LINES & PROMISES";
+                                Button {
+                                    text: "Open Story Lines";
+                                    variant: ButtonVariant.ghost;
+                                    size: ControlSize.xs;
+                                    clicked => { root.open-view("lines"); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.space-2;
+                                Badge { text: root.summary.threads-open + " open"; tone: BadgeTone.accent; }
+                                Badge { text: root.summary.threads-overdue + " overdue"; tone: root.summary.threads-overdue > 0 ? BadgeTone.warning : BadgeTone.subtle; }
+                                Badge { text: root.summary.threads-paid + " paid"; tone: BadgeTone.success; }
+                                Badge { text: root.summary.threads-dropped + " dropped"; tone: root.summary.threads-dropped > 0 ? BadgeTone.danger : BadgeTone.subtle; }
+                            }
+                            HorizontalLayout {
+                                spacing: Theme.space-2;
+                                Button { text: "Story Lines map"; left-icon: Icons.story-lines; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.open-view("lines"); } }
+                                Button { text: "Canon"; left-icon: Icons.book-marked; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.open-view("canon"); } }
+                                Button { text: "Ledger"; left-icon: Icons.list; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.open-view("ledger"); } }
+                                Button { text: "Plan map"; left-icon: Icons.map; variant: ButtonVariant.outline; size: ControlSize.sm; clicked => { root.open-view("map"); } }
+                            }
+                        }
+                    }
+
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Latest checkpoint";
+                        VerticalLayout {
+                            spacing: Theme.space-2;
+                            SectionHeader {
+                                title: "CHECKPOINTS";
+                                Button {
+                                    text: "History";
+                                    variant: ButtonVariant.ghost;
+                                    size: ControlSize.xs;
+                                    clicked => { root.open-view("checkpoints"); }
+                                }
+                            }
+                            if root.summary.last-checkpoint-id != "": HorizontalLayout {
+                                spacing: Theme.space-2;
+                                cross-axis-alignment: center;
+                                Badge { text: root.summary.last-checkpoint-id; mono: true; tone: BadgeTone.neutral; }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Label { text: root.summary.last-checkpoint-message; font-size: 12px; font-weight: 500; overflow: elide; }
+                                    Label { text: root.summary.last-checkpoint-when; font-size: 10px; color: Theme.color.text-muted; }
+                                }
+                            }
+                            if root.summary.last-checkpoint-id == "": Paragraph {
+                                text: "No checkpoint recorded yet. Record a checkpoint after finishing a scene or chapter so you can always restore a safe copy.";
+                                font-size: 12px;
+                                color: Theme.color.text-muted;
+                            }
+                            HorizontalLayout {
+                                padding-top: 2px;
+                                spacing: Theme.space-2;
+                                Button {
+                                    text: "Record checkpoint";
+                                    left-icon: Icons.history;
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    clicked => { root.record-quick-checkpoint(); }
+                                }
+                                Button {
+                                    text: "Export kit…";
+                                    left-icon: Icons.package;
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    clicked => { root.open-view("kits"); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

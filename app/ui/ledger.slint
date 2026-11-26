@@ -1,0 +1,423 @@
+// Ledger (B-29, B-30): Catch unplaced ideas (bunnies), promote them to threads,
+// track open/overdue/paid/dropped promises, and link orphan markers.
+import {
+    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption,
+    Checkbox, Icons, Icon, IconButton,
+    Badge, BadgeTone, Chip, Banner, BannerTone, CalloutCard,
+    PaneHeader, SectionHeader, Card, EmptyState,
+    SegmentedControl, SplitHandle, SplitOrientation
+} from "@jethaforge";
+import { LedgerRow, ThreadEntityRow, OrphanMarkerRow } from "types.slint";
+
+export component LedgerView inherits VerticalLayout {
+    in property <[LedgerRow]> ledger-rows;
+    in property <string> ledger-summary;
+    in property <string> ledger-error;
+    in property <string> ledger-next;
+    in-out property <string> idea-title;
+    in-out property <string> idea-notes;
+    in-out property <string> ledger-selected;
+    in property <string> ledger-selected-status;
+    in-out property <string> thread-position: "1.1.1";
+    in-out property <string> thread-gap;
+    in-out property <string> thread-edit-title;
+    in-out property <string> thread-edit-notes;
+    in-out property <string> thread-edit-opened;
+    in-out property <string> thread-edit-gap;
+    in-out property <bool> thread-edit-load-bearing;
+    in property <[ThreadEntityRow]> thread-edit-entities;
+
+    in property <[OrphanMarkerRow]> orphan-markers;
+    in property <[SelectOption]> thread-options;
+    in-out property <string> orphan-link-thread;
+
+    in-out property <string> status-filter: "all"; // "all" | "idea" | "open" | "overdue" | "paid" | "dropped"
+    in-out property <string> ledger-tab: "threads"; // "threads" | "orphans"
+    in-out property <length> list-width: 380px;
+
+    callback catch-idea(title: string, notes: string);
+    callback promote-thread(id: string, opened-at: string, max-gap: string);
+    callback pay-thread(id: string, paid-at: string);
+    callback drop-thread(id: string);
+    callback reopen-thread(id: string);
+    callback select-thread(id: string);
+    callback toggle-thread-entity(id: string, on: bool);
+    callback save-thread-edit();
+    callback link-orphan-marker(marker-id: string, thread-id: string);
+
+    // Preserves Ctrl+6 NVDA contract: lands directly in "New idea" edit!
+    public function focus-idea-field() { idea-field.focus-input(); }
+
+    spacing: 0px;
+
+    PaneHeader {
+        title: "Ledger";
+        icon: Icons.list;
+        hint: root.ledger-summary;
+        SegmentedControl {
+            compact: true;
+            label: "Ledger section";
+            value <=> root.ledger-tab;
+            options: [
+                { id: "threads", label: "Ideas & Threads" },
+                { id: "orphans", label: "Orphan markers (" + root.orphan-markers.length + ")" },
+            ];
+        }
+    }
+
+    // Quick Capture Bar — always accessible at top so Ctrl+6 -> type idea -> Enter works instantly!
+    Rectangle {
+        background: Theme.color.surface;
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
+        VerticalLayout {
+            padding: Theme.space-3;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                cross-axis-alignment: end;
+                idea-field := TextField {
+                    horizontal-stretch: 1;
+                    size: ControlSize.sm;
+                    label: "New idea";
+                    placeholder: "A second ledger in Ilse's hand…";
+                    text <=> root.idea-title;
+                    accepted => {
+                        if (root.idea-title != "") { root.catch-idea(root.idea-title, root.idea-notes); }
+                    }
+                }
+                TextField {
+                    horizontal-stretch: 1;
+                    size: ControlSize.sm;
+                    label: "Notes";
+                    placeholder: "Who kept it, and why? (author only)";
+                    text <=> root.idea-notes;
+                    accepted => {
+                        if (root.idea-title != "") { root.catch-idea(root.idea-title, root.idea-notes); }
+                    }
+                }
+                Button {
+                    text: "Catch idea";
+                    left-icon: Icons.plus;
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.sm;
+                    enabled: root.idea-title != "";
+                    clicked => { root.catch-idea(root.idea-title, root.idea-notes); }
+                }
+            }
+
+            if root.ledger-error != "": Banner {
+                tone: BannerTone.danger;
+                compact: true;
+                body: root.ledger-error + " " + root.ledger-next;
+            }
+        }
+    }
+
+    // =========================================================================
+    // TAB 1: IDEAS & THREADS (Resizable Master-Detail)
+    // =========================================================================
+    if root.ledger-tab == "threads": HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 0px;
+
+        // Left Pane: Filter Chips + Thread/Idea Rows
+        Rectangle {
+            width: clamp(root.list-width, 280px, 560px);
+            background: Theme.color.surface;
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 0px;
+
+                // Status Filter Chips
+                Rectangle {
+                    height: 38px;
+                    background: Theme.color.surface;
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border-subtle; }
+                    HorizontalLayout {
+                        padding-left: Theme.space-3;
+                        padding-right: Theme.space-3;
+                        spacing: 5px;
+                        alignment: start;
+                        cross-axis-alignment: center;
+                        Chip { text: "All"; selected: root.status-filter == "all"; clicked => { root.status-filter = "all"; } }
+                        Chip { text: "Ideas"; selected: root.status-filter == "idea"; clicked => { root.status-filter = "idea"; } }
+                        Chip { text: "Open"; tone: BadgeTone.accent; selected: root.status-filter == "open"; clicked => { root.status-filter = "open"; } }
+                        Chip { text: "Overdue"; tone: BadgeTone.warning; selected: root.status-filter == "overdue"; clicked => { root.status-filter = "overdue"; } }
+                        Chip { text: "Paid"; tone: BadgeTone.success; selected: root.status-filter == "paid"; clicked => { root.status-filter = "paid"; } }
+                        Chip { text: "Dropped"; tone: BadgeTone.danger; selected: root.status-filter == "dropped"; clicked => { root.status-filter = "dropped"; } }
+                    }
+                }
+
+                Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(self.height, rows-col.preferred-height);
+
+                    rows-col := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        padding: Theme.space-2;
+                        spacing: 5px;
+
+                        if root.ledger-rows.length == 0: EmptyState {
+                            icon: Icons.list;
+                            title: "No ideas or threads yet";
+                            description: "Catch an idea in the bar above. Promote it to a thread when you know where it lands.";
+                            dashed: true;
+                        }
+
+                        for row in root.ledger-rows: Rectangle {
+                            property <bool> matches-filter: root.status-filter == "all"
+                                || (root.status-filter == "overdue" && row.overdue)
+                                || (root.status-filter == row.status);
+                            visible: self.matches-filter;
+                            height: self.matches-filter ? row-card.preferred-height : 0px;
+                            clip: true;
+
+                            row-card := Card {
+                                width: parent.width;
+                                raised: row.status != "idea";
+                                dashed: row.status == "idea";
+                                selected: row.id == root.ledger-selected;
+                                interactive: true;
+                                left-bar: row.status != "idea" ? (row.overdue ? Theme.color.warning : row.color) : transparent;
+                                card-padding: Theme.space-3;
+                                label: row.title + ", " + row.state;
+                                clicked => { root.select-thread(row.id); }
+
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        cross-axis-alignment: center;
+                                        Label { horizontal-stretch: 1; text: row.title; font-size: 13px; font-weight: 600; overflow: elide; }
+                                        if row.load-bearing: Badge { text: "Load-bearing"; tone: BadgeTone.accent; compact: true; }
+                                        Badge {
+                                            text: row.state;
+                                            tone: row.overdue ? BadgeTone.warning
+                                                : row.status == "paid" ? BadgeTone.success
+                                                : row.status == "dropped" ? BadgeTone.danger
+                                                : row.status == "open" ? BadgeTone.accent
+                                                : BadgeTone.subtle;
+                                            dashed: row.status == "idea";
+                                            compact: true;
+                                        }
+                                    }
+                                    Label { text: row.where; font-size: 11px; color: Theme.color.text-muted; overflow: elide; }
+                                    if row.attention != "": Paragraph { text: row.attention; font-size: 11px; color: Theme.color.warning; }
+                                    if row.notes != "": Paragraph { text: row.notes; font-size: 11px; color: Theme.color.text-muted; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        SplitHandle {
+            orientation: SplitOrientation.horizontal;
+            size <=> root.list-width;
+            min-size: 280px;
+            max-size: 560px;
+            default-size: 380px;
+            label: "Resize ledger list";
+        }
+
+        // Right Pane: Selected Thread / Idea Inspector & Editor
+        Flickable {
+            horizontal-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, insp.preferred-height);
+
+            insp := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                padding: Theme.space-4;
+                spacing: Theme.space-4;
+
+                if root.ledger-selected == "": EmptyState {
+                    icon: Icons.story-lines;
+                    title: "Select an idea or thread";
+                    description: "Pick any row on the left to promote an idea, mark a promise paid, drop or reopen a thread, or edit its details.";
+                }
+
+                if root.ledger-selected != "": VerticalLayout {
+                    spacing: Theme.space-4;
+
+                    // Lifecycle Action Card (Promote / Mark paid / Drop / Reopen)
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Thread actions";
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: center;
+                                Label { horizontal-stretch: 1; text: root.thread-edit-title; font-size: 15px; font-weight: 650; overflow: elide; }
+                                Badge {
+                                    text: root.ledger-selected-status;
+                                    tone: root.ledger-selected-status == "paid" ? BadgeTone.success
+                                        : root.ledger-selected-status == "dropped" ? BadgeTone.danger
+                                        : root.ledger-selected-status == "open" ? BadgeTone.accent
+                                        : BadgeTone.neutral;
+                                }
+                            }
+
+                            if root.ledger-selected-status == "idea": VerticalLayout {
+                                spacing: 8px;
+                                Paragraph {
+                                    text: "This idea has no position yet, so no kit or model scope can include it. Give it a landing position to open it as a thread.";
+                                    font-size: 12px;
+                                    color: Theme.color.text-muted;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    cross-axis-alignment: end;
+                                    TextField { width: 140px; size: ControlSize.sm; label: "Landing position"; placeholder: "1.18.1"; text <=> root.thread-position; }
+                                    TextField { width: 150px; size: ControlSize.sm; label: "Max gap (chapters)"; placeholder: "5"; text <=> root.thread-gap; }
+                                    Button {
+                                        text: "Promote to thread";
+                                        variant: ButtonVariant.primary;
+                                        size: ControlSize.sm;
+                                        clicked => { root.promote-thread(root.ledger-selected, root.thread-position, root.thread-gap); }
+                                    }
+                                }
+                            }
+
+                            if root.ledger-selected-status == "open": HorizontalLayout {
+                                spacing: 8px;
+                                cross-axis-alignment: end;
+                                TextField { width: 150px; size: ControlSize.sm; label: "Paid at (optional)"; placeholder: "1.22.1"; text <=> root.thread-position; }
+                                Button {
+                                    text: "Mark paid";
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    clicked => { root.pay-thread(root.ledger-selected, root.thread-position); }
+                                }
+                                Button {
+                                    text: "Drop thread";
+                                    variant: ButtonVariant.danger;
+                                    size: ControlSize.sm;
+                                    clicked => { root.drop-thread(root.ledger-selected); }
+                                }
+                            }
+
+                            if root.ledger-selected-status == "paid" || root.ledger-selected-status == "dropped": HorizontalLayout {
+                                spacing: 8px;
+                                Button {
+                                    text: "Reopen thread";
+                                    variant: ButtonVariant.outline;
+                                    size: ControlSize.sm;
+                                    clicked => { root.reopen-thread(root.ledger-selected); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Edit Thread Details Card
+                    Card {
+                        raised: false;
+                        card-padding: Theme.space-4;
+                        label: "Edit thread";
+                        VerticalLayout {
+                            spacing: Theme.space-3;
+                            SectionHeader { title: "THREAD DETAILS"; }
+                            TextField { label: "Title"; size: ControlSize.sm; text <=> root.thread-edit-title; }
+                            TextField { label: "Notes (author only)"; size: ControlSize.sm; text <=> root.thread-edit-notes; }
+                            if root.ledger-selected-status != "idea": HorizontalLayout {
+                                spacing: 8px;
+                                TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Opens at"; text <=> root.thread-edit-opened; }
+                                TextField { horizontal-stretch: 1; size: ControlSize.sm; label: "Max quiet chapters"; placeholder: "6"; text <=> root.thread-edit-gap; }
+                            }
+                            Checkbox {
+                                label: "The plot rests on it (load-bearing)";
+                                checked <=> root.thread-edit-load-bearing;
+                            }
+                            if root.thread-edit-entities.length > 0: VerticalLayout {
+                                spacing: 6px;
+                                Label { text: "Entities concerned"; font-size: 11px; font-weight: 600; color: Theme.color.text-muted; }
+                                for ent in root.thread-edit-entities: Checkbox {
+                                    label: ent.name;
+                                    checked: ent.on;
+                                    toggled(on) => { root.toggle-thread-entity(ent.id, on); }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: end;
+                                Button {
+                                    text: "Save thread";
+                                    variant: ButtonVariant.primary;
+                                    size: ControlSize.sm;
+                                    clicked => { root.save-thread-edit(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // TAB 2: ORPHAN MARKERS (B-30 step 3)
+    // =========================================================================
+    if root.ledger-tab == "orphans": Flickable {
+        vertical-stretch: 1;
+        content-width: self.width;
+        content-height: max(self.height, orph-col.preferred-height);
+
+        orph-col := VerticalLayout {
+            width: parent.width;
+            alignment: start;
+            padding: Theme.space-4;
+            spacing: Theme.space-3;
+
+            SectionHeader { title: "MARKERS WITH NO THREAD LINKED"; count: root.orphan-markers.length; }
+
+            if root.orphan-markers.length == 0: EmptyState {
+                icon: Icons.circle-check;
+                title: "No orphan markers";
+                description: "Every marker in your manuscript is linked to a thread.";
+            }
+
+            for mk in root.orphan-markers: Card {
+                raised: true;
+                card-padding: Theme.space-3;
+                label: mk.kind + " at " + mk.position;
+                VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Badge { text: mk.kind; tone: BadgeTone.accent; compact: true; }
+                        Badge { text: mk.position; mono: true; compact: true; }
+                        Label { horizontal-stretch: 1; text: mk.scene-title; font-size: 12px; font-weight: 600; overflow: elide; }
+                    }
+                    Paragraph { text: "“" + mk.quote + "”"; font-size: 12px; }
+                    if mk.note != "": Paragraph { text: mk.note; font-size: 11px; color: Theme.color.text-muted; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Select {
+                            width: 240px;
+                            size: ControlSize.sm;
+                            value <=> root.orphan-link-thread;
+                            options: root.thread-options;
+                        }
+                        Button {
+                            text: "Link to thread";
+                            variant: ButtonVariant.primary;
+                            size: ControlSize.xs;
+                            enabled: root.orphan-link-thread != "";
+                            clicked => { root.link-orphan-marker(mk.id, root.orphan-link-thread); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

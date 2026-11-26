@@ -196,6 +196,10 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-10", "B-16", "B-30"], // 62 book 2; a marker linked to a thread and a fact; paid at the Desk
     &["B-02", "B-47"],         // 63 the project and the theme are kept for next launch
     &["B-13"],                 // 64 after a crash the project says which scene has a draft
+    &["B-09"], // 65 Series Overview dashboard reflects position, counts and checkpoint
+    &["B-11"], // 66 New chapter creates next chapter scene and opens it on the Desk
+    &["B-36", "B-35"], // 67 Unified Queue surfaces items and toggles checker rules live
+    &["B-42", "B-46"], // 68 Kits Obsidian Vault exports a scoped reader vault cleanly
 ];
 
 /// One line per journey, for the report and the docs.
@@ -204,7 +208,9 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-02", "Reopen my project"),
     ("B-03", "Close without losing work"),
     ("B-04", "Bring in my Markdown chapters"),
+    ("B-09", "Series overview dashboard"),
     ("B-10", "Add a scene and write it"),
+    ("B-11", "Start a new chapter"),
     ("B-12", "Switch scenes without losing a draft"),
     ("B-13", "Recover what I was typing after a crash"),
     ("B-16", "Mark a selection"),
@@ -239,6 +245,10 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("B-30", "Track my promises"),
     ("B-31", "Reattach markers after I change the prose"),
     ("B-35", "Run the continuity check"),
+    (
+        "B-36",
+        "Triage findings, waiting markers, returns and proposals in Queue",
+    ),
     ("A-01", "Do anything from the keyboard"),
     ("A-02", "Script a whole job from the command line"),
     ("A-03", "Let an agent work through MCP"),
@@ -3950,6 +3960,109 @@ const STEPS: &[Step] = &[
             Ok(format!(
                 "{title}: the draft was named on opening and offered back"
             ))
+        },
+    ),
+    (
+        "Overview: dashboard shows writing position, counts and threads",
+        |app, _| {
+            let w = &app.window;
+            w.set_view("dashboard".into());
+            app.sync();
+            let dash = w.get_dashboard();
+            check(
+                dash.scenes > 0 && dash.entities > 0 && dash.facts > 0,
+                format!(
+                    "dashboard counts empty: {} scenes, {} entities, {} facts",
+                    dash.scenes, dash.entities, dash.facts
+                ),
+            )?;
+            check(
+                !dash.writing_position.is_empty(),
+                "dashboard has no writing position",
+            )?;
+            Ok(format!(
+                "{} · {} scenes, {} entities, {} facts, {} queue",
+                dash.writing_position, dash.scenes, dash.entities, dash.facts, dash.queue_total
+            ))
+        },
+    ),
+    (
+        "New chapter: adds the next chapter scene and opens it on the Desk",
+        |app, _| {
+            let w = &app.window;
+            let before = w.get_scenes().row_count();
+            w.invoke_new_chapter();
+            let after = w.get_scenes().row_count();
+            check(
+                after == before + 1,
+                format!("scenes count went {before} -> {after}"),
+            )?;
+            check(
+                w.get_view() == "desk",
+                format!("new chapter left view at {}", w.get_view()),
+            )?;
+            Ok(format!(
+                "{} ({}) opened; {} scenes total",
+                w.get_active_position(),
+                w.get_active_title(),
+                after
+            ))
+        },
+    ),
+    (
+        "Queue: unified triage list populates and checker rules toggle live",
+        |app, _| {
+            let w = &app.window;
+            w.set_view("check".into());
+            app.sync();
+            let rules = w.get_checker_rules();
+            check(rules.row_count() > 0, "no checker rules loaded")?;
+            let first = rules.row_data(0).ok_or("missing rule 0")?;
+            let orig = first.enabled;
+            w.invoke_toggle_checker_rule(first.id.clone(), !orig);
+            let toggled = w
+                .get_checker_rules()
+                .iter()
+                .find(|r| r.id == first.id)
+                .map(|r| r.enabled);
+            check(
+                toggled == Some(!orig),
+                format!("rule {} did not toggle to {}", first.id, !orig),
+            )?;
+            // Restore original state.
+            w.invoke_toggle_checker_rule(first.id.clone(), orig);
+            Ok(format!(
+                "{} queue items, {} checker rules ({} toggled cleanly)",
+                w.get_queue_total(),
+                rules.row_count(),
+                first.id
+            ))
+        },
+    ),
+    (
+        "Kits: Obsidian Vault exports a scoped reader vault without private notes",
+        |app, dir| {
+            let w = &app.window;
+            w.set_view("kits".into());
+            w.set_kits_tab("obsidian".into());
+            let vault = dir.join("obsidian-reader-vault");
+            let _ = std::fs::remove_dir_all(&vault);
+            w.invoke_obsidian_export(
+                "reader".into(),
+                "1.1.1".into(),
+                vault.to_string_lossy().as_ref().into(),
+                false,
+            );
+            check(
+                w.get_kit_error().is_empty(),
+                format!("obsidian export failed: {}", w.get_kit_error()),
+            )?;
+            check(vault.is_dir(), "obsidian vault folder was not created")?;
+            check(
+                !vault.join("Notebook").exists() && !vault.join("notebook").exists(),
+                "reader obsidian vault exported private notebook",
+            )?;
+            Ok(format!("vault exported to {}", vault.display()))
         },
     ),
 ];
