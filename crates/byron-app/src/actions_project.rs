@@ -259,11 +259,28 @@ pub(crate) fn scene_save(
             )
         })?;
     let changed = scene.text != body;
+    let mut flagged_stale: Vec<String> = Vec::new();
     if !dry_run && changed {
+        let had_text = !scene.text.trim().is_empty();
+        let prev_chunks = session
+            .project
+            .store()
+            .chunk_ids_for_scene(&byron_studio::SceneId::from_string(&scene.id))
+            .unwrap_or_default();
         session
             .project
             .save_scene(&scene.id, body)
             .map_err(|e| failed("The scene was not saved", e))?;
+        if had_text {
+            if let Ok(flagged) = byron_core::stale::flag_stale_for_scene_edit(
+                session.project.store(),
+                &byron_studio::SceneId::from_string(&scene.id),
+                &scene.position,
+                &prev_chunks,
+            ) {
+                flagged_stale = flagged.into_iter().map(|f| f.0).collect();
+            }
+        }
     }
     Ok(json!({
         "dry_run": dry_run,
@@ -272,6 +289,7 @@ pub(crate) fn scene_save(
         "position": scene.position.to_string(),
         "bytes": body.len(),
         "previous_bytes": scene.text.len(),
+        "flagged_stale_facts": flagged_stale,
     }))
 }
 
@@ -1137,16 +1155,29 @@ pub(crate) fn canon_set_provenance(
     fact.confidence = new_confidence;
     let wire = serde_json::to_value(byron_formats::wire::WireFact::from_model(&fact))
         .unwrap_or(Value::Null);
+    let mut stale_report = byron_core::stale::StaleReport::default();
     if changed && !dry_run {
+        let edited = fact.clone();
         session
             .project
             .upsert_fact(fact)
             .map_err(|e| failed("The fact provenance was not updated", e))?;
+        if let Ok(rep) = byron_core::stale::flag_stale_for_fact_edit(
+            session.project.store(),
+            &edited,
+            "Provenance edited",
+        ) {
+            stale_report = rep;
+        }
     }
     Ok(json!({
         "dry_run": dry_run,
         "changed": changed,
         "fact": wire,
+        "flagged_stale": {
+            "facts": stale_report.flagged_facts.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
+            "chunks": stale_report.flagged_chunks.iter().map(|c| c.as_str()).collect::<Vec<_>>(),
+        },
     }))
 }
 

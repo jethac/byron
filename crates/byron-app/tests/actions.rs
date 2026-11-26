@@ -171,6 +171,8 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
             ("plan_context", json!({"at": "1.1.1"})),
             ("plan_context", json!({"at": format!("1.{n}.1")})),
             ("plan_templates", json!({})),
+            ("series_overview", json!({})),
+            ("queue_list", json!({})),
         ] {
             let (value, is_error) = tool(&session, name, arguments);
             assert!(!is_error, "{name} failed at N={n}: {value}");
@@ -3197,5 +3199,133 @@ fn ship_adjacent_crud_checker_toggles_and_draft_discard() {
     assert_eq!(
         author_tool(&session, "draft_list", json!({}))["count"],
         json!(0)
+    );
+}
+
+/// PR #3: B-09 series_overview, B-11 chapter_new, B-19 chapter_finish,
+/// B-36 unified queue_list / queue_act, B-26 retcon stale flagging,
+/// B-25 backfill_plan / backfill_step, and #71 plan_expand / plan_collapse /
+/// plan_synopsise.
+#[test]
+fn pr3_ux_workflow_actions_and_planner_operations() {
+    let (_dir, path) = series();
+    let session = author(&path);
+
+    // B-09: series_overview reports writing position, word counts, queue counts.
+    let overview = author_tool(&session, "series_overview", json!({}));
+    assert_eq!(overview["title"], json!("The Series"));
+    assert_eq!(overview["counts"]["chapters"], json!(CHAPTERS));
+    assert!(overview["counts"]["words"].as_u64().unwrap() > 0);
+    assert_eq!(overview["writing_position"]["chapter"], json!(CHAPTERS));
+
+    // Reader overview sees only chapters up to its bound and no author-only fields.
+    let r_ov = tool(&reader(&path, 3), "series_overview", json!({})).0;
+    assert_eq!(r_ov["counts"]["chapters"], json!(3));
+    assert!(r_ov.get("overdue_threads").is_none());
+
+    // B-11: chapter_new atomically creates chapter 13 plan node + first scene.
+    let dry_ch = author_tool(
+        &session,
+        "chapter_new",
+        json!({"title": "The Crossing", "dry_run": true}),
+    );
+    assert_eq!(dry_ch["changed"], json!(true));
+    assert_eq!(dry_ch["chapter"], json!(13));
+    let new_ch = author_tool(
+        &session,
+        "chapter_new",
+        json!({"title": "The Crossing", "summary": "Heroine confronts the harbor."}),
+    );
+    assert_eq!(new_ch["changed"], json!(true));
+    assert_eq!(new_ch["position"], json!("1.13.1"));
+    // Repeating with same explicit chapter is idempotent.
+    let repeat_ch = author_tool(
+        &session,
+        "chapter_new",
+        json!({"chapter": 13, "title": "The Crossing"}),
+    );
+    assert_eq!(repeat_ch["changed"], json!(false));
+
+    // Save prose in chapter 13 and run B-19 chapter_finish.
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.13.1", "text": "Truename Vance stood on the pier."}),
+    );
+    let fin = author_tool(&session, "chapter_finish", json!({"chapter": 13}));
+    assert_eq!(fin["chapter"], json!(13));
+    assert_eq!(
+        fin["checkpoint_prompt"]["suggested_message"],
+        json!("Finished chapter 13")
+    );
+
+    // B-26 / #47: Retconning fact_01 flags dependent facts & chunks -> visible in queue_list -> dismiss via queue_act.
+    let retcon = author_tool(
+        &session,
+        "canon_record_fact",
+        json!({
+            "id": "fact_01",
+            "subject": "ent_heroine",
+            "predicate": "learned",
+            "object": "retconned-secret-01",
+            "true_from": "1.1.1",
+            "revealed_at": "1.1.1"
+        }),
+    );
+    assert_eq!(retcon["changed"], json!(true));
+    assert!(!retcon["flagged_stale"]["facts"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // B-36: Unified triage queue surfaces stale_review items and dismisses via queue_act.
+    let q = author_tool(&session, "queue_list", json!({"kind": "stale_review"}));
+    assert!(q["counts"]["stale_review"].as_u64().unwrap() > 0);
+    let stale_id = q["items"][0]["id"].as_str().unwrap().to_string();
+    let dismissed = author_tool(
+        &session,
+        "queue_act",
+        json!({"kind": "stale_review", "id": stale_id, "action": "dismiss"}),
+    );
+    assert_eq!(dismissed["changed"], json!(true));
+
+    // B-25 / #70: backfill_plan & backfill_step walk chapter by chapter with progress.
+    let bp = author_tool(&session, "backfill_plan", json!({"budget_tokens": 500}));
+    assert_eq!(bp["chapters_done"], json!(0));
+    assert_eq!(bp["next_chapter"], json!("1.1"));
+    let step = author_tool(&session, "backfill_step", json!({"max_chapters": 2}));
+    assert_eq!(step["changed"], json!(true));
+    assert_eq!(step["chapters_done"], json!(2));
+
+    // #71: plan_expand, plan_collapse, and reveal-gated plan_synopsise.
+    let plan_id = new_ch["plan_node"].as_str().unwrap().to_string();
+    let expanded = author_tool(
+        &session,
+        "plan_expand",
+        json!({"id": plan_id, "labels": "Setup, Confrontation, Departure"}),
+    );
+    assert_eq!(expanded["changed"], json!(true));
+    assert_eq!(expanded["children"].as_array().unwrap().len(), 3);
+
+    let collapsed = author_tool(&session, "plan_collapse", json!({"id": plan_id}));
+    assert_eq!(collapsed["changed"], json!(true));
+    assert_eq!(collapsed["collapsed_children"], json!(3));
+
+    // plan_synopsise on node_01 (chapter 1, BEFORE Truename Vance is revealed at ch 5!)
+    // MUST gate "Truename Vance" into the generic name "the stranger"!
+    let syn = author_tool(
+        &session,
+        "plan_synopsise",
+        json!({"id": "node_01", "text": "Truename Vance arrives in secret."}),
+    );
+    assert_eq!(syn["changed"], json!(true));
+    let syn_text = syn["synopsis"].as_str().unwrap();
+    assert!(
+        !syn_text.contains("Truename Vance"),
+        "spoiler leaked into synopsis: {syn_text}"
+    );
+    assert!(
+        syn_text.contains("the stranger"),
+        "expected genericised name: {syn_text}"
     );
 }
