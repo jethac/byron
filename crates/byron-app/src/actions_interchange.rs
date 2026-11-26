@@ -851,10 +851,18 @@ fn dir_bytes_tree(dir: &Path) -> std::io::Result<std::collections::BTreeMap<Stri
         out: &mut std::collections::BTreeMap<String, Vec<u8>>,
     ) -> std::io::Result<()> {
         for entry in std::fs::read_dir(dir)? {
-            let p = entry?.path();
-            if p.is_dir() {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            if ft.is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "symlink in vault",
+                ));
+            }
+            let p = entry.path();
+            if ft.is_dir() {
                 walk(root, &p, out)?;
-            } else {
+            } else if ft.is_file() {
                 let rel = p
                     .strip_prefix(root)
                     .unwrap_or(&p)

@@ -181,7 +181,7 @@ pub fn render_obsidian_vault(
                 }
             }
         }
-        let label = if hide_thread_titles {
+        let label = if hide_thread_titles || !author || t.title.trim().is_empty() {
             t.id.as_str().to_string()
         } else {
             t.title.clone()
@@ -610,6 +610,40 @@ pub fn import_obsidian(
             .unwrap_or_else(|| "obsidian_vault".to_string())
     });
 
+    // Read every Markdown note once, compute a deterministic vault content
+    // fingerprint (independent of directory basename), and check whether any
+    // generated `Index.md` marks this vault as non-Author scoped.
+    let mut loaded_notes: Vec<(String, PathBuf, String)> = Vec::with_capacity(md_files.len());
+    let mut fp_seed = String::new();
+    let mut vault_is_scoped = false;
+    for full in &md_files {
+        let rel = full
+            .strip_prefix(dir)
+            .unwrap_or(full)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let bytes = read_bounded_file(full)?;
+        let raw = String::from_utf8(bytes)
+            .with_context(|| format!("{} is not valid UTF-8", full.display()))?
+            .replace("\r\n", "\n");
+        fp_seed.push_str(&rel);
+        fp_seed.push('\u{1f}');
+        fp_seed.push_str(&raw);
+        fp_seed.push('\u{1e}');
+        let (fm_peek, _) = split_yaml_frontmatter(&raw)
+            .with_context(|| format!("parsing frontmatter in {rel}"))?;
+        if fm_peek.get("byron_vault").is_some() {
+            if let Some(sc) = fm_peek.get("scope").and_then(Value::as_str) {
+                if !sc.eq_ignore_ascii_case("author") {
+                    vault_is_scoped = true;
+                }
+            }
+        }
+        loaded_notes.push((rel, full.clone(), raw));
+    }
+    let vault_fp = derived_id("vfp", &fp_seed);
+    let id_scope = opts.request_key.as_deref().unwrap_or(&vault_fp);
+
     let mut existing_scene_ids: HashSet<String> = HashSet::new();
     let mut occupied_positions: HashMap<Position, String> = HashMap::new();
     let mut base_chapter: u32 = 0;
@@ -644,17 +678,9 @@ pub fn import_obsidian(
 
     let at_start = Position::new(1, 1, 1);
 
-    for full in &md_files {
-        let rel = full
-            .strip_prefix(dir)
-            .unwrap_or(full)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let bytes = read_bounded_file(full)?;
-        let raw = String::from_utf8(bytes)
-            .with_context(|| format!("{} is not valid UTF-8", full.display()))?
-            .replace("\r\n", "\n");
-        let (fm, body) = split_yaml_frontmatter(&raw)?;
+    for (rel, full, raw) in &loaded_notes {
+        let (fm, body) =
+            split_yaml_frontmatter(raw).with_context(|| format!("parsing frontmatter in {rel}"))?;
 
         // Skip generated vault index notes.
         if fm.get("byron_vault").is_some() {
@@ -681,19 +707,21 @@ pub fn import_obsidian(
             .unwrap_or_else(|| "Untitled".to_string());
 
         let detected = classify_note(fm_type.as_deref(), &fm, &top_folder, &all_tags);
-        let id_scope = opts.request_key.as_deref().unwrap_or(&source);
 
         match detected {
             NoteRole::Scene => {
                 // Scoped-import guard: refuse to overwrite an Author scene with clipped kit prose.
-                if let Some(exp_scope) = fm.get("export_scope").and_then(Value::as_str) {
-                    if !exp_scope.eq_ignore_ascii_case("author") {
-                        if let Some(bid) = fm.get("byron_id").and_then(Value::as_str) {
-                            if existing_scene_ids.contains(bid) {
-                                bail!(
-                                    "Cannot replace existing author scene `{bid}` with scoped Obsidian scene ({rel})."
-                                );
-                            }
+                let note_is_scoped = vault_is_scoped
+                    || fm
+                        .get("export_scope")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.eq_ignore_ascii_case("author"));
+                if note_is_scoped {
+                    if let Some(bid) = fm.get("byron_id").and_then(Value::as_str) {
+                        if existing_scene_ids.contains(bid) {
+                            bail!(
+                                "Cannot replace existing author scene `{bid}` with scoped Obsidian scene ({rel})."
+                            );
                         }
                     }
                 }
@@ -705,6 +733,11 @@ pub fn import_obsidian(
                         Position::new(1, base_chapter + 1, next_scene_no)
                     }
                 };
+                if note_is_scoped && occupied_positions.contains_key(&pos) {
+                    bail!(
+                        "Cannot replace existing author scene at position {pos} with scoped Obsidian scene ({rel})."
+                    );
+                }
                 let sid = match fm.get("byron_id").and_then(Value::as_str) {
                     Some(id) if !id.trim().is_empty() => SceneId::from_string(id.trim()),
                     _ => SceneId::from_string(derived_id(
@@ -943,7 +976,6 @@ pub fn import_obsidian(
     }
 
     // Turn entity wikilinks & custom `#tags` into Proposed facts (skipping built-in `byron`/`entity` tags).
-    let id_scope = opts.request_key.as_deref().unwrap_or(&source);
     for (eid, rel, links, tags) in raw_entity_links {
         for link_target in links {
             let clean = link_target.trim();
@@ -1016,17 +1048,36 @@ pub fn import_obsidian(
         }
     }
 
-    // Topological order for PlanNodes so parents are inserted before children.
-    staged_plans.sort_by_key(|n| usize::from(n.parent.is_some()));
+    // Topological order for PlanNodes (arbitrary depth) so parents always precede children.
+    let staged_plans = topo_sort_plans(staged_plans);
 
     let mut inserted_facts = 0usize;
     store
         .atomic(|s| {
+            let existing_aliases: HashSet<String> = s
+                .aliases(&Scope::Author, None)?
+                .into_iter()
+                .map(|a| a.id.0)
+                .collect();
+            let existing_threads: HashSet<String> = s
+                .threads(&Scope::Author, true)?
+                .into_iter()
+                .map(|t| t.id.0)
+                .collect();
+            let existing_nodes: HashSet<String> = s
+                .nodes(&Scope::Author, None)?
+                .into_iter()
+                .map(|n| n.id.0)
+                .collect();
             for e in &staged_entities {
-                s.upsert_entity(e)?;
+                if s.entity(&e.id, &Scope::Author)?.is_none() {
+                    s.upsert_entity(e)?;
+                }
             }
             for a in &staged_aliases {
-                s.upsert_alias(a)?;
+                if !existing_aliases.contains(&a.id.0) {
+                    s.upsert_alias(a)?;
+                }
             }
             for f in &staged_facts {
                 // Insert-if-absent: never revert an author's asserted/reviewed fact.
@@ -1036,14 +1087,18 @@ pub fn import_obsidian(
                 }
             }
             for t in &staged_threads {
-                s.upsert_thread(t)?;
+                if !existing_threads.contains(&t.id.0) {
+                    s.upsert_thread(t)?;
+                }
             }
             for sc in &staged_scenes {
                 s.upsert_scene(sc)?;
                 chunker::rechunk_scene(s, sc)?;
             }
             for n in &staged_plans {
-                s.insert_node(n)?;
+                if !existing_nodes.contains(&n.id.0) {
+                    s.insert_node(n)?;
+                }
             }
             for note in &staged_notes {
                 s.capture_note(note)?;
@@ -1182,10 +1237,12 @@ fn split_yaml_frontmatter(input: &str) -> Result<(serde_json::Map<String, Value>
         ""
     };
     let body = after.strip_prefix('\n').unwrap_or(after).to_string();
-    let parsed: Value = serde_yaml::from_str(yaml_str).unwrap_or(Value::Null);
+    let parsed: Value =
+        serde_yaml::from_str(yaml_str).context("malformed YAML frontmatter in Obsidian note")?;
     let map = match parsed {
         Value::Object(m) => m,
-        _ => serde_json::Map::new(),
+        Value::Null => serde_json::Map::new(),
+        _ => bail!("Obsidian YAML frontmatter must be a mapping"),
     };
     Ok((map, body))
 }
@@ -1251,7 +1308,7 @@ fn extract_inline_tags(body: &str) -> Vec<String> {
             continue;
         }
         if in_fence
-            || trimmed.starts_with('#') && trimmed.contains(' ') && trimmed.starts_with("# ")
+            || (trimmed.starts_with('#') && trimmed.trim_start_matches('#').starts_with(' '))
         {
             continue;
         }
@@ -1392,15 +1449,49 @@ fn clip_visible_prose(text: &str, visible: &[Chunk]) -> Result<String> {
         .join("\n\n"))
 }
 
+fn topo_sort_plans(plans: Vec<PlanNode>) -> Vec<PlanNode> {
+    let ids: HashSet<String> = plans.iter().map(|n| n.id.0.clone()).collect();
+    let mut placed: HashSet<String> = HashSet::new();
+    let mut remaining = plans;
+    let mut ordered = Vec::with_capacity(remaining.len());
+    while !remaining.is_empty() {
+        let mut next_rem = Vec::new();
+        let mut progressed = false;
+        for n in remaining {
+            let ready = match &n.parent {
+                None => true,
+                Some(pid) => !ids.contains(&pid.0) || placed.contains(&pid.0),
+            };
+            if ready {
+                placed.insert(n.id.0.clone());
+                ordered.push(n);
+                progressed = true;
+            } else {
+                next_rem.push(n);
+            }
+        }
+        if !progressed {
+            // Cycle fallback: append remaining nodes deterministically so the DB check surfaces the error.
+            ordered.extend(next_rem);
+            break;
+        }
+        remaining = next_rem;
+    }
+    ordered
+}
+
 fn note_stem(label: &str, id: &str) -> String {
     let slug = slugify(label);
-    let short_id = if id.len() > 8 {
-        &id[id.len() - 8..]
-    } else {
-        id
-    };
+    let suffix_chars: Vec<char> = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    let start = suffix_chars.len().saturating_sub(8);
+    let short_id: String = suffix_chars[start..].iter().collect();
     if slug.is_empty() {
-        short_id.to_string()
+        short_id
+    } else if short_id.is_empty() {
+        slug
     } else {
         format!("{slug}-{short_id}")
     }
