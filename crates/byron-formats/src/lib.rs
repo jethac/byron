@@ -9,18 +9,25 @@
 
 pub mod cards;
 pub mod diff;
+pub mod docx;
 pub mod export;
 pub mod fixture;
+pub mod fountain;
 pub mod import;
 pub mod kit;
 pub mod leaktest;
 pub mod manifest;
+pub mod manuskript;
 pub mod markdown;
+pub mod plottr;
 pub mod project;
 pub mod publish;
 pub mod returns;
+pub mod scrivener;
 pub mod templates;
 pub mod wire;
+mod xml_util;
+pub mod ywriter;
 mod zip;
 
 pub use cards::{
@@ -31,7 +38,9 @@ pub use cards::{
     LorebookImportOptions, LorebookImportReport,
 };
 pub use diff::{diff_kits, format_diff, DiffChange, KitDiffEntry};
+pub use docx::{import_docx, import_docx_bytes, DocxImportReport};
 pub use export::export_series;
+pub use fountain::{import_fountain, import_fountain_str, render_fountain, FountainImportReport};
 pub use import::{import_series, ImportReport};
 pub use kit::{affected_chunks, read_kit, AffectedChunk, Kit, KitChunk, KitPhase, KitScene};
 pub use leaktest::{run_leaktest, LeakCheck, LeakReport};
@@ -39,12 +48,16 @@ pub use manifest::{
     read_canon_manifest, read_project_manifest, write_canon_manifest, write_project_manifest,
     CanonManifest, ProjectManifest, CANON_FORMAT, FORMAT_VERSION, PROJECT_FORMAT,
 };
+pub use manuskript::{import_manuskript, ManuskriptImportReport};
 pub use markdown::{import_markdown, publish_markdown};
+pub use plottr::{import_plottr, import_plottr_value, render_plottr_json, PlottrImportReport};
 pub use project::{
     canon_db_path, create_project, open_project, validate_kind, Project, PROJECT_KINDS,
 };
 pub use publish::{publish_docx, publish_html};
+pub use scrivener::{import_scrivener, rtf_to_text, ScrivenerImportReport};
 pub use templates::{
     apply_story_template, build_story_template, list_story_templates, StoryTemplateInfo,
     TemplateApplyOptions, TemplateApplyReport,
 };
+pub use ywriter::{import_ywriter, import_ywriter_xml, render_ywriter_xml, YWriterImportReport};

@@ -12,8 +12,10 @@ use byron_core::ids::{EntityId, NodeId, PhaseId};
 use byron_core::{Position, Scope};
 use byron_formats::{
     apply_story_template, export_card_json_bytes, export_card_png_bytes, export_phase_card,
-    import_card_file, import_lorebook_file, list_story_templates, CardImportOptions, CardVersion,
-    LorebookImportOptions, TemplateApplyOptions,
+    import_card_file, import_docx, import_fountain, import_lorebook_file, import_manuskript,
+    import_plottr, import_scrivener, import_ywriter, list_story_templates, render_fountain,
+    render_plottr_json, render_ywriter_xml, CardImportOptions, CardVersion, LorebookImportOptions,
+    TemplateApplyOptions,
 };
 use serde_json::{json, Map, Value};
 
@@ -541,4 +543,371 @@ pub(crate) fn plan_apply_template(
         "name": report.template_name,
         "nodes": nodes,
     }))
+}
+
+// ----------------------------------------- B-05 & B-06 Format Importers ----
+
+/// Compute a deterministic 128-bit content fingerprint of a file or directory
+/// tree (sorted relative paths + file bytes, ignoring symlinks) so retrying the
+/// exact same import is idempotent without blocking distinct imports that happen
+/// to share scene prose.
+fn fingerprint_source(path: &Path) -> Option<String> {
+    const MAX_HASH_BYTES: u64 = 64 * 1024 * 1024;
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h2: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut hashed_bytes: u64 = 0;
+
+    fn mix(h1: &mut u64, h2: &mut u64, bytes: &[u8]) {
+        for &b in bytes {
+            *h1 = (*h1 ^ b as u64).wrapping_mul(0x1000_0000_01b3);
+            *h2 = (*h2 ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn walk(
+        base: &Path,
+        cur: &Path,
+        h1: &mut u64,
+        h2: &mut u64,
+        hashed_bytes: &mut u64,
+    ) -> std::io::Result<()> {
+        let meta = std::fs::symlink_metadata(cur)?;
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "symlink",
+            ));
+        }
+        if meta.is_file() {
+            let rel = cur
+                .strip_prefix(base)
+                .unwrap_or(cur)
+                .to_string_lossy()
+                .replace('\\', "/");
+            mix(h1, h2, b"F\0");
+            mix(h1, h2, rel.as_bytes());
+            mix(h1, h2, b"\0");
+            let data = std::fs::read(cur)?;
+            *hashed_bytes = hashed_bytes.saturating_add(data.len() as u64);
+            if *hashed_bytes > MAX_HASH_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "source exceeds hash limit",
+                ));
+            }
+            mix(h1, h2, &(data.len() as u64).to_le_bytes());
+            mix(h1, h2, &data);
+            return Ok(());
+        }
+        if meta.is_dir() {
+            let mut entries: Vec<PathBuf> = std::fs::read_dir(cur)?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .collect();
+            entries.sort();
+            for entry in entries {
+                walk(base, &entry, h1, h2, hashed_bytes)?;
+            }
+        }
+        Ok(())
+    }
+
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return None;
+    }
+    if meta.is_file() {
+        let data = std::fs::read(path).ok()?;
+        if data.len() as u64 > MAX_HASH_BYTES {
+            return None;
+        }
+        mix(&mut h1, &mut h2, b"SINGLE\0");
+        mix(&mut h1, &mut h2, &(data.len() as u64).to_le_bytes());
+        mix(&mut h1, &mut h2, &data);
+    } else if meta.is_dir() {
+        walk(path, path, &mut h1, &mut h2, &mut hashed_bytes).ok()?;
+    } else {
+        return None;
+    }
+    Some(format!("{h1:016x}{h2:016x}"))
+}
+
+fn import_meta_key(tag: &str, args: &Map<String, Value>, path: &Path) -> Option<String> {
+    if let Some(rk) = text(args, "request_key") {
+        let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h2: u64 = 0x9e37_79b9_7f4a_7c15;
+        for &b in rk.as_bytes() {
+            h1 = (h1 ^ b as u64).wrapping_mul(0x1000_0000_01b3);
+            h2 = (h2 ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        return Some(format!("interchange.import.{tag}.req.{h1:016x}{h2:016x}"));
+    }
+    fingerprint_source(path).map(|fp| format!("interchange.import.{tag}.src.{fp}"))
+}
+
+/// Run an appending manuscript/project importer with idempotency tracked via
+/// `Store::meta` (keyed by explicit `request_key` or the full normalized source
+/// content fingerprint). Dry runs never persist the completion key.
+fn run_append_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+    tag: &str,
+    path: &Path,
+    what: &str,
+    run: impl FnOnce(&byron_core::Store) -> anyhow::Result<Value>,
+) -> ActionResult {
+    let meta_key = import_meta_key(tag, args, path);
+    if let Some(ref key) = meta_key {
+        if let Some(prev) = session.project.store().get_meta(key).map_err(store_error)? {
+            let prev_report = serde_json::from_str::<Value>(&prev).unwrap_or_else(|_| json!({}));
+            return Ok(json!({
+                "dry_run": dry_run,
+                "changed": false,
+                "already_imported": true,
+                "imported": prev_report,
+            }));
+        }
+    }
+
+    run_import_atomic(session, dry_run, what, |store| {
+        let report = run(store)?;
+        if let Some(ref key) = meta_key {
+            let encoded = serde_json::to_string(&report)?;
+            store.set_meta(key, &encoded)?;
+        }
+        Ok(report)
+    })
+}
+
+pub(crate) fn scrivener_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a Scrivener project")?;
+    let path = PathBuf::from(need_path(args, "path", "path to a .scriv project folder")?);
+    run_append_import(
+        session,
+        args,
+        dry_run,
+        "scrivener",
+        &path,
+        "The Scrivener import",
+        |store| {
+            let r = import_scrivener(store, &path)?;
+            Ok(serde_json::to_value(r)?)
+        },
+    )
+}
+
+pub(crate) fn docx_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a DOCX manuscript")?;
+    let path = PathBuf::from(need_path(args, "path", "path to a .docx manuscript file")?);
+    run_append_import(
+        session,
+        args,
+        dry_run,
+        "docx",
+        &path,
+        "The DOCX import",
+        |store| {
+            let r = import_docx(store, &path)?;
+            Ok(serde_json::to_value(r)?)
+        },
+    )
+}
+
+pub(crate) fn fountain_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a Fountain screenplay")?;
+    let path = PathBuf::from(need_path(args, "path", "path to a .fountain file")?);
+    run_append_import(
+        session,
+        args,
+        dry_run,
+        "fountain",
+        &path,
+        "The Fountain import",
+        |store| {
+            let r = import_fountain(store, &path)?;
+            Ok(serde_json::to_value(r)?)
+        },
+    )
+}
+
+pub(crate) fn fountain_export(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Exporting a Fountain screenplay")?;
+    let snap = session.project.snapshot().map_err(store_error)?;
+    let title = text(args, "title").unwrap_or(&snap.project.title);
+    let rendered = render_fountain(session.project.store(), Some(title))
+        .map_err(|e| failed("The Fountain export could not be rendered", e))?;
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "changed": true,
+            "scenes": snap.scenes.len(),
+            "bytes": rendered.len(),
+        }));
+    }
+    let out = PathBuf::from(need_path(
+        args,
+        "out",
+        "destination .fountain file path that does not exist yet",
+    )?);
+    let changed = write_fresh_file(&out, "The Fountain screenplay", rendered.as_bytes())?;
+    Ok(json!({
+        "dry_run": false,
+        "changed": changed,
+        "scenes": snap.scenes.len(),
+        "bytes": rendered.len(),
+        "path": out.display().to_string(),
+    }))
+}
+
+pub(crate) fn ywriter_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a yWriter project")?;
+    let path = PathBuf::from(need_path(args, "path", "path to a .yw7 file")?);
+    run_append_import(
+        session,
+        args,
+        dry_run,
+        "ywriter",
+        &path,
+        "The yWriter import",
+        |store| {
+            let r = import_ywriter(store, &path)?;
+            Ok(serde_json::to_value(r)?)
+        },
+    )
+}
+
+pub(crate) fn ywriter_export(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Exporting a yWriter project")?;
+    let snap = session.project.snapshot().map_err(store_error)?;
+    let title = text(args, "title").unwrap_or(&snap.project.title);
+    let rendered = render_ywriter_xml(session.project.store(), title)
+        .map_err(|e| failed("The yWriter export could not be rendered", e))?;
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "changed": true,
+            "scenes": snap.scenes.len(),
+            "bytes": rendered.len(),
+        }));
+    }
+    let out = PathBuf::from(need_path(
+        args,
+        "out",
+        "destination .yw7 file path that does not exist yet",
+    )?);
+    let changed = write_fresh_file(&out, "The yWriter project", rendered.as_bytes())?;
+    Ok(json!({
+        "dry_run": false,
+        "changed": changed,
+        "scenes": snap.scenes.len(),
+        "bytes": rendered.len(),
+        "path": out.display().to_string(),
+    }))
+}
+
+pub(crate) fn plottr_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a Plottr project")?;
+    let path = PathBuf::from(need_path(args, "path", "path to a .pltr file")?);
+    run_append_import(
+        session,
+        args,
+        dry_run,
+        "plottr",
+        &path,
+        "The Plottr import",
+        |store| {
+            let r = import_plottr(store, &path)?;
+            Ok(serde_json::to_value(r)?)
+        },
+    )
+}
+
+pub(crate) fn plottr_export(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Exporting a Plottr project")?;
+    let snap = session.project.snapshot().map_err(store_error)?;
+    let title = text(args, "title").unwrap_or(&snap.project.title);
+    let rendered = render_plottr_json(session.project.store(), title)
+        .map_err(|e| failed("The Plottr export could not be rendered", e))?;
+    let bytes = serde_json::to_vec_pretty(&rendered)
+        .map_err(|e| failed("The Plottr JSON could not be serialized", e))?;
+    if dry_run {
+        return Ok(json!({
+            "dry_run": true,
+            "changed": true,
+            "beats": rendered["beats"].as_array().map(|a| a.len()).unwrap_or(0),
+            "cards": rendered["cards"].as_array().map(|a| a.len()).unwrap_or(0),
+            "bytes": bytes.len(),
+        }));
+    }
+    let out = PathBuf::from(need_path(
+        args,
+        "out",
+        "destination .pltr file path that does not exist yet",
+    )?);
+    let changed = write_fresh_file(&out, "The Plottr project", &bytes)?;
+    Ok(json!({
+        "dry_run": false,
+        "changed": changed,
+        "beats": rendered["beats"].as_array().map(|a| a.len()).unwrap_or(0),
+        "cards": rendered["cards"].as_array().map(|a| a.len()).unwrap_or(0),
+        "bytes": bytes.len(),
+        "path": out.display().to_string(),
+    }))
+}
+
+pub(crate) fn manuskript_import(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Importing a Manuskript project")?;
+    let path = PathBuf::from(need_path(
+        args,
+        "path",
+        "path to a Manuskript project folder",
+    )?);
+    run_append_import(
+        session,
+        args,
+        dry_run,
+        "manuskript",
+        &path,
+        "The Manuskript import",
+        |store| {
+            let r = import_manuskript(store, &path)?;
+            Ok(serde_json::to_value(r)?)
+        },
+    )
 }
