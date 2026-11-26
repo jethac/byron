@@ -557,8 +557,9 @@ pub fn build_story_template(
 }
 
 /// Apply a story-method template to `store` atomically (or preview it when
-/// `dry_run` is true). Idempotent: applying the same template again with the
-/// same options leaves the store unchanged and reports `changed: false`.
+/// `dry_run` is true). Idempotent and non-destructive: only missing nodes are
+/// seeded; any already-existing node (including author edits to summaries,
+/// synopses, status, or links) is preserved verbatim.
 pub fn apply_story_template(
     store: &Store,
     template: &str,
@@ -575,12 +576,12 @@ pub fn apply_story_template(
         None => None,
     };
 
-    let (template_id, template_name, mut nodes) =
+    let (template_id, template_name, mut seeded) =
         build_story_template(template, opts, parent_span)?;
 
     let existing = store.nodes(&Scope::Author, None)?;
     // Choose a deterministic root sibling order after existing siblings if new.
-    if let Some(root) = nodes.first_mut() {
+    if let Some(root) = seeded.first_mut() {
         if let Some(prev) = existing.iter().find(|n| n.id == root.id) {
             root.order = prev.order;
         } else {
@@ -593,26 +594,44 @@ pub fn apply_story_template(
         }
     }
 
-    let mut created = 0usize;
-    let mut changed = false;
-    for node in &nodes {
-        match existing.iter().find(|n| n.id == node.id) {
-            None => {
-                created += 1;
-                changed = true;
-            }
-            Some(prev) => {
-                if serde_json::to_value(prev).ok() != serde_json::to_value(node).ok() {
-                    changed = true;
+    // Preserve any already-existing node intact; only insert missing nodes.
+    let mut to_insert = Vec::new();
+    let mut reported_nodes = Vec::with_capacity(seeded.len());
+    for node in seeded {
+        if let Some(prev) = existing.iter().find(|n| n.id == node.id) {
+            reported_nodes.push(prev.clone());
+        } else {
+            // Verify missing node fits inside its resolved parent span BEFORE preview or write.
+            if let Some(pid) = &node.parent {
+                let p_span = reported_nodes
+                    .iter()
+                    .find(|n| &n.id == pid)
+                    .or_else(|| existing.iter().find(|n| &n.id == pid))
+                    .map(|n| n.span);
+                if let Some((pf, pu)) = p_span {
+                    if !span_contained((pf, pu), node.span) {
+                        bail!(
+                            "template node `{}` span ({}..{:?}) does not fit inside parent `{}` span ({pf}..{pu:?})",
+                            node.label,
+                            node.span.0,
+                            node.span.1,
+                            pid
+                        );
+                    }
                 }
             }
+            reported_nodes.push(node.clone());
+            to_insert.push(node);
         }
     }
+
+    let created = to_insert.len();
+    let changed = created > 0;
 
     if !dry_run && changed {
         store
             .atomic(|s| {
-                for node in &nodes {
+                for node in &to_insert {
                     s.insert_node(node)?;
                 }
                 Ok(())
@@ -623,10 +642,24 @@ pub fn apply_story_template(
     Ok(TemplateApplyReport {
         template_id,
         template_name,
-        nodes,
+        nodes: reported_nodes,
         created,
         changed,
     })
+}
+
+fn span_contained(
+    parent: (Position, Option<Position>),
+    child: (Position, Option<Position>),
+) -> bool {
+    if child.1.is_some_and(|end| end <= child.0) {
+        return false;
+    }
+    child.0 >= parent.0
+        && match parent.1 {
+            None => true,
+            Some(end) => child.0 < end && child.1.is_some_and(|child_end| child_end <= end),
+        }
 }
 
 fn compute_leaf_spans(
@@ -634,14 +667,14 @@ fn compute_leaf_spans(
     opts: &TemplateApplyOptions,
     parent_span: Option<(Position, Option<Position>)>,
 ) -> Result<Vec<(Position, Position)>> {
-    let (book, start_ch, avail_chapters) = if let Some((p_from, p_until)) = parent_span {
-        let end_ch = match p_until {
-            Some(u) if u.book == p_from.book && u.chapter > p_from.chapter => {
-                u.chapter - p_from.chapter
+    let spans = if let Some((p_from, p_until)) = parent_span {
+        match p_until {
+            Some(u) if u <= p_from => {
+                bail!("parent plan node span [{p_from}, {u}) has non-positive length")
             }
-            Some(u) if u.book == p_from.book => {
-                // Parent fits within a single chapter: allocate scene ordinals inside [p_from, u).
-                let start_sc = p_from.scene.max(1);
+            Some(u) if u.book == p_from.book && u.chapter == p_from.chapter => {
+                // Single-chapter closed parent: partition scenes inside [p_from, u).
+                let start_sc = p_from.scene;
                 let end_sc = u.scene;
                 if end_sc <= start_sc || (end_sc - start_sc) < leaves as u16 {
                     bail!(
@@ -649,60 +682,139 @@ fn compute_leaf_spans(
                     );
                 }
                 let total_sc = (end_sc - start_sc) as usize;
-                let mut spans = Vec::with_capacity(leaves);
+                let mut out = Vec::with_capacity(leaves);
                 for i in 0..leaves {
                     let s0 = start_sc + ((i * total_sc) / leaves) as u16;
                     let s1 = start_sc + (((i + 1) * total_sc) / leaves) as u16;
-                    spans.push((
+                    out.push((
                         Position::new(p_from.book, p_from.chapter, s0),
                         Position::new(p_from.book, p_from.chapter, s1),
                     ));
                 }
-                return Ok(spans);
+                out
             }
-            _ => opts.chapters.unwrap_or_else(|| (leaves as u32).max(12)),
-        };
-        let requested = opts.chapters.unwrap_or(end_ch);
-        if p_until.is_some() && requested > end_ch {
-            bail!(
-                "requested {requested} chapters exceeds parent span ({end_ch} chapters available)"
-            );
+            Some(u) if u.book == p_from.book => {
+                // Multi-chapter closed parent [p_from, u): honour exact p_from (even if
+                // p_from.scene > 1) and exact u (even if u.scene == 0).
+                let avail_chapters = u.chapter - p_from.chapter;
+                let requested = opts.chapters.unwrap_or(avail_chapters);
+                if requested == 0 {
+                    bail!("`chapters` must be 1 or more");
+                }
+                if requested > avail_chapters {
+                    bail!(
+                        "requested {requested} chapters exceeds parent span ({avail_chapters} chapters available)"
+                    );
+                }
+                let effective_end = if requested == avail_chapters {
+                    u
+                } else {
+                    Position::new(p_from.book, p_from.chapter + requested, 1).min(u)
+                };
+                partition_interval(p_from, effective_end, leaves)?
+            }
+            Some(u) => {
+                bail!("parent plan node spans across books ({p_from}..{u}); specify a single-book parent")
+            }
+            None => {
+                let ch = opts.chapters.unwrap_or_else(|| (leaves as u32).max(12));
+                if ch == 0 {
+                    bail!("`chapters` must be 1 or more");
+                }
+                let end = Position::new(p_from.book, p_from.chapter.saturating_add(ch), 1);
+                partition_interval(p_from, end, leaves)?
+            }
         }
-        (p_from.book, p_from.chapter.max(1), requested.max(1))
     } else {
         let ch = opts.chapters.unwrap_or_else(|| (leaves as u32).max(12));
         if ch == 0 {
             bail!("`chapters` must be 1 or more");
         }
-        (opts.book, opts.start_chapter, ch)
+        let start = Position::new(opts.book, opts.start_chapter, 1);
+        let end = Position::new(opts.book, opts.start_chapter.saturating_add(ch), 1);
+        partition_interval(start, end, leaves)?
     };
 
-    let mut spans = Vec::with_capacity(leaves);
-    if (avail_chapters as usize) >= leaves {
-        for i in 0..leaves {
-            let c0 = start_ch + ((i as u64 * avail_chapters as u64) / leaves as u64) as u32;
-            let c1 = start_ch + (((i + 1) as u64 * avail_chapters as u64) / leaves as u64) as u32;
-            spans.push((Position::new(book, c0, 1), Position::new(book, c1, 1)));
+    // Final invariant check before returning (applies equally to dry_run and write).
+    for &(from, until) in &spans {
+        if until <= from {
+            bail!("template leaf span [{from}, {until}) has non-positive length");
         }
-    } else {
-        // Fewer chapters than leaves: subdivide each chapter into scene ordinals.
-        let scenes_per_chapter = (leaves.div_ceil(avail_chapters as usize)).max(1) as u16;
-        for i in 0..leaves {
-            let ch_offset = (i / scenes_per_chapter as usize) as u32;
-            let sc_offset = (i % scenes_per_chapter as usize) as u16;
-            let ch = start_ch + ch_offset;
-            let from = Position::new(book, ch, sc_offset + 1);
-            let until = if i + 1 == leaves {
-                Position::new(book, start_ch + avail_chapters, 1)
-            } else {
-                let next_ch_offset = ((i + 1) / scenes_per_chapter as usize) as u32;
-                let next_sc_offset = ((i + 1) % scenes_per_chapter as usize) as u16;
-                Position::new(book, start_ch + next_ch_offset, next_sc_offset + 1)
-            };
-            spans.push((from, until));
+        if let Some(ps) = parent_span {
+            if !span_contained(ps, (from, Some(until))) {
+                bail!("template leaf span [{from}, {until}) escapes parent span");
+            }
         }
     }
     Ok(spans)
+}
+
+/// Partition `[start, end)` within one book into `leaves` contiguous,
+/// strictly positive-length intervals, always beginning at `start` and ending
+/// at `end`.
+fn partition_interval(
+    start: Position,
+    end: Position,
+    leaves: usize,
+) -> Result<Vec<(Position, Position)>> {
+    if end <= start {
+        bail!("interval [{start}, {end}) has non-positive length");
+    }
+    let book = start.book;
+    let ch_span = end.chapter.saturating_sub(start.chapter);
+    let mut boundaries: Vec<Position> = Vec::with_capacity(leaves + 1);
+    boundaries.push(start);
+
+    if (ch_span as usize) >= leaves {
+        for i in 1..leaves {
+            let c = start.chapter + ((i as u64 * ch_span as u64) / leaves as u64) as u32;
+            let p = Position::new(book, c, 1);
+            // Guarantee strict monotonicity even if start.scene > 1 in start.chapter.
+            let prev = *boundaries.last().unwrap();
+            if p <= prev {
+                boundaries.push(Position::new(
+                    book,
+                    prev.chapter,
+                    prev.scene.saturating_add(1),
+                ));
+            } else {
+                boundaries.push(p);
+            }
+        }
+    } else {
+        // Fewer chapters than leaves: subdivide using scene ordinals starting at start.scene.
+        let eff_ch = ch_span.max(1) as usize;
+        let per_ch = leaves.div_ceil(eff_ch).max(1) as u16;
+        for i in 1..leaves {
+            let ch_off = (i / per_ch as usize) as u32;
+            let sc_off = (i % per_ch as usize) as u16;
+            let ch = start.chapter + ch_off;
+            let base_sc = if ch == start.chapter { start.scene } else { 1 };
+            let candidate = Position::new(book, ch, base_sc.saturating_add(sc_off));
+            let prev = *boundaries.last().unwrap();
+            if candidate <= prev {
+                boundaries.push(Position::new(
+                    book,
+                    prev.chapter,
+                    prev.scene.saturating_add(1),
+                ));
+            } else {
+                boundaries.push(candidate);
+            }
+        }
+    }
+    boundaries.push(end);
+
+    let mut out = Vec::with_capacity(leaves);
+    for w in boundaries.windows(2) {
+        if w[1] <= w[0] {
+            bail!(
+                "interval [{start}, {end}) cannot be subdivided into {leaves} positive-length leaves"
+            );
+        }
+        out.push((w[0], w[1]));
+    }
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]

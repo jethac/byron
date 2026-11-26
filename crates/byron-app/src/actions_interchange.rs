@@ -114,37 +114,97 @@ pub(crate) fn run_import_atomic(
     }
 }
 
-/// Write a single output file idempotently: never overwrites a different file,
-/// reports `changed: false` when the file already contains the exact same bytes.
+/// Write a single output file idempotently with atomic no-clobber creation:
+/// never overwrites an existing file (even under concurrent invocations), and
+/// reports `changed: false` when the destination already holds identical bytes.
 pub(crate) fn write_fresh_file(out: &Path, what: &str, bytes: &[u8]) -> Result<bool, ActionError> {
-    if out.exists() {
-        if out.is_dir() {
-            return Err(ActionError::new(
-                format!("{} is a directory, not a file.", out.display()),
-                "Choose a file path that does not exist yet.",
-            ));
-        }
-        if let Ok(existing) = std::fs::read(out) {
-            if existing == bytes {
-                return Ok(false);
-            }
-        }
+    use std::io::Write;
+    if out.is_dir() {
         return Err(ActionError::new(
-            format!("{} already exists with different content.", out.display()),
-            "Choose a file path that does not exist yet. Byron never overwrites existing exports.",
+            format!("{} is a directory, not a file.", out.display()),
+            "Choose a file path that does not exist yet.",
         ));
     }
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| failed(&format!("Could not create {}", parent.display()), e))?;
     }
-    let tmp = out.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|e| failed(&format!("{what} was not written"), e))?;
-    if let Err(e) = std::fs::rename(&tmp, out) {
+    // Write to a unique temporary file in the same directory, then publish with
+    // `hard_link` (atomic no-clobber on POSIX & Windows) so concurrent writers
+    // can never replace an already-published destination.
+    let file_name = out
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export".to_string());
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = out.with_file_name(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| failed(&format!("{what} temp file was not created"), e))?;
+    if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+        drop(f);
         let _ = std::fs::remove_file(&tmp);
-        return Err(failed(&format!("{what} was not moved into place"), e));
+        return Err(failed(&format!("{what} was not written"), e));
     }
-    Ok(true)
+    drop(f);
+
+    match std::fs::hard_link(&tmp, out) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tmp);
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = std::fs::remove_file(&tmp);
+            if out.is_dir() {
+                return Err(ActionError::new(
+                    format!("{} is a directory, not a file.", out.display()),
+                    "Choose a file path that does not exist yet.",
+                ));
+            }
+            if let Ok(existing) = std::fs::read(out) {
+                if existing == bytes {
+                    return Ok(false);
+                }
+            }
+            Err(ActionError::new(
+                format!("{} already exists with different content.", out.display()),
+                "Choose a file path that does not exist yet. Byron never overwrites existing exports.",
+            ))
+        }
+        Err(e) => {
+            // Fallback for filesystems that disallow hard links: atomic `create_new` directly.
+            let _ = std::fs::remove_file(&tmp);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(out)
+            {
+                Ok(mut dest) => {
+                    if let Err(we) = dest.write_all(bytes).and_then(|()| dest.sync_all()) {
+                        drop(dest);
+                        let _ = std::fs::remove_file(out);
+                        return Err(failed(&format!("{what} was not written"), we));
+                    }
+                    Ok(true)
+                }
+                Err(ce) if ce.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(existing) = std::fs::read(out) {
+                        if existing == bytes {
+                            return Ok(false);
+                        }
+                    }
+                    Err(ActionError::new(
+                        format!("{} already exists with different content.", out.display()),
+                        "Choose a file path that does not exist yet. Byron never overwrites existing exports.",
+                    ))
+                }
+                Err(_) => Err(failed(&format!("{what} was not published"), e)),
+            }
+        }
+    }
 }
 
 // ------------------------------------------------ B-07 Character Cards -----

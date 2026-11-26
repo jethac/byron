@@ -142,3 +142,76 @@ fn dry_run_leaves_store_completely_unchanged() {
         "dry run must not write any plan nodes"
     );
 }
+
+#[test]
+fn reapplying_template_preserves_author_edits_and_respects_arbitrary_parent_spans() {
+    let store = Store::open_memory().unwrap();
+
+    // 1. Apply template, edit a seeded node's summary/status, then reapply -> edits stay intact!
+    let first = apply_story_template(
+        &store,
+        "seven_point",
+        &TemplateApplyOptions::default(),
+        false,
+    )
+    .unwrap();
+    let mut hook = first
+        .nodes
+        .iter()
+        .find(|n| n.label == "Hook")
+        .unwrap()
+        .clone();
+    hook.summary = "Author's custom hook summary".to_string();
+    hook.synopsis = Some("Reader-safe teaser".to_string());
+    hook.status = NodeStatus::Written;
+    store.insert_node(&hook).unwrap();
+
+    let retry = apply_story_template(
+        &store,
+        "seven_point",
+        &TemplateApplyOptions::default(),
+        false,
+    )
+    .unwrap();
+    assert!(!retry.changed);
+    assert_eq!(retry.created, 0);
+    let stored_hook = store.node(&hook.id).unwrap().unwrap();
+    assert_eq!(stored_hook.summary, "Author's custom hook summary");
+    assert_eq!(stored_hook.synopsis.as_deref(), Some("Reader-safe teaser"));
+    assert_eq!(stored_hook.status, NodeStatus::Written);
+
+    // 2. Parent starting after scene 1 and ending at scene 0: preview AND apply succeed inside parent span!
+    let parent_id = NodeId::from_string("node_odd_parent");
+    let p_from = Position::new(1, 2, 3);
+    let p_until = Position::new(1, 8, 0);
+    store
+        .insert_node(&PlanNode {
+            id: parent_id.clone(),
+            parent: None,
+            order: 99,
+            label: "Odd Span Arc".into(),
+            span: (p_from, Some(p_until)),
+            summary: String::new(),
+            synopsis: None,
+            synopsis_provenance: None,
+            threads: vec![],
+            facts_to_establish: vec![],
+            facts_to_plant: vec![],
+            status: NodeStatus::Planned,
+        })
+        .unwrap();
+
+    let opts = TemplateApplyOptions {
+        parent: Some(parent_id),
+        ..Default::default()
+    };
+    let preview = apply_story_template(&store, "kishotenketsu", &opts, true).unwrap();
+    assert!(preview.changed);
+    assert_eq!(preview.nodes[0].span.0, p_from);
+    assert_eq!(preview.nodes[0].span.1, Some(p_until));
+
+    let applied = apply_story_template(&store, "kishotenketsu", &opts, false).unwrap();
+    assert!(applied.changed);
+    assert_eq!(applied.nodes[0].span.0, p_from);
+    assert_eq!(applied.nodes[0].span.1, Some(p_until));
+}

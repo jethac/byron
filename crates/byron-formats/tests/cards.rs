@@ -415,3 +415,206 @@ fn malformed_json_and_png_are_rejected_cleanly() {
     good[last] ^= 0xff;
     assert!(parse_card_png(&good).is_err());
 }
+
+#[test]
+fn review_regressions_same_name_cards_lorebooks_user_ext_v2_over_v3_and_scope_leaks() {
+    let store = Store::open_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Two distinct cards with the same display name create two distinct characters.
+    let alex1 = dir.path().join("alex1.json");
+    let alex2 = dir.path().join("alex2.json");
+    std::fs::write(
+        &alex1,
+        serde_json::to_vec(&json!({
+            "spec": "chara_card_v2",
+            "spec_version": "2.0",
+            "data": {
+                "name": "Alex",
+                "description": "Captain of the guard.",
+                "extensions": { "byron_card_envelope": { "plugin": "user-owned-v2" } }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &alex2,
+        serde_json::to_vec(&json!({
+            "spec": "chara_card_v3",
+            "spec_version": "3.0",
+            "data": {
+                "name": "Alex",
+                "description": "Wandering alchemist.",
+                "extensions": { "byron_card_envelope": { "plugin": "user-owned-v3" } }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let r1 = import_card_file(&store, &alex1, &CardImportOptions::default()).unwrap();
+    let r2 = import_card_file(&store, &alex2, &CardImportOptions::default()).unwrap();
+    assert_ne!(
+        r1.entity_id, r2.entity_id,
+        "distinct cards with the same name must not overwrite each other"
+    );
+    assert_eq!(store.entities(&Scope::Author, None).unwrap().len(), 2);
+
+    // User-owned `extensions.byron_card_envelope` survives both V2 and V3 round-trips verbatim.
+    let (_, exp1) = export_phase_card(
+        &store,
+        &Scope::Author,
+        &PhaseId::from_string(&r1.phase_id),
+        CardVersion::Auto,
+    )
+    .unwrap();
+    assert_eq!(
+        exp1["data"]["extensions"]["byron_card_envelope"],
+        json!({ "plugin": "user-owned-v2" })
+    );
+    let (_, exp2) = export_phase_card(
+        &store,
+        &Scope::Author,
+        &PhaseId::from_string(&r2.phase_id),
+        CardVersion::Auto,
+    )
+    .unwrap();
+    assert_eq!(
+        exp2["data"]["extensions"]["byron_card_envelope"],
+        json!({ "plugin": "user-owned-v3" })
+    );
+
+    // 2. Exporting V2 PNG over a V3 base PNG strips the old ccv3 chunk so V2 is read back.
+    let v3_base = export_card_png_bytes(
+        &store,
+        &Scope::Author,
+        &PhaseId::from_string(&r2.phase_id),
+        CardVersion::V3,
+        None,
+    )
+    .unwrap();
+    let v2_over_v3 = export_card_png_bytes(
+        &store,
+        &Scope::Author,
+        &PhaseId::from_string(&r1.phase_id),
+        CardVersion::V2,
+        Some(&v3_base),
+    )
+    .unwrap();
+    let reparsed = parse_card_png(&v2_over_v3).unwrap();
+    assert_eq!(reparsed.spec, "chara_card_v2");
+    assert_eq!(reparsed.data["description"], "Captain of the guard.");
+
+    // 3. Same-filename lorebooks in different folders do not merge/overwrite, and retrying
+    // does not revert an author's asserted/edited fact back to Proposed.
+    let d_a = dir.path().join("harbour");
+    let d_b = dir.path().join("capital");
+    std::fs::create_dir_all(&d_a).unwrap();
+    std::fs::create_dir_all(&d_b).unwrap();
+    let lb_a = d_a.join("world.json");
+    let lb_b = d_b.join("world.json");
+    std::fs::write(
+        &lb_a,
+        serde_json::to_vec(&json!({
+            "name": "Harbour Book",
+            "entries": { "0": { "uid": 0, "key": ["gate"], "comment": "City gates", "content": "Sea gate." } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &lb_b,
+        serde_json::to_vec(&json!({
+            "name": "Capital Book",
+            "entries": { "0": { "uid": 0, "key": ["gate"], "comment": "City gates", "content": "Iron gate." } }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let la = import_lorebook_file(&store, &lb_a, &LorebookImportOptions::default()).unwrap();
+    let lb = import_lorebook_file(&store, &lb_b, &LorebookImportOptions::default()).unwrap();
+    assert_ne!(la.subject_id, lb.subject_id);
+    assert_eq!(la.facts_imported, 1);
+    assert_eq!(lb.facts_imported, 1);
+
+    // Author asserts and edits the first lorebook fact; retrying the import must preserve it.
+    let fid = byron_core::ids::FactId::from_string(&la.fact_ids[0]);
+    let mut edited = store.fact(&fid, &Scope::Author).unwrap().unwrap();
+    edited.confidence = Confidence::Asserted;
+    edited.revealed_at = Position::new(1, 5, 1);
+    store.insert_fact(&edited).unwrap();
+    let la_retry = import_lorebook_file(&store, &lb_a, &LorebookImportOptions::default()).unwrap();
+    assert_eq!(la_retry.facts_imported, 0);
+    let after = store.fact(&fid, &Scope::Author).unwrap().unwrap();
+    assert_eq!(after.confidence, Confidence::Asserted);
+    assert_eq!(after.revealed_at, Position::new(1, 5, 1));
+
+    // 4. Non-Author Store::phases strips embedded character_book & post_history_instructions,
+    // and scoped export redacts unrevealed canonical name inside longer descriptions & extra fields.
+    let spy_id = EntityId::from_string("ent_redacted_spy");
+    store
+        .upsert_entity(&Entity {
+            id: spy_id.clone(),
+            kind: EntityKind::Character,
+            canonical: "Truename Vesper".into(),
+            notes: String::new(),
+        })
+        .unwrap();
+    store.set_generic(&spy_id, "the masked courier").unwrap();
+    let spy_card = dir.path().join("spy.json");
+    std::fs::write(
+        &spy_card,
+        serde_json::to_vec(&json!({
+            "spec": "chara_card_v3",
+            "spec_version": "3.0",
+            "custom_banner": "Dossier on Truename Vesper",
+            "data": {
+                "name": "Truename Vesper",
+                "description": "Truename Vesper operates from the belltower.",
+                "post_history_instructions": "SECRET post history",
+                "character_book": { "entries": [{ "keys": ["bell"], "content": "UNASSERTED LORE" }] }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let spy_rep = import_card_file(
+        &store,
+        &spy_card,
+        &CardImportOptions {
+            entity: Some(spy_id.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let reader = Scope::Reader {
+        upto: Position::end_of_chapter(1, 3),
+    };
+    let reader_phases = store.phases(&reader, Some(&spy_id)).unwrap();
+    assert_eq!(reader_phases.len(), 1);
+    assert!(reader_phases[0].card.get("character_book").is_none());
+    assert!(reader_phases[0]
+        .card
+        .get("post_history_instructions")
+        .is_none());
+
+    let (_, scoped_val) = export_phase_card(
+        &store,
+        &reader,
+        &PhaseId::from_string(&spy_rep.phase_id),
+        CardVersion::Auto,
+    )
+    .unwrap();
+    let dumped = scoped_val.to_string();
+    assert!(!dumped.contains("Truename Vesper"), "leaked in: {dumped}");
+    assert!(!dumped.contains("UNASSERTED LORE"), "leaked in: {dumped}");
+    assert!(scoped_val["data"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("the masked courier"));
+    assert!(scoped_val["custom_banner"]
+        .as_str()
+        .unwrap()
+        .contains("the masked courier"));
+}

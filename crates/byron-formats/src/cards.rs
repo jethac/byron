@@ -93,8 +93,9 @@ impl CharacterCard {
 
     /// Encode this card into `VoicePhase.card`, preserving non-default
     /// envelope metadata (`spec`, `spec_version`, top-level `extra`) inside
-    /// `extensions.byron_card_envelope` so round-tripping is lossless without
-    /// altering any user keys.
+    /// `extensions.byron_card_envelope` (tagged with `__byron_internal: true`
+    /// and preserving any pre-existing user value under that key) so
+    /// round-tripping is lossless without overwriting user keys.
     pub fn into_phase_card(mut self) -> CharacterCardData {
         let needs_envelope =
             self.spec != "chara_card_v2" || self.spec_version != "2.0" || !self.extra.is_empty();
@@ -105,22 +106,25 @@ impl CharacterCard {
                 .entry("extensions".to_string())
                 .or_insert_with(|| Value::Object(Map::new()));
             if let Some(ext_map) = ext_entry.as_object_mut() {
-                ext_map.insert(
-                    ENVELOPE_EXT_KEY.to_string(),
-                    json!({
-                        "spec": self.spec,
-                        "spec_version": self.spec_version,
-                        "extra": self.extra,
-                        "had_extensions": had_extensions,
-                    }),
-                );
+                let prev_user = ext_map.remove(ENVELOPE_EXT_KEY);
+                let mut wrapper = Map::new();
+                wrapper.insert("__byron_internal".to_string(), json!(true));
+                wrapper.insert("spec".to_string(), json!(self.spec));
+                wrapper.insert("spec_version".to_string(), json!(self.spec_version));
+                wrapper.insert("extra".to_string(), Value::Object(self.extra));
+                wrapper.insert("had_extensions".to_string(), json!(had_extensions));
+                if let Some(prev) = prev_user {
+                    wrapper.insert("prev_user_value".to_string(), prev);
+                }
+                ext_map.insert(ENVELOPE_EXT_KEY.to_string(), Value::Object(wrapper));
             }
         }
         self.data
     }
 
     /// Reconstruct a [`CharacterCard`] from a stored `VoicePhase.card`,
-    /// restoring any preserved envelope metadata cleanly.
+    /// restoring any preserved envelope metadata cleanly while leaving any
+    /// user-owned `extensions.byron_card_envelope` untouched.
     pub fn from_phase_card(card: &CharacterCardData) -> Self {
         let mut data = card.clone();
         let mut spec = "chara_card_v2".to_string();
@@ -129,22 +133,34 @@ impl CharacterCard {
         let mut remove_extensions_if_empty = false;
 
         if let Some(ext) = data.get_mut("extensions").and_then(Value::as_object_mut) {
-            if let Some(env) = ext.remove(ENVELOPE_EXT_KEY) {
-                if let Some(s) = env.get("spec").and_then(Value::as_str) {
-                    spec = s.to_string();
-                }
-                if let Some(sv) = env.get("spec_version").and_then(Value::as_str) {
-                    spec_version = sv.to_string();
-                }
-                if let Some(ex) = env.get("extra").and_then(Value::as_object) {
-                    extra = ex.clone();
-                }
-                let had_extensions = env
-                    .get("had_extensions")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-                if !had_extensions && ext.is_empty() {
-                    remove_extensions_if_empty = true;
+            let is_internal = ext
+                .get(ENVELOPE_EXT_KEY)
+                .and_then(|v| v.get("__byron_internal"))
+                .and_then(Value::as_bool)
+                == Some(true);
+            if is_internal {
+                if let Some(mut env) = ext.remove(ENVELOPE_EXT_KEY) {
+                    if let Some(s) = env.get("spec").and_then(Value::as_str) {
+                        spec = s.to_string();
+                    }
+                    if let Some(sv) = env.get("spec_version").and_then(Value::as_str) {
+                        spec_version = sv.to_string();
+                    }
+                    if let Some(ex) = env.get("extra").and_then(Value::as_object) {
+                        extra = ex.clone();
+                    }
+                    let had_extensions = env
+                        .get("had_extensions")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    if let Some(prev) = env
+                        .as_object_mut()
+                        .and_then(|m| m.remove("prev_user_value"))
+                    {
+                        ext.insert(ENVELOPE_EXT_KEY.to_string(), prev);
+                    } else if !had_extensions && ext.is_empty() {
+                        remove_extensions_if_empty = true;
+                    }
                 }
             }
         }
@@ -388,6 +404,10 @@ pub fn import_card(
         }
     };
 
+    // Canonical payload fingerprint so two distinct cards that happen to share
+    // a display name never overwrite each other when request_key is omitted,
+    // while retrying the exact same card remains strictly idempotent.
+    let card_fingerprint = canonical_json_fingerprint(&card.to_json_value(CardVersion::Auto));
     let phase_card = card.into_phase_card();
 
     let report = store
@@ -400,7 +420,10 @@ pub fn import_card(
                     (ent.id, ent.canonical, false)
                 }
                 None => {
-                    let key = opts.request_key.as_deref().unwrap_or(&entity_name);
+                    let key = opts
+                        .request_key
+                        .as_deref()
+                        .unwrap_or(card_fingerprint.as_str());
                     let id = derived_entity_id(&format!("card\u{1f}{key}"));
                     let existing = s.entity(&id, &Scope::Author)?;
                     let created = existing.is_none();
@@ -437,6 +460,10 @@ pub fn import_card(
             s.upsert_phase(&phase)?;
 
             let mut lorebook_facts = 0usize;
+            let identity_key = opts
+                .request_key
+                .as_deref()
+                .unwrap_or(card_fingerprint.as_str());
             for (idx, entry) in book_entries.iter().enumerate() {
                 if entry.content.trim().is_empty() && entry.keys.is_empty() {
                     continue;
@@ -447,10 +474,13 @@ pub fn import_card(
                     idx,
                     &source,
                     Position::new(1, 1, 1),
-                    opts.request_key.as_deref(),
+                    identity_key,
                 );
-                s.insert_fact(&fact)?;
-                lorebook_facts += 1;
+                // Insert-if-absent: never revert or overwrite an author's reviewed/asserted fact.
+                if s.fact(&fact.id, &Scope::Author)?.is_none() {
+                    s.insert_fact(&fact)?;
+                    lorebook_facts += 1;
+                }
             }
 
             Ok(CardImportReport {
@@ -476,8 +506,10 @@ pub fn import_card(
 ///
 /// Under any non-Author scope:
 /// - Only phases visible at `scope` may be exported.
-/// - Any string equal to the entity's raw canonical name is replaced with
-///   the scope's known alias or generic name.
+/// - The entity's raw canonical name (and any unrevealed aliases) are replaced
+///   throughout the card (both exact values and embedded occurrences) with the
+///   scope's known alias or generic name, and custom top-level `extra` fields
+///   are gated too.
 /// - `system_prompt`, `post_history_instructions`, and `character_book` are
 ///   stripped so author direction and private notes never leave the scope.
 pub fn export_phase_card(
@@ -497,10 +529,34 @@ pub fn export_phase_card(
     if !scope.is_author() {
         let entity = store.entity(&phase.entity, scope)?;
         let display = scoped_entity_display_name(store, scope, &phase.entity, entity.as_ref())?;
+        let known_aliases: std::collections::HashSet<String> = store
+            .aliases(scope, Some(&phase.entity))?
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        let mut hidden_names: Vec<String> = Vec::new();
         if let Some(ent) = &entity {
-            if ent.canonical != display {
-                card.data = gate_card_map(&card.data, &ent.canonical, &display);
+            if !ent.canonical.is_empty()
+                && ent.canonical != display
+                && !known_aliases.contains(&ent.canonical)
+            {
+                hidden_names.push(ent.canonical.clone());
             }
+        }
+        for al in store.aliases(&Scope::Author, Some(&phase.entity))? {
+            if !al.name.is_empty()
+                && al.name != display
+                && !known_aliases.contains(&al.name)
+                && !hidden_names.contains(&al.name)
+            {
+                hidden_names.push(al.name);
+            }
+        }
+        hidden_names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+
+        if !hidden_names.is_empty() {
+            card.data = gate_card_map(&card.data, &hidden_names, &display);
+            card.extra = gate_card_map(&card.extra, &hidden_names, &display);
         }
         card.data.insert("name".to_string(), json!(display));
         card.data.remove("system_prompt");
@@ -525,8 +581,9 @@ pub fn export_card_json_bytes(
 
 /// Export a character's voice phase as a PNG image with a `chara` (V2) or
 /// `ccv3` (V3) `tEXt` chunk. If `base_png` is `Some`, its image pixels and
-/// non-card chunks are preserved verbatim; otherwise a valid minimal 1×1
-/// RGBA PNG is generated deterministically.
+/// non-card chunks are preserved verbatim (stripping any pre-existing `chara`
+/// and `ccv3` card chunks so a stale V3 chunk can never shadow a V2 export);
+/// otherwise a valid minimal 1×1 RGBA PNG is generated deterministically.
 pub fn export_card_png_bytes(
     store: &Store,
     scope: &Scope,
@@ -547,14 +604,25 @@ pub fn export_card_png_bytes(
         }
     };
     let json_bytes = serde_json::to_vec(&val).context("serializing character card JSON")?;
-    embed_card_in_png(base_png, keyword, &json_bytes)
+    embed_card_in_png_inner(base_png, keyword, &json_bytes, true)
 }
 
 /// Embed raw JSON bytes into a PNG `tEXt` chunk (`chara` or `ccv3`).
+/// Replaces any existing chunk with the same keyword while leaving other
+/// keywords intact (allowing callers to construct dual-chunk PNGs if needed).
 pub fn embed_card_in_png(
     base_png: Option<&[u8]>,
     keyword: &str,
     json_bytes: &[u8],
+) -> Result<Vec<u8>> {
+    embed_card_in_png_inner(base_png, keyword, json_bytes, false)
+}
+
+fn embed_card_in_png_inner(
+    base_png: Option<&[u8]>,
+    keyword: &str,
+    json_bytes: &[u8],
+    strip_all_card_chunks: bool,
 ) -> Result<Vec<u8>> {
     if keyword.is_empty() || keyword.len() > 79 || !keyword.is_ascii() {
         bail!("invalid PNG tEXt keyword `{keyword}`");
@@ -574,10 +642,12 @@ pub fn embed_card_in_png(
     out.extend_from_slice(&PNG_SIG);
     let mut inserted = false;
     for chunk in chunks {
-        // Drop any pre-existing card chunk with the same keyword so we don't
-        // leave stale duplicates behind.
         if (chunk.kind == *b"tEXt" || chunk.kind == *b"iTXt")
-            && chunk_text_keyword(&chunk.data).is_some_and(|k| k.eq_ignore_ascii_case(keyword))
+            && chunk_text_keyword(&chunk.data).is_some_and(|k| {
+                k.eq_ignore_ascii_case(keyword)
+                    || (strip_all_card_chunks
+                        && (k.eq_ignore_ascii_case("chara") || k.eq_ignore_ascii_case("ccv3")))
+            })
         {
             continue;
         }
@@ -788,6 +858,15 @@ pub fn import_lorebook_entries(
         book_title.trim().to_string()
     };
 
+    let book_fingerprint = canonical_json_fingerprint(&json!({
+        "title": subject_default_name,
+        "entries": entries.iter().map(|e| (&e.uid, &e.name, &e.keys, &e.content)).collect::<Vec<_>>(),
+    }));
+    let identity_key = opts
+        .request_key
+        .as_deref()
+        .unwrap_or(book_fingerprint.as_str());
+
     let report = store
         .atomic(|s| {
             let (subject_id, subject_name, subject_created) = match &opts.subject {
@@ -798,8 +877,7 @@ pub fn import_lorebook_entries(
                     (ent.id, ent.canonical, false)
                 }
                 None => {
-                    let key = opts.request_key.as_deref().unwrap_or(&source);
-                    let id = derived_entity_id(&format!("lorebook\u{1f}{key}"));
+                    let id = derived_entity_id(&format!("lorebook\u{1f}{identity_key}"));
                     let existing = s.entity(&id, &Scope::Author)?;
                     let created = existing.is_none();
                     let notes = existing
@@ -820,16 +898,13 @@ pub fn import_lorebook_entries(
                 if entry.content.trim().is_empty() && entry.keys.is_empty() {
                     continue;
                 }
-                let fact = lorebook_entry_to_fact(
-                    &subject_id,
-                    entry,
-                    idx,
-                    &source,
-                    at,
-                    opts.request_key.as_deref(),
-                );
-                fact_ids.push(fact.id.as_str().to_string());
-                s.insert_fact(&fact)?;
+                let fact =
+                    lorebook_entry_to_fact(&subject_id, entry, idx, &source, at, identity_key);
+                // Insert-if-absent: never revert or overwrite an author's reviewed/asserted fact.
+                if s.fact(&fact.id, &Scope::Author)?.is_none() {
+                    fact_ids.push(fact.id.as_str().to_string());
+                    s.insert_fact(&fact)?;
+                }
             }
 
             Ok(LorebookImportReport {
@@ -852,7 +927,7 @@ fn lorebook_entry_to_fact(
     idx: usize,
     source: &str,
     at: Position,
-    request_key: Option<&str>,
+    identity_key: &str,
 ) -> Fact {
     let predicate = if !entry.name.is_empty() {
         entry.name.clone()
@@ -884,11 +959,9 @@ fn lorebook_entry_to_fact(
     note_lines.push(format!("uid: {}", entry.uid));
 
     let id_seed = format!(
-        "lorebook_fact\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{idx}",
-        request_key.unwrap_or(source),
+        "lorebook_fact\u{1f}{identity_key}\u{1f}{}\u{1f}{}\u{1f}{predicate}\u{1f}{idx}",
         subject.as_str(),
         entry.uid,
-        predicate
     );
 
     Fact {
@@ -935,25 +1008,46 @@ fn scoped_entity_display_name(
     Ok(format!("[unrevealed {kind}]"))
 }
 
-fn gate_card_map(card: &Map<String, Value>, canonical: &str, display: &str) -> Map<String, Value> {
-    fn walk(v: &Value, canonical: &str, display: &str) -> Value {
-        match v {
-            Value::String(s) if s == canonical => Value::String(display.to_string()),
-            Value::Array(a) => {
-                Value::Array(a.iter().map(|x| walk(x, canonical, display)).collect())
+fn gate_card_map(
+    card: &Map<String, Value>,
+    hidden_names: &[String],
+    display: &str,
+) -> Map<String, Value> {
+    fn redact_str(s: &str, hidden: &[String], display: &str) -> String {
+        let mut out = s.to_string();
+        for name in hidden {
+            if !name.is_empty() && out.contains(name.as_str()) {
+                out = out.replace(name.as_str(), display);
             }
+        }
+        out
+    }
+    fn walk(v: &Value, hidden: &[String], display: &str) -> Value {
+        match v {
+            Value::String(s) => Value::String(redact_str(s, hidden, display)),
+            Value::Array(a) => Value::Array(a.iter().map(|x| walk(x, hidden, display)).collect()),
             Value::Object(o) => Value::Object(
                 o.iter()
-                    .map(|(k, x)| (k.clone(), walk(x, canonical, display)))
+                    .map(|(k, x)| (k.clone(), walk(x, hidden, display)))
                     .collect(),
             ),
             other => other.clone(),
         }
     }
-    match walk(&Value::Object(card.clone()), canonical, display) {
+    match walk(&Value::Object(card.clone()), hidden_names, display) {
         Value::Object(m) => m,
         _ => unreachable!(),
     }
+}
+
+fn canonical_json_fingerprint(val: &Value) -> String {
+    let serialized = serde_json::to_string(val).unwrap_or_default();
+    let h = chunker::chunk_id_for(
+        &SceneId::from_string("byron_formats_fingerprint"),
+        0,
+        &serialized,
+    );
+    h.as_str().to_string()
 }
 
 // ------------------------------------------------------------- PNG codec ---
