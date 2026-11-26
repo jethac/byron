@@ -61,6 +61,8 @@ pub fn import_scrivener(store: &Store, scriv_dir: &Path) -> Result<ScrivenerImpo
             scriv_dir.display()
         );
     }
+    let canon_root = fs::canonicalize(scriv_dir)
+        .with_context(|| format!("resolving Scrivener directory {}", scriv_dir.display()))?;
     let scrivx_path = find_scrivx(scriv_dir)?;
     let xml_bytes = read_bounded_file(&scrivx_path)?;
     let xml_str = std::str::from_utf8(&xml_bytes)
@@ -106,7 +108,7 @@ pub fn import_scrivener(store: &Store, scriv_dir: &Path) -> Result<ScrivenerImpo
                     .child_text("Title")
                     .map(|t| t.trim().to_string())
                     .unwrap_or_else(|| format!("Chapter {ch_num}"));
-                let (ch_text, ch_syn, ch_notes) = read_item_files(scriv_dir, item)?;
+                let (ch_text, ch_syn, ch_notes) = read_item_files(scriv_dir, &canon_root, item)?;
                 let mut scene_no: u16 = 0;
                 // If the folder itself carries prose text, preserve it as scene 1!
                 if !ch_text.trim().is_empty() {
@@ -121,7 +123,14 @@ pub fn import_scrivener(store: &Store, scriv_dir: &Path) -> Result<ScrivenerImpo
                         metadata_summary: extract_metadata_summary(item),
                     });
                 }
-                collect_folder_scenes(scriv_dir, item, ch_num, &mut scene_no, &mut scenes)?;
+                collect_folder_scenes(
+                    scriv_dir,
+                    &canon_root,
+                    item,
+                    ch_num,
+                    &mut scene_no,
+                    &mut scenes,
+                )?;
                 chapters.push(StagedScrivChapter {
                     chapter: ch_num,
                     title: ch_title,
@@ -151,7 +160,14 @@ pub fn import_scrivener(store: &Store, scriv_dir: &Path) -> Result<ScrivenerImpo
                         current_chapter
                     }
                 };
-                collect_text_item(scriv_dir, item, ch_num, &mut loose_scene_no, &mut scenes)?;
+                collect_text_item(
+                    scriv_dir,
+                    &canon_root,
+                    item,
+                    ch_num,
+                    &mut loose_scene_no,
+                    &mut scenes,
+                )?;
                 if let Some(last_ch) = chapters.iter_mut().find(|c| c.chapter == ch_num) {
                     last_ch.scene_count = loose_scene_no;
                 }
@@ -164,7 +180,7 @@ pub fn import_scrivener(store: &Store, scriv_dir: &Path) -> Result<ScrivenerImpo
     for top in binder.find_children("BinderItem") {
         let kind = top.attr("Type").unwrap_or("");
         if kind == "ResearchFolder" {
-            collect_research_notes(scriv_dir, top, &mut extra_notes)?;
+            collect_research_notes(scriv_dir, &canon_root, top, &mut extra_notes)?;
         }
     }
 
@@ -339,6 +355,7 @@ fn find_scrivx(dir: &Path) -> Result<PathBuf> {
 
 fn collect_folder_scenes(
     scriv_dir: &Path,
+    canon_root: &Path,
     folder: &XmlElement,
     chapter: u32,
     scene_no: &mut u16,
@@ -350,9 +367,31 @@ fn collect_folder_scenes(
     for item in children.find_children("BinderItem") {
         let kind = item.attr("Type").unwrap_or("Text");
         if kind == "Folder" {
-            collect_folder_scenes(scriv_dir, item, chapter, scene_no, scenes)?;
+            // Preserve the nested folder's own prose, synopsis, and notes before
+            // recursing into its descendants so nothing in Scrivener is lost.
+            let (text, synopsis, notes) = read_item_files(scriv_dir, canon_root, item)?;
+            let metadata_summary = extract_metadata_summary(item);
+            if !text.trim().is_empty() || synopsis.is_some() || notes.is_some() {
+                *scene_no = scene_no
+                    .checked_add(1)
+                    .ok_or_else(|| anyhow::anyhow!("scene ordinal limit exceeded"))?;
+                let title = item
+                    .child_text("Title")
+                    .map(|t| t.trim().to_string())
+                    .unwrap_or_default();
+                scenes.push(StagedScrivScene {
+                    chapter,
+                    scene: *scene_no,
+                    title,
+                    text,
+                    synopsis,
+                    notes,
+                    metadata_summary,
+                });
+            }
+            collect_folder_scenes(scriv_dir, canon_root, item, chapter, scene_no, scenes)?;
         } else if kind == "Text" {
-            collect_text_item(scriv_dir, item, chapter, scene_no, scenes)?;
+            collect_text_item(scriv_dir, canon_root, item, chapter, scene_no, scenes)?;
         }
     }
     Ok(())
@@ -360,6 +399,7 @@ fn collect_folder_scenes(
 
 fn collect_text_item(
     scriv_dir: &Path,
+    canon_root: &Path,
     item: &XmlElement,
     chapter: u32,
     scene_no: &mut u16,
@@ -372,7 +412,7 @@ fn collect_text_item(
         .child_text("Title")
         .map(|t| t.trim().to_string())
         .unwrap_or_default();
-    let (text, synopsis, notes) = read_item_files(scriv_dir, item)?;
+    let (text, synopsis, notes) = read_item_files(scriv_dir, canon_root, item)?;
     let metadata_summary = extract_metadata_summary(item);
     scenes.push(StagedScrivScene {
         chapter,
@@ -385,13 +425,14 @@ fn collect_text_item(
     });
     // Scrivener allows Text items to have sub-documents (children).
     if item.find_child("Children").is_some() {
-        collect_folder_scenes(scriv_dir, item, chapter, scene_no, scenes)?;
+        collect_folder_scenes(scriv_dir, canon_root, item, chapter, scene_no, scenes)?;
     }
     Ok(())
 }
 
 fn collect_research_notes(
     scriv_dir: &Path,
+    canon_root: &Path,
     folder: &XmlElement,
     out: &mut Vec<String>,
 ) -> Result<()> {
@@ -403,7 +444,7 @@ fn collect_research_notes(
             .child_text("Title")
             .map(|t| t.trim().to_string())
             .unwrap_or_else(|| "Research".to_string());
-        let (text, syn, notes) = read_item_files(scriv_dir, item)?;
+        let (text, syn, notes) = read_item_files(scriv_dir, canon_root, item)?;
         let mut parts = Vec::new();
         if let Some(s) = syn.filter(|s| !s.trim().is_empty()) {
             parts.push(format!("Synopsis: {}", s.trim()));
@@ -421,7 +462,7 @@ fn collect_research_notes(
             ));
         }
         if item.find_child("Children").is_some() {
-            collect_research_notes(scriv_dir, item, out)?;
+            collect_research_notes(scriv_dir, canon_root, item, out)?;
         }
     }
     Ok(())
@@ -429,6 +470,7 @@ fn collect_research_notes(
 
 fn read_item_files(
     scriv_dir: &Path,
+    canon_root: &Path,
     item: &XmlElement,
 ) -> Result<(String, Option<String>, Option<String>)> {
     let uuid = item.attr("UUID");
@@ -466,28 +508,68 @@ fn read_item_files(
         notes_candidates.push(base.join(format!("{i}_notes.txt")));
     }
 
-    let text = read_first_doc(&body_candidates)?.unwrap_or_default();
-    let synopsis = match read_first_doc(&syn_candidates)? {
+    let text = read_first_doc(scriv_dir, canon_root, &body_candidates)?.unwrap_or_default();
+    let synopsis = match read_first_doc(scriv_dir, canon_root, &syn_candidates)? {
         Some(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
         _ => item
             .child_text("Synopsis")
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()),
     };
-    let notes = read_first_doc(&notes_candidates)?.filter(|s| !s.trim().is_empty());
+    let notes =
+        read_first_doc(scriv_dir, canon_root, &notes_candidates)?.filter(|s| !s.trim().is_empty());
 
     Ok((text, synopsis, notes))
 }
 
-fn read_first_doc(paths: &[PathBuf]) -> Result<Option<String>> {
+fn verify_within_bundle(scriv_dir: &Path, canon_root: &Path, candidate: &Path) -> Result<bool> {
+    // Reject symlinks on any existing intermediate path component inside the bundle.
+    let mut cur = candidate;
+    while cur != scriv_dir {
+        match fs::symlink_metadata(cur) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                bail!(
+                    "{} is a symlink; Scrivener bundles must not contain symlinks",
+                    cur.display()
+                );
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("inspecting {}", cur.display())),
+        }
+        match cur.parent() {
+            Some(parent) => cur = parent,
+            None => break,
+        }
+    }
+    if !candidate.exists() {
+        return Ok(false);
+    }
+    let canon = fs::canonicalize(candidate)
+        .with_context(|| format!("resolving {}", candidate.display()))?;
+    if !canon.starts_with(canon_root) {
+        bail!(
+            "{} resolves outside the Scrivener bundle directory",
+            candidate.display()
+        );
+    }
+    Ok(true)
+}
+
+fn read_first_doc(
+    scriv_dir: &Path,
+    canon_root: &Path,
+    paths: &[PathBuf],
+) -> Result<Option<String>> {
     for p in paths {
-        if p.exists() {
+        if verify_within_bundle(scriv_dir, canon_root, p)? {
             let bytes = read_bounded_file(p)?;
             let is_rtf = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("rtf"))
                 || bytes.starts_with(b"{\\rtf");
             if is_rtf {
-                let raw = String::from_utf8_lossy(&bytes);
-                return Ok(Some(rtf_to_text(&raw)));
+                // Decode raw RTF bytes directly so literal Windows-1252 bytes are
+                // never mangled by UTF-8 replacement before RTF parsing.
+                return Ok(Some(rtf_bytes_to_text(&bytes)));
             } else {
                 let text = String::from_utf8(bytes)
                     .with_context(|| format!("{} is not valid UTF-8", p.display()))?;
@@ -545,7 +627,12 @@ fn extract_metadata_summary(item: &XmlElement) -> String {
 /// surrogate pairs), punctuation control words, and skipping header/metadata
 /// destinations (`\fonttbl`, `\colortbl`, `\stylesheet`, `\info`, `\*`, ...).
 pub fn rtf_to_text(input: &str) -> String {
-    let bytes = input.as_bytes();
+    rtf_bytes_to_text(input.as_bytes())
+}
+
+/// Byte-level RTF decoder that preserves raw ANSI / Windows-1252 literal bytes
+/// without UTF-8 lossy replacement prior to decoding.
+pub fn rtf_bytes_to_text(bytes: &[u8]) -> String {
     let mut i = 0usize;
     let mut out = String::new();
     // Stack of (skip_group, uc_fallback_count).

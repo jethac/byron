@@ -49,6 +49,8 @@ pub fn import_manuskript(store: &Store, dir: &Path) -> Result<ManuskriptImportRe
             dir.display()
         );
     }
+    let canon_root = fs::canonicalize(dir)
+        .with_context(|| format!("resolving Manuskript directory {}", dir.display()))?;
     let source = dir
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -76,7 +78,7 @@ pub fn import_manuskript(store: &Store, dir: &Path) -> Result<ManuskriptImportRe
 
     // 1. Outline -> Chapters & Scenes
     let outline_dir = dir.join("outline");
-    if outline_dir.is_dir() {
+    if safe_subdir(&canon_root, &outline_dir)? {
         let top_entries = sorted_dir_entries(&outline_dir)?;
         let mut loose_chapter: Option<(u32, u16)> = None;
 
@@ -164,7 +166,7 @@ pub fn import_manuskript(store: &Store, dir: &Path) -> Result<ManuskriptImportRe
 
     // 2. Characters -> EntityKind::Character + Proposed facts
     let chars_dir = dir.join("characters");
-    if chars_dir.is_dir() {
+    if safe_subdir(&canon_root, &chars_dir)? {
         for (path, is_dir) in sorted_dir_entries(&chars_dir)? {
             if is_dir || !is_text_like(&path) {
                 continue;
@@ -229,7 +231,7 @@ pub fn import_manuskript(store: &Store, dir: &Path) -> Result<ManuskriptImportRe
 
     // 3. World -> EntityKind::Place / Concept + Proposed facts
     let world_dir = dir.join("world");
-    if world_dir.is_dir() {
+    if safe_subdir(&canon_root, &world_dir)? {
         for (path, is_dir) in sorted_dir_entries(&world_dir)? {
             if is_dir || !is_text_like(&path) {
                 continue;
@@ -284,7 +286,7 @@ pub fn import_manuskript(store: &Store, dir: &Path) -> Result<ManuskriptImportRe
 
     // 4. Plots -> Threads
     let plots_dir = dir.join("plots");
-    if plots_dir.is_dir() {
+    if safe_subdir(&canon_root, &plots_dir)? {
         for (path, is_dir) in sorted_dir_entries(&plots_dir)? {
             if is_dir || !is_text_like(&path) {
                 continue;
@@ -466,6 +468,31 @@ fn read_manuskript_scene(
         None
     };
     Ok((scene, node))
+}
+
+fn safe_subdir(canon_root: &Path, sub: &Path) -> Result<bool> {
+    let meta = match fs::symlink_metadata(sub) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e).with_context(|| format!("inspecting {}", sub.display())),
+    };
+    if meta.file_type().is_symlink() {
+        bail!(
+            "{} is a symlink; Manuskript projects must not contain symlinks",
+            sub.display()
+        );
+    }
+    if !meta.is_dir() {
+        return Ok(false);
+    }
+    let canon = fs::canonicalize(sub).with_context(|| format!("resolving {}", sub.display()))?;
+    if !canon.starts_with(canon_root) {
+        bail!(
+            "{} resolves outside the Manuskript project directory",
+            sub.display()
+        );
+    }
+    Ok(true)
 }
 
 fn sorted_dir_entries(dir: &Path) -> Result<Vec<(PathBuf, bool)>> {

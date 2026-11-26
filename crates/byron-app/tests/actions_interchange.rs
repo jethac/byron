@@ -459,4 +459,56 @@ fn multi_format_import_and_export_actions_support_dry_run_idempotency_and_roundt
     assert!(!is_err, "{msk_imp}");
     assert_eq!(msk_imp["changed"], true);
     assert_eq!(msk_imp["imported"]["scenes"], 1);
+
+    // Regression: two Scrivener bundles with identical prose but different research notes
+    // must BOTH import cleanly rather than colliding on scene text alone.
+    let scriv2 = dir.path().join("mini_with_research.scriv");
+    std::fs::create_dir_all(scriv2.join("Files").join("Data").join("U1")).unwrap();
+    std::fs::create_dir_all(scriv2.join("Files").join("Data").join("R1")).unwrap();
+    std::fs::write(
+        scriv2.join("mini.scrivx"),
+        r#"<ScrivenerProject><Binder>
+            <BinderItem UUID="D" Type="DraftFolder"><Title>Draft</Title><Children>
+                <BinderItem UUID="U1" Type="Text"><Title>Scene One</Title></BinderItem>
+            </Children></BinderItem>
+            <BinderItem UUID="RF" Type="ResearchFolder"><Title>Research</Title><Children>
+                <BinderItem UUID="R1" Type="Text"><Title>Harbour Map</Title></BinderItem>
+            </Children></BinderItem>
+        </Binder></ScrivenerProject>"#,
+    )
+    .unwrap();
+    std::fs::write(
+        scriv2
+            .join("Files")
+            .join("Data")
+            .join("U1")
+            .join("content.txt"),
+        "Scrivener prose.",
+    )
+    .unwrap();
+    std::fs::write(
+        scriv2
+            .join("Files")
+            .join("Data")
+            .join("R1")
+            .join("content.txt"),
+        "North jetty depth is twelve fathoms.",
+    )
+    .unwrap();
+    let (scriv2_imp, is_err) = tool(
+        &author4,
+        "scrivener_import",
+        json!({ "path": scriv2.to_str().unwrap() }),
+    );
+    assert!(!is_err, "{scriv2_imp}");
+    assert_eq!(
+        scriv2_imp["changed"], true,
+        "second Scrivener bundle with new research notes was wrongly skipped: {scriv2_imp}"
+    );
+    let (notes_res, is_err) = tool(&author4, "note_list", json!({}));
+    assert!(!is_err, "{notes_res}");
+    assert!(
+        notes_res.to_string().contains("twelve fathoms"),
+        "expected imported research note in note_list: {notes_res}"
+    );
 }

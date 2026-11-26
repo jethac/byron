@@ -62,14 +62,7 @@ pub fn import_docx_bytes(store: &Store, bytes: &[u8]) -> Result<DocxImportReport
         .ok_or_else(|| anyhow::anyhow!("word/document.xml has no <w:body> element"))?;
 
     let mut paras = Vec::new();
-    for p in body.find_children("p") {
-        let heading_level = paragraph_heading_level(p);
-        let text = extract_paragraph_text(p);
-        paras.push(DocxPara {
-            heading_level,
-            text,
-        });
-    }
+    collect_body_paragraphs(body, &mut paras);
 
     if paras.is_empty() {
         bail!("DOCX document contains no paragraphs");
@@ -122,11 +115,26 @@ fn build_scenes_from_paragraphs(
     base_chapter: u32,
     occupied: &HashMap<Position, String>,
 ) -> Result<Vec<Scene>> {
-    // Detect Byron `publish_docx` structure: Heading2 lines formatted as
-    // `{position} — {title}` or `{position}` (with optional leading Heading1 "Manuscript").
-    let is_byron_published = paras
-        .iter()
-        .any(|p| p.heading_level == Some(2) && parse_byron_scene_heading(&p.text).is_some());
+    // Detect Byron `publish_docx` structure conservatively:
+    // - at least one Heading2 matching canonical `{book}.{chapter}.{scene}` (with optional ` — {title}`)
+    // - every non-empty Heading2 matches that canonical format
+    // - no non-empty prose paragraph appears before the first Heading2 (only an optional leading
+    //   Heading1 `"Manuscript"`).
+    // This ensures ordinary Word manuscripts with numbered subheadings like `1` never trigger
+    // Byron-published mode and never discard opening prose.
+    let first_h2_idx = paras.iter().position(|p| p.heading_level == Some(2));
+    let has_only_byron_h2 = first_h2_idx.is_some()
+        && paras
+            .iter()
+            .filter(|p| p.heading_level == Some(2) && !p.text.trim().is_empty())
+            .all(|p| parse_byron_scene_heading(&p.text).is_some());
+    let clean_preamble = first_h2_idx.is_some_and(|idx| {
+        paras[..idx].iter().all(|p| {
+            p.text.trim().is_empty()
+                || (p.heading_level == Some(1) && p.text.trim() == "Manuscript")
+        })
+    });
+    let is_byron_published = has_only_byron_h2 && clean_preamble;
 
     let mut staged: Vec<Scene> = Vec::new();
     let mut used_pos: HashSet<Position> = HashSet::new();
@@ -285,11 +293,50 @@ fn trim_empty_edge_paras(paras: &[String]) -> &[String] {
     &paras[start..end]
 }
 
+fn collect_body_paragraphs(el: &XmlElement, out: &mut Vec<DocxPara>) {
+    for child in el.child_elements() {
+        match child.local_name() {
+            "p" => {
+                out.push(DocxPara {
+                    heading_level: paragraph_heading_level(child),
+                    text: extract_paragraph_text(child),
+                });
+            }
+            // Skip section/table/run properties, headers/footers metadata; recurse into
+            // containers like `<w:tbl>`, `<w:tr>`, `<w:tc>`, `<w:sdt>`, `<w:sdtContent>`, `<w:ins>`.
+            "sectPr" | "tblPr" | "tblGrid" | "trPr" | "tcPr" | "sdtPr" | "del" => {}
+            _ => collect_body_paragraphs(child, out),
+        }
+    }
+}
+
+fn is_canonical_scene_pos(s: &str) -> bool {
+    let mut parts = s.split('.');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(a), Some(b), Some(c), None) => {
+            !a.is_empty()
+                && !b.is_empty()
+                && !c.is_empty()
+                && a.bytes().all(|x| x.is_ascii_digit())
+                && b.bytes().all(|x| x.is_ascii_digit())
+                && c.bytes().all(|x| x.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
 fn parse_byron_scene_heading(heading: &str) -> Option<(Position, String)> {
     let trimmed = heading.trim();
     if let Some((pos_str, title)) = trimmed.split_once(" — ") {
-        let pos = Position::parse(pos_str.trim()).ok()?;
+        let pos_str = pos_str.trim();
+        if !is_canonical_scene_pos(pos_str) {
+            return None;
+        }
+        let pos = Position::parse(pos_str).ok()?;
         return Some((pos, title.to_string()));
+    }
+    if !is_canonical_scene_pos(trimmed) {
+        return None;
     }
     let pos = Position::parse(trimmed).ok()?;
     Some((pos, String::new()))

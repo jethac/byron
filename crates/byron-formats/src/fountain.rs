@@ -61,7 +61,7 @@ pub fn import_fountain_str(
     input: &str,
     source: &str,
 ) -> Result<FountainImportReport> {
-    let normalized = input.replace("\r\n", "\n");
+    let normalized = strip_boneyard(&input.replace("\r\n", "\n"));
     let all_lines: Vec<&str> = normalized.lines().collect();
 
     let (title_page, body_start) = parse_title_page(&all_lines);
@@ -297,6 +297,26 @@ fn format_fountain_heading(title: &str, pos: &Position) -> String {
     } else {
         format!(".{t}")
     }
+}
+
+/// Remove Fountain boneyard comments (`/* ... */`), which may span multiple
+/// lines and must not be interpreted as active scenes, sections, or prose.
+fn strip_boneyard(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("/*") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 2..];
+        if let Some(end) = after_open.find("*/") {
+            rest = &after_open[end + 2..];
+        } else {
+            // Unclosed boneyard comments out the remainder of the script.
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn parse_title_page(lines: &[&str]) -> (BTreeMap<String, String>, usize) {
