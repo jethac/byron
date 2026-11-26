@@ -62,6 +62,18 @@ pub enum CloseChoice {
     Keep,
 }
 
+/// Detailed summary of a scene's waiting recovered draft (B-13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftWaitingInfo {
+    pub scene_id: String,
+    pub scene_title: String,
+    pub position: String,
+    pub updated_at: i64,
+    pub draft_bytes: usize,
+    pub saved_bytes: usize,
+    pub generation: u64,
+}
+
 /// The Desk: one scene open for writing.
 #[derive(Debug, Clone, Default)]
 pub struct Desk {
@@ -158,12 +170,19 @@ pub struct FindingRow {
 }
 
 /// Story Lines (B-33) as the `story_lines` action returns it: chapters as
-/// columns, each thread's stretches, its beats, and the scenes threads
-/// share. Indices in spans and beats are into `threads`.
+/// columns, top-level bands, writing position, kit bound, each thread's
+/// stretches, its beats, and the scenes threads share. Indices in spans and
+/// beats are into `threads`.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub struct StoryLines {
     #[serde(default)]
     pub columns: Vec<LineColumn>,
+    #[serde(default)]
+    pub bands: Vec<LineBand>,
+    #[serde(default)]
+    pub writing_position: Option<LineMarkerPos>,
+    #[serde(default)]
+    pub kit_bound: Option<LineMarkerPos>,
     #[serde(default)]
     pub threads: Vec<LineThread>,
     #[serde(default)]
@@ -174,6 +193,21 @@ pub struct StoryLines {
     pub shared: Vec<LineShared>,
     #[serde(skip)]
     pub error: Option<crate::actions::ActionError>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct LineBand {
+    pub id: String,
+    pub label: String,
+    pub from: f32,
+    pub to: f32,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct LineMarkerPos {
+    pub position: String,
+    pub chapter: String,
+    pub at: f32,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -191,6 +225,10 @@ pub struct LineThread {
     pub status: String,
     #[serde(default)]
     pub load_bearing: bool,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub overdue_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -200,6 +238,10 @@ pub struct LineSpan {
     pub to: f32,
     /// written, offstage, overdue or continues.
     pub style: String,
+    #[serde(default)]
+    pub chapters_quiet: Option<u32>,
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
@@ -2508,6 +2550,61 @@ impl Workspace {
             Ok(false) => self.offer_recovery(),
             Err(error) => self.desk.journal_error = Some(error),
         }
+    }
+
+    /// Detailed waiting drafts for all scenes in this project (including byte
+    /// counts, timestamps, and positions) so the recovery banner can show full
+    /// details and offer per-scene discard.
+    pub fn drafts_waiting_details(&self) -> Vec<DraftWaitingInfo> {
+        let Some(path) = self.project_path() else {
+            return Vec::new();
+        };
+        let Ok(list) = recovery::journal_list(path.to_string(), &self.journal) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for summary in list {
+            let record =
+                recovery::journal_read(path.to_string(), summary.scene_id.clone(), &self.journal)
+                    .ok()
+                    .flatten();
+            let scene = self.scene(&summary.scene_id);
+            out.push(DraftWaitingInfo {
+                scene_id: summary.scene_id,
+                scene_title: scene.map(|s| s.title.clone()).unwrap_or_default(),
+                position: scene.map(|s| s.position.to_string()).unwrap_or_default(),
+                updated_at: summary.updated_at,
+                draft_bytes: summary.draft_bytes,
+                saved_bytes: scene.map(|s| s.text.len()).unwrap_or(0),
+                generation: record.map(|r| r.generation).unwrap_or(0),
+            });
+        }
+        out
+    }
+
+    /// Explicitly discard a waiting journaled draft for any scene in the open
+    /// project (not only the active scene).
+    pub fn discard_waiting_draft(&mut self, scene_id: &str) -> Result<bool, String> {
+        let Some(path) = self.project_path().map(str::to_string) else {
+            return Err("No project open".to_string());
+        };
+        let current = recovery::journal_read(path.clone(), scene_id.to_string(), &self.journal)?;
+        let Some(record) = current else {
+            return Ok(false);
+        };
+        let removed = recovery::journal_discard(
+            path,
+            scene_id.to_string(),
+            record.generation,
+            &self.journal,
+        )?;
+        if removed {
+            if self.desk.active_scene.as_deref() == Some(scene_id) {
+                self.desk.recovery = None;
+            }
+            self.refresh_drafts_waiting();
+        }
+        Ok(removed)
     }
 
     // -------------------------------------------------------- checkpoints

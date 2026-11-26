@@ -311,10 +311,42 @@ impl Store {
     }
 
     pub fn delete_fact(&self, id: &FactId) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM facts WHERE id = ?", [id.as_str()])?;
-        self.conn
-            .execute("DELETE FROM fact_fts WHERE fact_id = ?", [id.as_str()])?;
-        Ok(())
+        self.atomic(|s| {
+            // Clear marker references so FK constraints never block deletion.
+            s.conn.execute(
+                "UPDATE markers SET fact = NULL WHERE fact = ?",
+                [id.as_str()],
+            )?;
+            // Also prune references from plan_nodes link arrays.
+            let mut st = s
+                .conn
+                .prepare("SELECT id, facts_to_establish, facts_to_plant FROM plan_nodes")?;
+            let rows: Vec<(String, String, String)> = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(st);
+            for (nid, fte_json, ftp_json) in rows {
+                let mut fte: Vec<String> = serde_json::from_str(&fte_json).unwrap_or_default();
+                let mut ftp: Vec<String> = serde_json::from_str(&ftp_json).unwrap_or_default();
+                let before = (fte.len(), ftp.len());
+                fte.retain(|x| x != id.as_str());
+                ftp.retain(|x| x != id.as_str());
+                if (fte.len(), ftp.len()) != before {
+                    s.conn.execute(
+                        "UPDATE plan_nodes SET facts_to_establish = ?1, facts_to_plant = ?2 WHERE id = ?3",
+                        rusqlite::params![
+                            serde_json::to_string(&fte)?,
+                            serde_json::to_string(&ftp)?,
+                            nid
+                        ],
+                    )?;
+                }
+            }
+            s.conn
+                .execute("DELETE FROM facts WHERE id = ?", [id.as_str()])?;
+            s.conn
+                .execute("DELETE FROM fact_fts WHERE fact_id = ?", [id.as_str()])?;
+            Ok(())
+        })
     }
 }

@@ -380,3 +380,119 @@ pub(crate) fn plan_save(
         "node": row(session, &node, true),
     }))
 }
+
+pub(crate) fn plan_delete(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Deleting a plan node")?;
+    let id = text(args, "id").ok_or_else(|| {
+        ActionError::new(
+            "`id` is required.",
+            "Call plan_list and pass the `id` of the node to delete.",
+        )
+    })?;
+    let cascade = args.get("cascade").and_then(Value::as_bool) == Some(true);
+    let node_id = NodeId::from_string(id);
+    let store = session.project.store();
+    if store.node(&node_id).map_err(store_error)?.is_none() {
+        return Ok(json!({ "dry_run": dry_run, "changed": false, "id": id }));
+    }
+    let children = store
+        .nodes(&Scope::Author, Some(&node_id))
+        .map_err(store_error)?;
+    if !children.is_empty() && !cascade {
+        return Err(ActionError::new(
+            format!(
+                "Plan node `{id}` still has {} child node(s).",
+                children.len()
+            ),
+            "Delete or reparent its children first, or pass `cascade: true` to delete the whole branch.",
+        ));
+    }
+    if !dry_run {
+        session
+            .project
+            .delete_plan(&node_id, cascade)
+            .map_err(|e| {
+                ActionError::new(
+                    format!("The plan node was not deleted: {e:#}"),
+                    "Nothing was changed. Fix what the message names and call again.",
+                )
+            })?;
+    }
+    Ok(json!({
+        "dry_run": dry_run,
+        "changed": true,
+        "id": id,
+        "cascade": cascade,
+        "children_removed": if cascade { children.len() } else { 0 },
+    }))
+}
+
+pub(crate) fn plan_reorder(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Reordering plan nodes")?;
+    let raw_ids = text(args, "ids").ok_or_else(|| {
+        ActionError::new(
+            "`ids` is required.",
+            "Give the sibling plan node ids in their desired order, separated by commas.",
+        )
+    })?;
+    let ordered: Vec<NodeId> = raw_ids
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(NodeId::from_string)
+        .collect();
+    if ordered.is_empty() {
+        return Err(ActionError::new(
+            "`ids` is empty.",
+            "Give at least one plan node id from plan_list.",
+        ));
+    }
+    let parent = match args.get("parent").and_then(Value::as_str).map(str::trim) {
+        Some("") | None => None,
+        Some(p) => Some(NodeId::from_string(p)),
+    };
+    let store = session.project.store();
+    let mut changed = false;
+    for (idx, id) in ordered.iter().enumerate() {
+        let node = store.node(id).map_err(store_error)?.ok_or_else(|| {
+            ActionError::new(
+                format!("There is no plan node `{id}`."),
+                "Call plan_list and use ids from it.",
+            )
+        })?;
+        if node.parent != parent {
+            return Err(ActionError::new(
+                format!("Plan node `{id}` does not have the requested parent."),
+                "Only siblings with the same parent can be reordered together; pass `parent` matching theirs.",
+            ));
+        }
+        if node.order != idx as u32 {
+            changed = true;
+        }
+    }
+    if changed && !dry_run {
+        session
+            .project
+            .reorder_plan(parent.as_ref(), &ordered)
+            .map_err(|e| {
+                ActionError::new(
+                    format!("The plan nodes were not reordered: {e:#}"),
+                    "Nothing was changed. Fix what the message names and call again.",
+                )
+            })?;
+    }
+    Ok(json!({
+        "dry_run": dry_run,
+        "changed": changed,
+        "parent": parent.as_ref().map(|p| p.as_str()),
+        "ids": ordered.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+    }))
+}

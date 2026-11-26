@@ -118,6 +118,10 @@ pub struct AgentSession {
     /// given them: nothing reads the settings until an assistance action
     /// needs them.
     provider_loader: Option<fn() -> crate::provider::ProviderState>,
+    /// Durable draft journal for `draft_list` and `draft_discard`. Lazily
+    /// opened from the OS app-private dir unless injected by tests or the UI.
+    journal:
+        std::sync::OnceLock<Result<std::sync::Arc<byron_studio::journal::DraftJournal>, String>>,
 }
 
 impl AgentSession {
@@ -134,7 +138,33 @@ impl AgentSession {
             scope,
             provider: std::sync::OnceLock::new(),
             provider_loader: None,
+            journal: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Give the session an explicit draft journal (tests, portable setups,
+    /// and the desktop workspace).
+    pub fn with_journal(
+        self,
+        journal: std::sync::Arc<byron_studio::journal::DraftJournal>,
+    ) -> Self {
+        let _ = self.journal.set(Ok(journal));
+        self
+    }
+
+    pub(crate) fn journal(&self) -> Result<&byron_studio::journal::DraftJournal, ActionError> {
+        let res = self.journal.get_or_init(|| {
+            byron_studio::journal::default_root()
+                .map(|root| std::sync::Arc::new(byron_studio::journal::DraftJournal::open(root)))
+                .map_err(|e| e.to_string())
+        });
+        match res {
+            Ok(j) => Ok(j.as_ref()),
+            Err(e) => Err(ActionError::new(
+                format!("Draft journal unavailable: {e}"),
+                "Ensure the OS application data directory is accessible and try again.",
+            )),
+        }
     }
 
     /// Give the session the machine's model settings, so the assistance
@@ -172,6 +202,7 @@ impl AgentSession {
             scope: Scope::Author,
             provider: std::sync::OnceLock::new(),
             provider_loader: None,
+            journal: std::sync::OnceLock::new(),
         }
     }
 
@@ -1019,6 +1050,7 @@ static REGISTRY: &[ActionSpec] = &[
         params: &[
             ParamSpec { name: "question", kind: ParamKind::String, required: true, help: "The question, in a line." },
             ParamSpec { name: "at", kind: ParamKind::String, required: true, help: "The point it is asked from (book.chapter.scene). Nothing revealed later is sent." },
+            ParamSpec { name: "exclude_items", kind: ParamKind::String, required: false, help: "Comma-separated preview item ids to leave out of the request (B-38)." },
             ParamSpec { name: "approval", kind: ParamKind::String, required: false, help: "The approval a dry run returned. Required to send." },
             ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Makes a retried send safe: the same key is never sent twice." },
         ],
@@ -1033,6 +1065,7 @@ static REGISTRY: &[ActionSpec] = &[
         description: "Send one scene's saved text (never an unsaved draft) for critique, with the author's continuity findings for it in an Author session. The critique is returned, not written anywhere. A dry run shows what would be sent; sending needs its approval.",
         params: &[
             ParamSpec { name: "scene", kind: ParamKind::String, required: true, help: "The scene: its id or its position (book.chapter.scene)." },
+            ParamSpec { name: "exclude_items", kind: ParamKind::String, required: false, help: "Comma-separated preview item ids to leave out of the request (B-38)." },
             ParamSpec { name: "approval", kind: ParamKind::String, required: false, help: "The approval a dry run returned. Required to send." },
             ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Makes a retried send safe: the same key is never sent twice." },
         ],
@@ -1041,12 +1074,46 @@ static REGISTRY: &[ActionSpec] = &[
         run: assist::assist_critique,
     },
     ActionSpec {
+        name: "assist_continue",
+        title: "Continue a scene into scratch with a model",
+        journey: "B-39",
+        description: "Draft a continuation of a scene into scratch text using only canon, plan, and voice context visible to this session. Never modifies the manuscript. Preview-gated with approval token and per-item exclusion.",
+        params: &[
+            ParamSpec { name: "scene", kind: ParamKind::String, required: true, help: "The scene: its id or its position (book.chapter.scene)." },
+            ParamSpec { name: "instruction", kind: ParamKind::String, required: false, help: "Optional direction for how the scene should continue." },
+            ParamSpec { name: "exclude_items", kind: ParamKind::String, required: false, help: "Comma-separated preview item ids to leave out of the request (B-38)." },
+            ParamSpec { name: "approval", kind: ParamKind::String, required: false, help: "The approval a dry run returned. Required to send." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Makes a retried send safe: the same key is never sent twice." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: assist::assist_continue,
+    },
+    ActionSpec {
+        name: "assist_rewrite",
+        title: "Rewrite a selection into scratch with a model",
+        journey: "B-39",
+        description: "Rewrite an exact passage from a scene's saved text into scratch text using only canon and voice context visible to this session. Returns both original and rewritten text; never modifies the manuscript. Preview-gated.",
+        params: &[
+            ParamSpec { name: "scene", kind: ParamKind::String, required: true, help: "The scene: its id or its position (book.chapter.scene)." },
+            ParamSpec { name: "selection", kind: ParamKind::String, required: true, help: "The exact passage from the scene's saved text to rewrite." },
+            ParamSpec { name: "instruction", kind: ParamKind::String, required: true, help: "How to rewrite the passage." },
+            ParamSpec { name: "exclude_items", kind: ParamKind::String, required: false, help: "Comma-separated preview item ids to leave out of the request (B-38)." },
+            ParamSpec { name: "approval", kind: ParamKind::String, required: false, help: "The approval a dry run returned. Required to send." },
+            ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Makes a retried send safe: the same key is never sent twice." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: assist::assist_rewrite,
+    },
+    ActionSpec {
         name: "assist_extract",
         title: "Extract facts from a scene with a model",
         journey: "B-24",
         description: "Send one scene's saved text and the project's entities, and get back suggested facts. Nothing enters canon until each is accepted with assist_accept. A dry run shows what would be sent; sending needs its approval. Author sessions only.",
         params: &[
             ParamSpec { name: "scene", kind: ParamKind::String, required: true, help: "The scene: its id or its position (book.chapter.scene)." },
+            ParamSpec { name: "exclude_items", kind: ParamKind::String, required: false, help: "Comma-separated preview item ids to leave out of the request (B-38)." },
             ParamSpec { name: "approval", kind: ParamKind::String, required: false, help: "The approval a dry run returned. Required to send." },
             ParamSpec { name: "request_key", kind: ParamKind::String, required: false, help: "Makes a retried send safe: the same key is never sent twice." },
         ],
@@ -1125,14 +1192,52 @@ static REGISTRY: &[ActionSpec] = &[
         name: "continuity_check",
         title: "Check continuity",
         journey: "B-35",
-        description: "Run the continuity check over the whole story or a range: names used before the reader learns them, facts that contradict, threads left open. Author sessions only. Changes nothing.",
+        description: "Run the continuity check over the whole story or a range: names used before the reader learns them, facts that contradict, threads left open. Honours disabled rules from checker_set_rule plus optional `skip`. Author sessions only. Changes nothing.",
         params: &[
             ParamSpec { name: "from", kind: ParamKind::String, required: false, help: "Start of the range: a chapter number or book.chapter.scene. Give with until." },
             ParamSpec { name: "until", kind: ParamKind::String, required: false, help: "End of the range: a chapter number or book.chapter.scene." },
+            ParamSpec { name: "skip", kind: ParamKind::String, required: false, help: "Comma-separated rule ids to skip for this run." },
         ],
         writes: false,
         aliases: &["check"],
         run: c::continuity_check,
+    },
+    ActionSpec {
+        name: "checker_rules",
+        title: "List continuity checker rules",
+        journey: "B-35",
+        description: "List every continuity checker rule with its enabled/disabled state. Author sessions only.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: c::checker_rules,
+    },
+    ActionSpec {
+        name: "checker_set_rule",
+        title: "Enable or disable a checker rule",
+        journey: "B-35",
+        description: "Toggle a continuity checker rule on or off for this project. Author sessions only.",
+        params: &[
+            ParamSpec { name: "rule", kind: ParamKind::String, required: true, help: "Rule id from checker_rules." },
+            ParamSpec { name: "enabled", kind: ParamKind::Boolean, required: true, help: "true to enable, false to skip." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: c::checker_set_rule,
+    },
+    ActionSpec {
+        name: "checker_apply_fix",
+        title: "Apply a safe fix for a continuity finding",
+        journey: "B-35",
+        description: "Apply a safe, explicit fix for a finding from continuity_check (e.g. replace an early name or mark a conflicting fact disputed). Never runs automatically. Author sessions only.",
+        params: &[
+            ParamSpec { name: "finding", kind: ParamKind::String, required: true, help: "Finding id from continuity_check." },
+            ParamSpec { name: "mode", kind: ParamKind::String, required: false, help: "For early_reveal: replace (default) or reveal." },
+            ParamSpec { name: "replacement", kind: ParamKind::String, required: false, help: "Explicit replacement text for early_reveal replace mode." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: c::checker_apply_fix,
     },
     ActionSpec {
         name: "kit_leak_test",
@@ -1399,20 +1504,64 @@ static REGISTRY: &[ActionSpec] = &[
         name: "canon_here",
         title: "Canon where I am writing",
         journey: "B-14",
-        description: "For a position and its prose: each entity the prose mentions, as the reader knows it there (names, facts true and told, the voice phase), with what the reader learns about it later kept apart. Author only, because of the later facts.",
+        description: "For a position, its prose, and an optional caret byte offset: each entity mentioned (sorted around the caret when given), what the reader knows there, what is revealed later, and unlinked alias candidates for Link/Ignore offers. Author only.",
         params: &[
             ParamSpec { name: "at", kind: ParamKind::String, required: true, help: "The position, usually the scene's (book.chapter.scene)." },
             ParamSpec { name: "text", kind: ParamKind::String, required: false, help: "The prose to look at, saved or not. Without it, the saved scene at `at`." },
+            ParamSpec { name: "caret", kind: ParamKind::Integer, required: false, help: "Optional UTF-8 byte offset of the caret inside the prose." },
         ],
         writes: false,
-        aliases: &[],
+        aliases: &["canon_at_offset"],
         run: h::canon_here,
+    },
+    ActionSpec {
+        name: "alias_link",
+        title: "Link an alias to an entity",
+        journey: "B-14",
+        description: "Link an unlinked name from the prose to an entity as an alias from a position, clearing it from the ignored list if present. Author only.",
+        params: &[
+            ParamSpec { name: "entity", kind: ParamKind::String, required: true, help: "The entity: its id or a name." },
+            ParamSpec { name: "name", kind: ParamKind::String, required: true, help: "The alias text to link." },
+            ParamSpec { name: "known_from", kind: ParamKind::String, required: true, help: "Position where the reader learns this name (book.chapter.scene)." },
+            ParamSpec { name: "known_until", kind: ParamKind::String, required: false, help: "Position where the name stops being used, if any." },
+            ParamSpec { name: "register", kind: ParamKind::String, required: false, help: "How the name is used, for example formal or pet name." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: h::alias_link,
+    },
+    ActionSpec {
+        name: "alias_ignore",
+        title: "Ignore an unlinked alias candidate",
+        journey: "B-14",
+        description: "Suppress an unlinked phrase from future alias-link offers (or restore it with unignore: true). Author only.",
+        params: &[
+            ParamSpec { name: "name", kind: ParamKind::String, required: true, help: "The phrase to ignore." },
+            ParamSpec { name: "unignore", kind: ParamKind::Boolean, required: false, help: "Pass true to restore an ignored phrase." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: h::alias_ignore,
+    },
+    ActionSpec {
+        name: "alias_delete",
+        title: "Delete an alias",
+        journey: "B-21",
+        description: "Delete a recorded alias by id, or by entity and name. Author only.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: false, help: "Alias id to delete." },
+            ParamSpec { name: "entity", kind: ParamKind::String, required: false, help: "Entity id or name (give together with name)." },
+            ParamSpec { name: "name", kind: ParamKind::String, required: false, help: "Alias name (give together with entity)." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::alias_delete,
     },
     ActionSpec {
         name: "prose_early_names",
         title: "Names used before the reader learns them",
         journey: "B-15",
-        description: "Every place in prose at a position where a name appears before the reader learns it, with the reason in a line. The same rule as the continuity check's early_reveal, over every mention and over unsaved text. Offsets are UTF-8 bytes. Author only.",
+        description: "Every place in prose at a position where a name appears before the reader learns it, with the reason and suggested period-appropriate replacement. Offsets are UTF-8 bytes. Author only.",
         params: &[
             ParamSpec { name: "at", kind: ParamKind::String, required: true, help: "The prose's position (book.chapter.scene)." },
             ParamSpec { name: "text", kind: ParamKind::String, required: false, help: "The prose, saved or not. Without it, the saved scene at `at`." },
@@ -1420,6 +1569,163 @@ static REGISTRY: &[ActionSpec] = &[
         writes: false,
         aliases: &[],
         run: h::prose_early_names,
+    },
+    ActionSpec {
+        name: "early_name_fix",
+        title: "Fix an early name",
+        journey: "B-15",
+        description: "Resolve an early name in a scene by replacing it with a period-appropriate alias or generic name (`mode: replace`) or moving its reveal position (`mode: reveal`). Author only.",
+        params: &[
+            ParamSpec { name: "scene", kind: ParamKind::String, required: true, help: "Scene id or position (book.chapter.scene)." },
+            ParamSpec { name: "name", kind: ParamKind::String, required: true, help: "The early name to fix." },
+            ParamSpec { name: "mode", kind: ParamKind::String, required: false, help: "replace (default) or reveal." },
+            ParamSpec { name: "replacement", kind: ParamKind::String, required: false, help: "Replacement text for replace mode; defaults to active alias or generic name." },
+            ParamSpec { name: "occurrence", kind: ParamKind::Integer, required: false, help: "1-based occurrence to replace; omit to replace all." },
+            ParamSpec { name: "entity", kind: ParamKind::String, required: false, help: "Entity id or name (disambiguates namesakes)." },
+            ParamSpec { name: "known_from", kind: ParamKind::String, required: false, help: "New known_from position for reveal mode; defaults to scene position." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: h::early_name_fix,
+    },
+    ActionSpec {
+        name: "canon_delete_fact",
+        title: "Delete a fact",
+        journey: "B-20",
+        description: "Delete a fact by id and clear references to it from markers and plan nodes. Author only.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Fact id from canon_at." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::canon_delete_fact,
+    },
+    ActionSpec {
+        name: "canon_set_provenance",
+        title: "Set a fact's provenance",
+        journey: "B-20",
+        description: "Set a fact's provenance back to author (or to imported with a source) and optionally update its confidence. Author only.",
+        params: &[
+            ParamSpec { name: "fact", kind: ParamKind::String, required: true, help: "Fact id from canon_at." },
+            ParamSpec { name: "provenance", kind: ParamKind::String, required: false, help: "author (default) or imported." },
+            ParamSpec { name: "source", kind: ParamKind::String, required: false, help: "Source label when provenance is imported." },
+            ParamSpec { name: "confidence", kind: ParamKind::String, required: false, help: "Optional new confidence: asserted, proposed, or disputed." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::canon_set_provenance,
+    },
+    ActionSpec {
+        name: "marker_waiting_all",
+        title: "Waiting markers across all scenes",
+        journey: "B-31",
+        description: "List every marker waiting to be reattached across all scenes, with scene title and position. Non-Author sessions receive an empty list.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: m::marker_waiting_all,
+    },
+    ActionSpec {
+        name: "marker_edit",
+        title: "Edit a marker",
+        journey: "B-16",
+        description: "Edit a marker's kind, note, visibility, thread link, or fact link. Empty string clears note, thread, or fact. Author only.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Marker id from marker_list." },
+            ParamSpec { name: "kind", kind: ParamKind::String, required: false, help: "foreshadow, payoff, motif, wordplay, meaningful_name, load_bearing or note." },
+            ParamSpec { name: "note", kind: ParamKind::String, required: false, help: "Updated note; empty string clears." },
+            ParamSpec { name: "note_visibility", kind: ParamKind::String, required: false, help: "author, translator or reader." },
+            ParamSpec { name: "thread", kind: ParamKind::String, required: false, help: "Thread id; empty string clears." },
+            ParamSpec { name: "fact", kind: ParamKind::String, required: false, help: "Fact id; empty string clears." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: m::marker_edit,
+    },
+    ActionSpec {
+        name: "marker_delete",
+        title: "Delete a marker",
+        journey: "B-16",
+        description: "Delete a marker by id. Author only.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Marker id from marker_list." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: m::marker_delete,
+    },
+    ActionSpec {
+        name: "note_edit",
+        title: "Edit a notebook entry",
+        journey: "B-18",
+        description: "Edit the text of a notebook entry by id. Author only.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Note id from note_list." },
+            ParamSpec { name: "body", kind: ParamKind::String, required: true, help: "Updated note text." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: n::note_edit,
+    },
+    ActionSpec {
+        name: "note_delete",
+        title: "Delete a notebook entry",
+        journey: "B-18",
+        description: "Delete a notebook entry by id. Author only.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Note id from note_list." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: n::note_delete,
+    },
+    ActionSpec {
+        name: "plan_delete",
+        title: "Delete a plan node",
+        journey: "B-32",
+        description: "Delete a plan node by id. Refuses if it has children unless cascade is true. Author only.",
+        params: &[
+            ParamSpec { name: "id", kind: ParamKind::String, required: true, help: "Plan node id from plan_list." },
+            ParamSpec { name: "cascade", kind: ParamKind::Boolean, required: false, help: "Delete child nodes together with this node." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: pl::plan_delete,
+    },
+    ActionSpec {
+        name: "plan_reorder",
+        title: "Reorder sibling plan nodes",
+        journey: "B-32",
+        description: "Set the order of sibling plan nodes sharing a parent (or top-level when parent is omitted). Author only.",
+        params: &[
+            ParamSpec { name: "ids", kind: ParamKind::String, required: true, help: "Comma-separated sibling plan node ids in desired order." },
+            ParamSpec { name: "parent", kind: ParamKind::String, required: false, help: "Parent plan node id, or empty for top-level nodes." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: pl::plan_reorder,
+    },
+    ActionSpec {
+        name: "draft_list",
+        title: "List recovered drafts",
+        journey: "B-13",
+        description: "List every unsaved draft waiting in the durable draft journal for this project, with scene title, position, byte counts, and timestamp. Author only.",
+        params: &[],
+        writes: false,
+        aliases: &[],
+        run: p::draft_list,
+    },
+    ActionSpec {
+        name: "draft_discard",
+        title: "Discard a recovered draft",
+        journey: "B-13",
+        description: "Explicitly discard a waiting journaled draft for any scene (by scene id or position). Author only.",
+        params: &[
+            ParamSpec { name: "scene", kind: ParamKind::String, required: true, help: "Scene id or position (book.chapter.scene)." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: p::draft_discard,
     },
     ActionSpec {
         name: "story_lines",

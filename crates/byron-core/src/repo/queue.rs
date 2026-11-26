@@ -267,6 +267,21 @@ impl Store {
         Ok(id)
     }
 
+    pub fn update_notebook_entry(&self, id: &str, body: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE notebook SET body = ?1 WHERE id = ?2",
+            rusqlite::params![body, id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn delete_notebook_entry(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM notebook WHERE id = ?1", [id])?
+            > 0)
+    }
+
     pub fn notebook(&self, scope: &Scope) -> Result<Vec<(String, String, String)>> {
         if !scope.is_author() {
             return Ok(Vec::new());

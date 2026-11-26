@@ -621,6 +621,41 @@ impl StudioProject {
         self.snapshot()
     }
 
+    pub fn delete_fact(&self, id: &FactId) -> Result<bool> {
+        if self.store.fact(id, &Scope::Author)?.is_none() {
+            return Ok(false);
+        }
+        self.store.delete_fact(id)?;
+        Ok(true)
+    }
+
+    pub fn delete_alias(&self, id: &AliasId) -> Result<bool> {
+        Ok(self.store.delete_alias(id)?)
+    }
+
+    pub fn delete_marker(&self, id: &MarkerId) -> Result<bool> {
+        Ok(self.store.delete_marker(id)?)
+    }
+
+    pub fn update_note(&self, id: &str, body: &str) -> Result<bool> {
+        if body.trim().is_empty() {
+            bail!("Note cannot be empty");
+        }
+        Ok(self.store.update_notebook_entry(id, body)?)
+    }
+
+    pub fn delete_note(&self, id: &str) -> Result<bool> {
+        Ok(self.store.delete_notebook_entry(id)?)
+    }
+
+    pub fn delete_plan(&self, id: &NodeId, cascade: bool) -> Result<bool> {
+        Ok(self.store.delete_node(id, cascade)?)
+    }
+
+    pub fn reorder_plan(&self, parent: Option<&NodeId>, ordered_ids: &[NodeId]) -> Result<()> {
+        Ok(self.store.reorder_siblings(parent, ordered_ids)?)
+    }
+
     pub fn fork_to(&self, path: &Path, title: &str) -> Result<Self> {
         if title.trim().is_empty() {
             bail!("Project title is required");
