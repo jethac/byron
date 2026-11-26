@@ -94,10 +94,10 @@ impl Store {
             ));
         }
         let version = self.schema_version()?;
-        if version != SCHEMA_VERSION {
+        if !(1..=SCHEMA_VERSION).contains(&version) {
             return Err(Error::Other(format!(
                 "canon database schema version {version} cannot be read by this build's \
-                 read-only open (supported: {SCHEMA_VERSION}); open the project once in \
+                 read-only open (supported: 1..={SCHEMA_VERSION}); open the project once in \
                  Byron to upgrade it"
             )));
         }

@@ -1,7 +1,7 @@
-/// SQLite schema, v1 (TDD §8). One database per series, WAL mode.
+/// SQLite schema (TDD §8). One database per series, WAL mode.
 /// Positions are stored as zero-padded sort keys (`*_sort` TEXT columns) so
 /// scope predicates are plain `<=` comparisons, plus display columns.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub const SCHEMA_SQL: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -212,6 +212,20 @@ CREATE TABLE IF NOT EXISTS notebook (
 );
 "#;
 
+/// v2: background embed queue (issue #62). Chunks whose text was written or
+/// changed without an embedding land here; the byron-embed worker drains it
+/// on its own connection without blocking the editor.
+const MIGRATION_2: &str = r#"
+CREATE TABLE IF NOT EXISTS embed_queue (
+    chunk TEXT PRIMARY KEY REFERENCES chunks(id) ON DELETE CASCADE,
+    enqueued_at TEXT NOT NULL DEFAULT (datetime('now')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
+INSERT OR IGNORE INTO embed_queue (chunk)
+SELECT id FROM chunks WHERE embedding IS NULL;
+"#;
+
 /// Idempotent migrations. `apply` runs whatever is needed to bring `meta`
 /// schema_version to SCHEMA_VERSION.
-pub const MIGRATIONS: &[(i64, &str)] = &[(1, SCHEMA_SQL)];
+pub const MIGRATIONS: &[(i64, &str)] = &[(1, SCHEMA_SQL), (2, MIGRATION_2)];
