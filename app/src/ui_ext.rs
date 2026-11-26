@@ -690,15 +690,16 @@ fn sync_canon_extended(app: &App, ws: &Workspace, snapshot: &byron_studio::Proje
     // Reader-friendly entity chips & facts at `preview_at` (B-22 step 3):
     // show the reader's active alias(es) rather than raw `[unrevealed character]`,
     // falling back to "a stranger" / "an unnamed <kind>" only when no alias is known yet.
-    let parse_bcs = |s: &str| -> Option<(u16, u32, u16)> {
+    let parse_pos = |s: &str| -> Option<(u16, u32, u16, u32)> {
         let mut parts = s.trim().split('.');
         let b: u16 = parts.next()?.parse().ok()?;
         let c: u32 = parts.next()?.parse().ok()?;
         let sc: u16 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
-        Some((b, c, sc))
+        let para: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        Some((b, c, sc, para))
     };
-    let pos_tuple = |p: &byron_studio::Position| (p.book, p.chapter, p.scene);
-    let parsed_at = parse_bcs(preview_at);
+    let pos_tuple = |p: &byron_studio::Position| (p.book, p.chapter, p.scene, p.para.unwrap_or(0));
+    let parsed_at = parse_pos(preview_at);
     let reader_name_for = |entity_id: &byron_studio::EntityId| -> (String, bool) {
         let Some(pos) = parsed_at else {
             return ("a stranger".to_string(), false);
@@ -774,7 +775,7 @@ fn sync_canon_extended(app: &App, ws: &Workspace, snapshot: &byron_studio::Proje
             .iter()
             .filter(|f| {
                 pos_tuple(&f.revealed_at) <= pos
-                    && f.confidence == byron_studio::Confidence::Asserted
+                    && f.confidence != byron_studio::Confidence::Proposed
             })
             .map(|f| {
                 let (subj, _) = reader_name_for(&f.subject);
@@ -1391,6 +1392,15 @@ pub fn sync_story_lines_extended(
         } else {
             (lines.columns.len().saturating_sub(2)) as f32
         };
+        let place_pill = |from: f32, to: f32, offset: f32| -> f32 {
+            let raw = (from + to) / 2.0 - offset;
+            let lo = from + 0.4;
+            if safe_max_at >= lo {
+                raw.clamp(lo, safe_max_at)
+            } else {
+                raw.max(lo)
+            }
+        };
         for s in &lines.spans {
             let span_width = s.to - s.from;
             if s.style == "overdue"
@@ -1398,7 +1408,7 @@ pub fn sync_story_lines_extended(
                 && let Some(q) = s.chapters_quiet
                 && q >= 3
             {
-                let mid = ((s.from + s.to) / 2.0 - 0.5).clamp(s.from + 0.4, safe_max_at);
+                let mid = place_pill(s.from, s.to, 0.5);
                 notes.push(MapNote {
                     at: mid,
                     lane: s.thread as f32 - 0.34,
@@ -1412,7 +1422,7 @@ pub fn sync_story_lines_extended(
                 && let Some(q) = s.chapters_quiet
                 && q >= 4
             {
-                let mid = ((s.from + s.to) / 2.0 - 0.4).clamp(s.from + 0.4, safe_max_at);
+                let mid = place_pill(s.from, s.to, 0.4);
                 notes.push(MapNote {
                     at: mid,
                     lane: s.thread as f32 - 0.34,
