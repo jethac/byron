@@ -6,7 +6,20 @@ repository.workspace = true
 version = "0.1.0"
 description = "EmbeddingGemma ONNX embeddings for Byron (runtime-loaded, optional)"
 
+[features]
+default = []
+# In-process EmbeddingGemma. `ort` is built with `load-dynamic`: the ONNX
+# Runtime dylib is found at RUNTIME (ORT_DYLIB_PATH or the system path) and
+# nothing is downloaded at build or test time.
+onnx = ["dep:ort", "dep:tokenizers"]
+
 [dependencies]
 thiserror.workspace = true
 anyhow.workspace = true
 byron-core = { path = "../byron-core" }
+ort = { version = "=2.0.0-rc.13", optional = true, default-features = false, features = ["load-dynamic", "std", "ndarray"] }
+# `fancy-regex` is the pure-Rust regex backend — avoids a system Oniguruma dep.
+tokenizers = { version = "0.23.1", optional = true, default-features = false, features = ["fancy-regex"] }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -27,6 +27,8 @@ pub use error::{Error, Result};
 pub use ids::*;
 pub use model::*;
 pub use position::{Position, StoryTime};
-pub use retrieve::{ContextPack, RetrieveOpts};
+pub use retrieve::{
+    fuse_rrf, hybrid_retrieve, semantic_leg, ContextPack, HybridOpts, RankedChunk, RetrieveOpts,
+};
 pub use scope::{Redaction, Scope, ScopedTable};
 pub use store::Store;

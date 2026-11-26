@@ -255,13 +255,95 @@ pub struct Scene {
 }
 
 /// Fixed-point embedding stored little-endian f16, 768-d; the coarse leg
-/// reads the first 256 dims only.
+/// reads the first 256 dims only (Matryoshka prefix, TDD §4.2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Embedding(pub Vec<u8>);
 
 impl Embedding {
     pub const DIMS: usize = 768;
     pub const COARSE_DIMS: usize = 256;
+
+    /// Pack an f32 vector as little-endian f16 bytes.
+    pub fn from_f32(v: &[f32]) -> Self {
+        let mut out = Vec::with_capacity(v.len() * 2);
+        for x in v {
+            out.extend_from_slice(&f32_to_f16(*x).to_le_bytes());
+        }
+        Self(out)
+    }
+
+    /// Number of stored dims (two bytes each).
+    pub fn dims(&self) -> usize {
+        self.0.len() / 2
+    }
+
+    /// The first `dims` dims as an f16 byte slice — Matryoshka truncation
+    /// is literally a prefix of the stored blob.
+    pub fn prefix(&self, dims: usize) -> &[u8] {
+        let n = self.dims().min(dims) * 2;
+        &self.0[..n]
+    }
+
+    /// Decode up to `dims` dims to f32.
+    pub fn decode(&self, dims: usize) -> Vec<f32> {
+        let n = self.dims().min(dims);
+        (0..n)
+            .map(|i| f16_to_f32(u16::from_le_bytes([self.0[i * 2], self.0[i * 2 + 1]])))
+            .collect()
+    }
+}
+
+/// IEEE 754 half-float decode (embeddings are stored little-endian f16).
+pub(crate) fn f16_to_f32(h: u16) -> f32 {
+    let sign = ((h & 0x8000) as u32) << 16;
+    let exp = ((h >> 10) & 0x1f) as i32;
+    let frac = (h & 0x3ff) as u32;
+    let bits = if exp == 0 {
+        // subnormal: f32 = frac * 2^-24
+        (frac as f32 * f32::from_bits(0x3380_0000 /* 2^-24 */)).to_bits() | sign
+    } else if exp == 31 {
+        sign | 0x7f80_0000 | (frac << 13) // inf/nan
+    } else {
+        sign | (((exp - 15 + 127) as u32) << 23) | (frac << 13)
+    };
+    f32::from_bits(bits)
+}
+
+/// IEEE 754 f32 -> f16, round-to-nearest-even.
+pub(crate) fn f32_to_f16(x: f32) -> u16 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let frac = bits & 0x7f_ffff;
+    if exp == 255 {
+        // inf keeps payload-empty; nan pins a mantissa bit
+        return sign | 0x7c00 | u16::from(frac != 0);
+    }
+    let e = exp - 127;
+    if e >= 31 - 15 {
+        return sign | 0x7c00; // overflow -> inf
+    }
+    if e < -14 {
+        // Subnormal (down to 2^-25, which ties to even -> 0).
+        if e < -25 {
+            return sign;
+        }
+        let g = frac | 0x80_0000; // implicit leading 1
+        let shift = (-e - 1) as u32; // 14..=24
+        let mut m = g >> shift;
+        let rem = g & ((1 << shift) - 1);
+        let halfway = 1 << (shift - 1);
+        if rem > halfway || (rem == halfway && (m & 1) == 1) {
+            m += 1;
+        }
+        return sign | m as u16;
+    }
+    let mut half = sign | (((e + 15) as u16) << 10) | ((frac >> 13) as u16);
+    let rem = frac & 0x1fff;
+    if rem > 0x1000 || (rem == 0x1000 && (half & 1) == 1) {
+        half += 1; // carries into the exponent on its own
+    }
+    half
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
