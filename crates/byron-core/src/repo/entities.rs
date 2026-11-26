@@ -193,6 +193,13 @@ impl Store {
             .map_err(Into::into)
     }
 
+    pub fn delete_alias(&self, id: &AliasId) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM aliases WHERE id = ?", [id.as_str()])?
+            > 0)
+    }
+
     pub fn delete_entity(&self, id: &EntityId) -> Result<()> {
         let n = self
             .conn

@@ -42,7 +42,7 @@ const CONFIG_FILE: &str = "providers.json";
 #[allow(dead_code)]
 const KEY_SERVICE: &str = "byron";
 
-/// The three author-facing assistance operations and the pipeline role each
+/// The author-facing assistance operations and the pipeline role each
 /// one is bound to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +50,8 @@ pub enum ProviderOperation {
     Ask,
     Critique,
     Extract,
+    Continue,
+    Rewrite,
 }
 
 impl ProviderOperation {
@@ -58,6 +60,7 @@ impl ProviderOperation {
             Self::Ask => Role::Ask,
             Self::Critique => Role::Critic,
             Self::Extract => Role::Extractor,
+            Self::Continue | Self::Rewrite => Role::Drafter,
         }
     }
 
@@ -66,6 +69,8 @@ impl ProviderOperation {
             Self::Ask => "ask",
             Self::Critique => "critique",
             Self::Extract => "extraction",
+            Self::Continue => "continue",
+            Self::Rewrite => "rewrite",
         }
     }
 }
@@ -707,7 +712,10 @@ impl ProviderService {
             model: context.model.clone(),
             candidates: match context.operation {
                 ProviderOperation::Extract => parse_wire_candidates(&response.text),
-                ProviderOperation::Ask | ProviderOperation::Critique => Vec::new(),
+                ProviderOperation::Ask
+                | ProviderOperation::Critique
+                | ProviderOperation::Continue
+                | ProviderOperation::Rewrite => Vec::new(),
             },
             accepted: Mutex::new(HashSet::new()),
         };
@@ -1010,16 +1018,19 @@ fn verify_origin(
     let scene_text = origin.scene_text.as_deref();
     if matches!(
         operation,
-        ProviderOperation::Critique | ProviderOperation::Extract
+        ProviderOperation::Critique
+            | ProviderOperation::Extract
+            | ProviderOperation::Continue
+            | ProviderOperation::Rewrite
     ) {
-        // Critique and extraction are scene-bound: both identity fields
-        // are required up front, never silently skipped.
+        // Scene-bound operations: both identity fields are required up front,
+        // never silently skipped.
         scene_id.ok_or_else(|| {
-            "Critique and extraction need the scene they were prepared from — prepare the request again"
+            "Scene assistance needs the scene it was prepared from — prepare the request again"
                 .to_string()
         })?;
         scene_text.ok_or_else(|| {
-            "Critique and extraction need the saved scene text they were prepared from — prepare the request again"
+            "Scene assistance needs the saved scene text it was prepared from — prepare the request again"
                 .to_string()
         })?;
     }

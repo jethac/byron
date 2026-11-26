@@ -92,7 +92,7 @@ fn settings(dir: &std::path::Path, fake: &Fake) -> ProviderState {
             key_ref: None,
         })
         .unwrap();
-    for role in [Role::Ask, Role::Critic, Role::Extractor] {
+    for role in [Role::Ask, Role::Critic, Role::Extractor, Role::Drafter] {
         state
             .0
             .save_binding(RoleBinding {
@@ -557,4 +557,158 @@ fn without_model_settings_assistance_says_how_to_set_them() {
         json!({"scene": "1.1.1", "dry_run": true}),
     );
     assert!(refusal.message.contains("critic role"), "{refusal:?}");
+}
+
+/// B-38: individual context items can be excluded from a preview; excluding
+/// changes the approval token so stale approvals are refused, and non-removable
+/// anchor items cannot be excluded.
+#[test]
+fn b38_preview_item_removal_preserves_approval_and_scope() {
+    let (dir, path) = project();
+    let fake = Fake::start(|_| "Answered without excluded items.".into());
+    let provider = settings(&dir.path().join("settings"), &fake);
+    let author = session(&path, Scope::Author, &provider);
+
+    let full = call(
+        &author,
+        "assist_ask",
+        json!({"question": "What is Mira's rank?", "at": "1.4.1", "dry_run": true}),
+    );
+    let full_items = full["preview"]["items"].as_array().unwrap();
+    assert!(full_items.iter().any(|i| i["id"] == "fact:fact_father"));
+    assert!(full_items.iter().any(|i| i["id"] == "fact:fact_rank"));
+
+    // Excluding a non-removable anchor item ("question") is refused.
+    let err = refused(
+        &author,
+        "assist_ask",
+        json!({"question": "What is Mira's rank?", "at": "1.4.1", "exclude_items": "question", "dry_run": true}),
+    );
+    assert!(err.message.contains("cannot be removed"), "{err}");
+
+    // Excluding fact:fact_father omits it from preview and messages, and produces a different approval.
+    let filtered = call(
+        &author,
+        "assist_ask",
+        json!({"question": "What is Mira's rank?", "at": "1.4.1", "exclude_items": "fact:fact_father", "dry_run": true}),
+    );
+    assert!(!filtered["preview"].to_string().contains("LATER-SECRET"));
+    assert_ne!(filtered["preview"]["approval"], full["preview"]["approval"]);
+
+    // Sending with the old approval while excluding items is refused.
+    let stale = refused(
+        &author,
+        "assist_ask",
+        json!({
+            "question": "What is Mira's rank?",
+            "at": "1.4.1",
+            "exclude_items": "fact:fact_father",
+            "approval": full["preview"]["approval"]
+        }),
+    );
+    assert!(stale.message.contains("not what was previewed"), "{stale}");
+
+    // Sending with the filtered approval succeeds and sends only the kept items.
+    let sent = call(
+        &author,
+        "assist_ask",
+        json!({
+            "question": "What is Mira's rank?",
+            "at": "1.4.1",
+            "exclude_items": "fact:fact_father",
+            "approval": filtered["preview"]["approval"]
+        }),
+    );
+    assert_eq!(sent["sent"], json!(true));
+    assert!(!fake.bodies()[0].contains("LATER-SECRET"));
+}
+
+/// B-39: assist_continue and assist_rewrite are preview-gated, scoped to the
+/// session, support exclude_items, and output scratch only (never mutating the
+/// manuscript).
+#[test]
+fn b39_continue_and_rewrite_are_preview_gated_scoped_and_scratch_only() {
+    let (dir, path) = project();
+    let fake = Fake::start(|body| {
+        if body.contains("Rewrite") {
+            "Mira stood tall on the bridge.".into()
+        } else {
+            "The alarms chimed across the deck.".into()
+        }
+    });
+    let provider = settings(&dir.path().join("settings"), &fake);
+    let author = session(&path, Scope::Author, &provider);
+    let reader_ch2 = reader(&path, 2, &provider);
+
+    // Continue preview for Reader(2) leaks nothing past chapter 2.
+    let r_cont = call(
+        &reader_ch2,
+        "assist_continue",
+        json!({"scene": "1.2.1", "dry_run": true}),
+    );
+    let r_preview_str = r_cont["preview"].to_string();
+    assert!(!r_preview_str.contains("LATER-SECRET"), "{r_preview_str}");
+    assert!(!r_preview_str.contains("AUTHOR-ONLY"), "{r_preview_str}");
+
+    // Author continue requires approval; sending returns scratch and does NOT mutate scene 1.2.1.
+    let cont_preview = call(
+        &author,
+        "assist_continue",
+        json!({"scene": "1.2.1", "instruction": "Raise the tension.", "dry_run": true}),
+    );
+    assert!(
+        refused(&author, "assist_continue", json!({"scene": "1.2.1"}))
+            .next
+            .contains("dry_run")
+    );
+    let cont_sent = call(
+        &author,
+        "assist_continue",
+        json!({
+            "scene": "1.2.1",
+            "instruction": "Raise the tension.",
+            "approval": cont_preview["preview"]["approval"]
+        }),
+    );
+    assert_eq!(cont_sent["sent"], json!(true));
+    assert_eq!(cont_sent["scratch_only"], json!(true));
+    assert_eq!(cont_sent["text"], "The alarms chimed across the deck.");
+
+    // Rewrite selection: verifies selection is in saved prose, returns original + rewritten scratch, never mutates manuscript.
+    assert!(refused(
+        &author,
+        "assist_rewrite",
+        json!({"scene": "1.2.1", "selection": "not in scene", "instruction": "sharpen", "dry_run": true})
+    )
+    .message
+    .contains("does not contain"));
+
+    let rw_preview = call(
+        &author,
+        "assist_rewrite",
+        json!({"scene": "1.2.1", "selection": "Mira on the bridge.", "instruction": "Make it sharper", "dry_run": true}),
+    );
+    let rw_sent = call(
+        &author,
+        "assist_rewrite",
+        json!({
+            "scene": "1.2.1",
+            "selection": "Mira on the bridge.",
+            "instruction": "Make it sharper",
+            "approval": rw_preview["preview"]["approval"]
+        }),
+    );
+    assert_eq!(rw_sent["sent"], json!(true));
+    assert_eq!(rw_sent["scratch_only"], json!(true));
+    assert_eq!(rw_sent["original"], "Mira on the bridge.");
+    assert_eq!(rw_sent["text"], "Mira stood tall on the bridge.");
+
+    // Verify manuscript scene 1.2.1 is byte-identical (never mutated).
+    let snap = StudioProject::open(&path).unwrap().snapshot().unwrap();
+    let s2 = snap
+        .scenes
+        .iter()
+        .find(|s| s.position == Position::new(1, 2, 1))
+        .unwrap();
+    assert_eq!(s2.text, "Chapter 2: Mira on the bridge. 東京 🌊");
 }

@@ -62,3 +62,69 @@ pub(crate) fn note_add(
         .unwrap_or_else(|| json!({ "body": body }));
     Ok(json!({ "dry_run": false, "changed": true, "note": note }))
 }
+
+pub(crate) fn note_edit(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Editing a note")?;
+    let id = text(args, "id").ok_or_else(|| {
+        ActionError::new(
+            "`id` is required.",
+            "Call note_list and pass the `id` of the note to edit.",
+        )
+    })?;
+    let body = text(args, "body").ok_or_else(|| {
+        ActionError::new(
+            "`body` is required.",
+            "Call again with `body`: the updated note text.",
+        )
+    })?;
+    let all = rows(session)?;
+    let existing = all.iter().find(|n| n["id"] == json!(id)).ok_or_else(|| {
+        ActionError::new(
+            format!("There is no note `{id}`."),
+            "Call note_list to see the notes and use an `id` from it.",
+        )
+    })?;
+    let changed = existing["body"] != json!(body);
+    if changed && !dry_run {
+        session.project.update_note(id, body).map_err(|e| {
+            ActionError::new(
+                format!("The note was not updated: {e:#}"),
+                "Nothing was changed. Fix what the message names and call again.",
+            )
+        })?;
+    }
+    let mut updated = existing.clone();
+    updated["body"] = json!(body);
+    Ok(json!({ "dry_run": dry_run, "changed": changed, "note": updated }))
+}
+
+pub(crate) fn note_delete(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Deleting a note")?;
+    let id = text(args, "id").ok_or_else(|| {
+        ActionError::new(
+            "`id` is required.",
+            "Call note_list and pass the `id` of the note to delete.",
+        )
+    })?;
+    let exists = rows(session)?.iter().any(|n| n["id"] == json!(id));
+    if !exists {
+        return Ok(json!({ "dry_run": dry_run, "changed": false, "id": id }));
+    }
+    if !dry_run {
+        session.project.delete_note(id).map_err(|e| {
+            ActionError::new(
+                format!("The note was not deleted: {e:#}"),
+                "Nothing was changed. Fix what the message names and call again.",
+            )
+        })?;
+    }
+    Ok(json!({ "dry_run": dry_run, "changed": true, "id": id }))
+}

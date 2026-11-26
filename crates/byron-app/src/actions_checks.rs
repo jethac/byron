@@ -122,6 +122,145 @@ pub(crate) fn canon_true_at(
     Ok(json!({ "entity": entity.as_str(), "at": at.to_string(), "facts": facts }))
 }
 
+pub(crate) const CHECKER_DISABLED_RULES_META: &str = "checker_disabled_rules";
+
+pub(crate) struct RuleMeta {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub default_enabled: bool,
+}
+
+pub(crate) const KNOWN_RULES: &[RuleMeta] = &[
+    RuleMeta {
+        id: byron_core::checker::RULE_EARLY_REVEAL,
+        title: "Early reveal",
+        description: "Flags names used in prose before the reader learns them.",
+        default_enabled: true,
+    },
+    RuleMeta {
+        id: byron_core::checker::RULE_CONTRADICTION,
+        title: "Structured contradiction",
+        description:
+            "Flags asserted facts on single-valued predicates whose truth windows conflict.",
+        default_enabled: true,
+    },
+    RuleMeta {
+        id: byron_core::checker::RULE_MISSED_BEAT,
+        title: "Missed beat",
+        description:
+            "Flags planned facts to establish or plant that have no marker or reveal in their span.",
+        default_enabled: true,
+    },
+    RuleMeta {
+        id: byron_core::checker::RULE_DROPPED_THREAD,
+        title: "Dropped thread",
+        description: "Flags open threads untouched past their quiet limit.",
+        default_enabled: true,
+    },
+    RuleMeta {
+        id: byron_core::checker::RULE_OVERDUE_PAYOFF,
+        title: "Overdue payoff",
+        description: "Flags load-bearing threads unpaid past their planned node's end.",
+        default_enabled: true,
+    },
+];
+
+fn load_disabled_rules(
+    session: &AgentSession,
+) -> Result<std::collections::BTreeSet<String>, ActionError> {
+    let raw = session
+        .project
+        .store()
+        .get_meta(CHECKER_DISABLED_RULES_META)
+        .map_err(store_error)?;
+    let list: Vec<String> = raw
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    Ok(list.into_iter().collect())
+}
+
+fn save_disabled_rules(
+    session: &AgentSession,
+    disabled: &std::collections::BTreeSet<String>,
+) -> Result<(), ActionError> {
+    let list: Vec<&String> = disabled.iter().collect();
+    let encoded = serde_json::to_string(&list).map_err(store_error)?;
+    session
+        .project
+        .store()
+        .set_meta(CHECKER_DISABLED_RULES_META, &encoded)
+        .map_err(store_error)
+}
+
+pub(crate) fn checker_rules(
+    session: &AgentSession,
+    _: &Map<String, Value>,
+    _: bool,
+) -> ActionResult {
+    session.require_author("Reading checker rule settings")?;
+    let disabled = load_disabled_rules(session)?;
+    let rules: Vec<Value> = KNOWN_RULES
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "title": r.title,
+                "description": r.description,
+                "default_enabled": r.default_enabled,
+                "enabled": !disabled.contains(r.id),
+            })
+        })
+        .collect();
+    Ok(json!({ "rules": rules }))
+}
+
+pub(crate) fn checker_set_rule(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Changing checker rule settings")?;
+    let rule = text(args, "rule").ok_or_else(|| {
+        ActionError::new(
+            "`rule` is required.",
+            "Call checker_rules to see the rule ids and pass one as `rule`.",
+        )
+    })?;
+    if !KNOWN_RULES.iter().any(|r| r.id == rule) {
+        let ids: Vec<&str> = KNOWN_RULES.iter().map(|r| r.id).collect();
+        return Err(ActionError::new(
+            format!("Unknown checker rule `{rule}`."),
+            format!("Use one of: {}.", ids.join(", ")),
+        ));
+    }
+    let enabled = args
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            ActionError::new(
+                "`enabled` is required.",
+                "Pass `enabled: true` to turn the rule on or `enabled: false` to skip it.",
+            )
+        })?;
+    let mut disabled = load_disabled_rules(session)?;
+    let changed = if enabled {
+        disabled.remove(rule)
+    } else {
+        disabled.insert(rule.to_string())
+    };
+    if changed && !dry_run {
+        save_disabled_rules(session, &disabled)?;
+    }
+    Ok(json!({
+        "dry_run": dry_run,
+        "changed": changed,
+        "rule": rule,
+        "enabled": enabled,
+    }))
+}
+
 pub(crate) fn continuity_check(
     session: &AgentSession,
     args: &Map<String, Value>,
@@ -144,11 +283,21 @@ pub(crate) fn continuity_check(
             ))
         }
     };
-    let findings = match &range {
-        None => byron_core::checker::check(store, &Scope::Author),
-        Some((from, until)) => byron_core::checker::check_range(store, &Scope::Author, from, until),
+    let mut skip: Vec<String> = load_disabled_rules(session)?.into_iter().collect();
+    if let Some(extra) = text(args, "skip") {
+        for r in extra.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !skip.iter().any(|existing| existing == r) {
+                skip.push(r.to_string());
+            }
+        }
     }
-    .map_err(store_error)?;
+    let opts = byron_core::checker::CheckOpts {
+        range,
+        skip: skip.clone(),
+        ..byron_core::checker::CheckOpts::default()
+    };
+    let findings =
+        byron_core::checker::check_with(store, &Scope::Author, &opts).map_err(store_error)?;
     let rows: Vec<Value> = findings
         .iter()
         .map(|f| serde_json::to_value(f).unwrap_or(Value::Null))
@@ -158,9 +307,124 @@ pub(crate) fn continuity_check(
             None => json!("the whole story"),
             Some((from, until)) => json!({ "from": from.to_string(), "until": until.to_string() }),
         },
+        "skipped_rules": skip,
         "count": rows.len(),
         "findings": rows,
     }))
+}
+
+pub(crate) fn checker_apply_fix(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Applying a checker fix")?;
+    let finding_id = text(args, "finding").ok_or_else(|| {
+        ActionError::new(
+            "`finding` is required.",
+            "Call continuity_check and pass the `id` of the finding to fix.",
+        )
+    })?;
+    let store = session.project.store();
+    let findings = byron_core::checker::check(store, &Scope::Author).map_err(store_error)?;
+    let Some(finding) = findings.iter().find(|f| f.id.as_str() == finding_id) else {
+        return Ok(json!({
+            "dry_run": dry_run,
+            "changed": false,
+            "finding": finding_id,
+            "note": "That finding is no longer present; nothing to fix.",
+        }));
+    };
+    match finding.rule.as_str() {
+        byron_core::checker::RULE_EARLY_REVEAL => {
+            let span = finding.span.as_ref().ok_or_else(|| {
+                ActionError::new(
+                    "This early-reveal finding has no prose span to fix automatically.",
+                    "Open the scene and edit the name manually.",
+                )
+            })?;
+            let chunk = store
+                .chunk(&span.chunk)
+                .map_err(store_error)?
+                .ok_or_else(|| {
+                    ActionError::new(
+                        "The chunk referenced by this finding no longer exists.",
+                        "Re-run continuity_check to refresh the findings.",
+                    )
+                })?;
+            let early_name = chunk
+                .text
+                .get(span.byte_start..span.byte_end)
+                .ok_or_else(|| {
+                    ActionError::new(
+                        "The finding's span no longer aligns with the saved prose.",
+                        "Re-run continuity_check to refresh the findings.",
+                    )
+                })?
+                .to_string();
+            let mode = text(args, "mode").unwrap_or("replace");
+            let mut fix_args = Map::new();
+            fix_args.insert("scene".into(), json!(chunk.scene.as_str()));
+            fix_args.insert("name".into(), json!(early_name));
+            fix_args.insert("mode".into(), json!(mode));
+            if let Some(rep) = text(args, "replacement") {
+                fix_args.insert("replacement".into(), json!(rep));
+            }
+            let mut res = crate::actions_here::early_name_fix(session, &fix_args, dry_run)?;
+            res["finding"] = json!(finding_id);
+            res["rule"] = json!(finding.rule);
+            Ok(res)
+        }
+        byron_core::checker::RULE_CONTRADICTION => {
+            // Mark the later conflicting fact as disputed so the author can
+            // resolve it cleanly without silently deleting canon.
+            let fact_ids: Vec<&byron_studio::FactId> = finding
+                .evidence
+                .iter()
+                .filter_map(|e| match e {
+                    byron_core::model::EvidenceRef::Fact(fid) => Some(fid),
+                    _ => None,
+                })
+                .collect();
+            let target_id = fact_ids.last().copied().ok_or_else(|| {
+                ActionError::new(
+                    "This contradiction finding does not reference a fact to mark disputed.",
+                    "Edit or delete one of the conflicting facts in Canon.",
+                )
+            })?;
+            let mut fact = store
+                .fact(target_id, &Scope::Author)
+                .map_err(store_error)?
+                .ok_or_else(|| {
+                    ActionError::new(
+                        format!("Fact `{target_id}` no longer exists."),
+                        "Re-run continuity_check.",
+                    )
+                })?;
+            let changed = fact.confidence != byron_studio::Confidence::Disputed;
+            fact.confidence = byron_studio::Confidence::Disputed;
+            if changed && !dry_run {
+                session.project.upsert_fact(fact).map_err(|e| {
+                    ActionError::new(
+                        format!("The fact could not be marked disputed: {e:#}"),
+                        "Nothing was changed.",
+                    )
+                })?;
+            }
+            Ok(json!({
+                "dry_run": dry_run,
+                "changed": changed,
+                "finding": finding_id,
+                "rule": finding.rule,
+                "action": "marked_disputed",
+                "fact": target_id.as_str(),
+            }))
+        }
+        other => Err(ActionError::new(
+            format!("Rule `{other}` has no automatic fix."),
+            "Open the referenced scene, thread, or plan node and resolve it manually.",
+        )),
+    }
 }
 
 /// The last (book, chapter) that has prose, from a zero-padded sort key.

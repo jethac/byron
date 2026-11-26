@@ -162,6 +162,7 @@ fn no_tool_returns_canon_or_prose_past_the_sessions_scope() {
                 json!({"entity": "Alias-01", "at": "1.1.1"}),
             ),
             ("marker_list", json!({})),
+            ("marker_waiting_all", json!({})),
             ("thread_list", json!({})),
             ("note_list", json!({})),
             ("plan_list", json!({})),
@@ -2899,4 +2900,301 @@ fn a_translator_kit_carries_each_voice_phase_as_a_decided_boundary() {
     assert!(a.raw.contains("Who asks?") && !a.raw.contains("I am home"));
     assert!(b.raw.contains("I am home") && !b.raw.contains("Who asks?"));
     assert!(phases.iter().all(|p| !p.raw.contains("AUTHOR-ONLY")));
+}
+
+/// PR #2: B-14 caret-level canon sidebar + unlinked alias candidate Link/Ignore,
+/// and B-15 early-name fix (replace and reveal modes).
+#[test]
+fn b14_caret_alias_linking_and_b15_early_name_fix() {
+    let (_dir, path) = series();
+    let session = author(&path);
+    // Reader session cannot call Author-only B-14/B-15/checker_rules/draft_list actions.
+    let r = reader(&path, 3);
+    for (name, args) in [
+        ("canon_here", json!({"at": "1.2.1"})),
+        ("canon_at_offset", json!({"at": "1.2.1", "caret": 0})),
+        ("checker_rules", json!({})),
+        ("draft_list", json!({})),
+    ] {
+        let (err, is_err) = tool(&r, name, args);
+        assert!(is_err, "{name} should be refused for reader: {err}");
+        assert!(err["error"].as_str().unwrap().contains("Author session"));
+    }
+
+    // Save prose with an unlinked capitalized alias candidate ("Captain Kestrel")
+    // and an early name ("Truename Vance") at chapter 2 (revealed at chapter 5).
+    let text = "In the quiet hall, Alias-01 spoke with Captain Kestrel about Truename Vance.";
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.2.1", "text": text}),
+    );
+
+    // Caret positioned directly on Alias-01 focuses ent_heroine and surfaces Captain Kestrel as unlinked candidate.
+    let caret = text.find("Alias-01").unwrap();
+    let here = author_tool(
+        &session,
+        "canon_at_offset",
+        json!({"at": "1.2.1", "caret": caret}),
+    );
+    assert_eq!(here["focused_entity"], json!("ent_heroine"));
+    assert_eq!(here["entities"][0]["at_caret"], json!(true));
+    let candidates: Vec<&str> = here["alias_candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["text"].as_str())
+        .collect();
+    assert!(candidates.contains(&"Captain Kestrel"), "{candidates:?}");
+
+    // Ignore Captain Kestrel -> disappears from alias_candidates; unignore restores it.
+    let ignored = author_tool(&session, "alias_ignore", json!({"name": "Captain Kestrel"}));
+    assert_eq!(ignored["changed"], json!(true));
+    let here_after_ignore = author_tool(&session, "canon_here", json!({"at": "1.2.1"}));
+    let c2: Vec<&str> = here_after_ignore["alias_candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["text"].as_str())
+        .collect();
+    assert!(!c2.contains(&"Captain Kestrel"), "{c2:?}");
+
+    // Link Captain Kestrel to ent_heroine -> clears ignore and records alias.
+    let linked = author_tool(
+        &session,
+        "alias_link",
+        json!({"entity": "ent_heroine", "name": "Captain Kestrel", "known_from": "1.2.1"}),
+    );
+    assert_eq!(linked["changed"], json!(true));
+    assert_eq!(linked["linked"], json!(true));
+
+    // Early name check reports Truename Vance with suggested_replacement.
+    let early = author_tool(&session, "prose_early_names", json!({"at": "1.2.1"}));
+    assert_eq!(early["count"], json!(1));
+    assert_eq!(early["names"][0]["name"], json!("Truename Vance"));
+    assert!(early["names"][0]["suggested_replacement"]
+        .as_str()
+        .is_some());
+
+    // B-15 fix in replace mode swaps Truename Vance to the active alias ("Captain Kestrel" or "Alias-02").
+    let dry = author_tool(
+        &session,
+        "early_name_fix",
+        json!({"scene": "1.2.1", "name": "Truename Vance", "mode": "replace", "dry_run": true}),
+    );
+    assert_eq!(dry["changed"], json!(true));
+    assert_eq!(dry["replacements"], json!(1));
+    let fixed = author_tool(
+        &session,
+        "early_name_fix",
+        json!({"scene": "1.2.1", "name": "Truename Vance", "mode": "replace"}),
+    );
+    assert_eq!(fixed["changed"], json!(true));
+    assert_eq!(
+        author_tool(&session, "prose_early_names", json!({"at": "1.2.1"}))["count"],
+        json!(0)
+    );
+
+    // B-15 fix in reveal mode moves known_from earlier.
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.2.1", "text": "She whispered Alias-09 in the dark."}),
+    );
+    let revealed = author_tool(
+        &session,
+        "early_name_fix",
+        json!({"scene": "1.2.1", "name": "Alias-09", "mode": "reveal"}),
+    );
+    assert_eq!(revealed["changed"], json!(true));
+    assert_eq!(revealed["known_from"], json!("1.2.1"));
+    assert_eq!(
+        author_tool(&session, "prose_early_names", json!({"at": "1.2.1"}))["count"],
+        json!(0)
+    );
+}
+
+/// PR #2: lower #137 gaps — CRUD for facts/markers/notes/aliases/plans,
+/// provenance back to authored, checker rule toggles + apply fix, waiting
+/// markers across scenes, enriched story_lines, and draft discard.
+#[test]
+fn ship_adjacent_crud_checker_toggles_and_draft_discard() {
+    let (dir, path) = series();
+    let journal = std::sync::Arc::new(byron_studio::journal::DraftJournal::open(
+        dir.path().join("drafts"),
+    ));
+    let session = author(&path).with_journal(std::sync::Arc::clone(&journal));
+
+    // Note edit & delete.
+    let added = author_tool(&session, "note_add", json!({"body": "First draft idea"}));
+    let note_id = added["note"]["id"].as_str().unwrap().to_string();
+    let edited = author_tool(
+        &session,
+        "note_edit",
+        json!({"id": note_id, "body": "Refined draft idea"}),
+    );
+    assert_eq!(edited["changed"], json!(true));
+    assert_eq!(edited["note"]["body"], json!("Refined draft idea"));
+    let deleted = author_tool(&session, "note_delete", json!({"id": note_id}));
+    assert_eq!(deleted["changed"], json!(true));
+    assert_eq!(
+        author_tool(&session, "note_delete", json!({"id": note_id}))["changed"],
+        json!(false)
+    );
+
+    // Marker edit, delete, and marker_waiting_all across scenes.
+    author_tool(
+        &session,
+        "marker_add",
+        json!({"scene": "1.1.1", "kind": "foreshadow", "text": "marker-01", "note": "clue"}),
+    );
+    let mlist = author_tool(&session, "marker_list", json!({"scene": "1.1.1"}));
+    let mid = mlist["markers"][0]["id"].as_str().unwrap().to_string();
+    let medited = author_tool(
+        &session,
+        "marker_edit",
+        json!({"id": mid, "kind": "motif", "note": "updated clue", "note_visibility": "translator"}),
+    );
+    assert_eq!(medited["changed"], json!(true));
+    assert_eq!(medited["marker"]["kind"], json!("motif"));
+    // Rewrite scene 1.1.1 so the marker becomes waiting, then check marker_waiting_all.
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.1.1", "text": "Completely rewritten opening paragraph."}),
+    );
+    let waiting = author_tool(&session, "marker_waiting_all", json!({}));
+    assert_eq!(waiting["count"], json!(1));
+    assert_eq!(waiting["waiting"][0]["scene_title"], json!("Scene 01"));
+    // Add another marker and delete it directly.
+    author_tool(
+        &session,
+        "marker_add",
+        json!({"scene": "1.1.1", "kind": "note", "text": "rewritten"}),
+    );
+    let mlist2 = author_tool(&session, "marker_list", json!({"scene": "1.1.1"}));
+    let mid2 = mlist2["markers"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        author_tool(&session, "marker_delete", json!({"id": mid2}))["changed"],
+        json!(true)
+    );
+
+    // Provenance back to authored + delete fact.
+    let imp = author_tool(
+        &session,
+        "canon_record_fact",
+        json!({"subject": "ent_heroine", "predicate": "title", "object": "Envoy", "true_from": "1.1.1", "source": "lorebook.json", "confidence": "proposed"}),
+    );
+    let fid = imp["fact"]["id"].as_str().unwrap().to_string();
+    let prov = author_tool(
+        &session,
+        "canon_set_provenance",
+        json!({"fact": fid, "provenance": "author", "confidence": "asserted"}),
+    );
+    assert_eq!(prov["changed"], json!(true));
+    assert_eq!(prov["fact"]["provenance"], json!("author"));
+    assert_eq!(prov["fact"]["confidence"], json!("asserted"));
+    assert_eq!(
+        author_tool(&session, "canon_delete_fact", json!({"id": fid}))["changed"],
+        json!(true)
+    );
+    assert_eq!(
+        author_tool(&session, "canon_delete_fact", json!({"id": fid}))["changed"],
+        json!(false)
+    );
+
+    // Alias delete.
+    assert_eq!(
+        author_tool(
+            &session,
+            "alias_delete",
+            json!({"entity": "ent_heroine", "name": "Alias-12"})
+        )["changed"],
+        json!(true)
+    );
+
+    // Plan reorder and delete.
+    let reordered = author_tool(&session, "plan_reorder", json!({"ids": "node_02,node_01"}));
+    assert_eq!(reordered["changed"], json!(true));
+    assert_eq!(
+        author_tool(&session, "plan_delete", json!({"id": "node_12"}))["changed"],
+        json!(true)
+    );
+
+    // Checker rule toggles & apply_fix.
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.1.1", "text": "Early mention of Truename Vance here."}),
+    );
+    let check_all = author_tool(&session, "continuity_check", json!({}));
+    let early_finding = check_all["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["rule"] == "early_reveal")
+        .expect("expected early_reveal finding");
+    let finding_id = early_finding["id"].as_str().unwrap().to_string();
+
+    // Disabling early_reveal hides it from continuity_check.
+    author_tool(
+        &session,
+        "checker_set_rule",
+        json!({"rule": "early_reveal", "enabled": false}),
+    );
+    let rules = author_tool(&session, "checker_rules", json!({}));
+    assert!(rules["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "early_reveal" && r["enabled"] == false));
+    let check_skipped = author_tool(&session, "continuity_check", json!({}));
+    assert!(!check_skipped["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["rule"] == "early_reveal"));
+
+    // Re-enable and apply fix.
+    author_tool(
+        &session,
+        "checker_set_rule",
+        json!({"rule": "early_reveal", "enabled": true}),
+    );
+    let applied = author_tool(
+        &session,
+        "checker_apply_fix",
+        json!({"finding": finding_id, "mode": "replace"}),
+    );
+    assert_eq!(applied["changed"], json!(true));
+
+    // Story lines enriched data (bands, writing_position, load_bearing, notes).
+    let lines = author_tool(&session, "story_lines", json!({}));
+    assert!(lines["bands"].as_array().is_some());
+    assert!(lines["writing_position"]["at"].is_number());
+    let r_lines = tool(&reader(&path, 4), "story_lines", json!({})).0;
+    assert!(r_lines["kit_bound"]["position"].is_string());
+
+    // Draft list & discard using isolated tempdir journal.
+    let scenes = author_tool(&session, "prose_read", json!({}));
+    let first_scene = byron_studio::StudioProject::open(&path)
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .scenes[0]
+        .id
+        .clone();
+    assert!(!scenes["chunks"].as_array().unwrap().is_empty());
+    journal
+        .record(&path, &first_scene, "Unsaved crash draft", "old", 0)
+        .unwrap();
+    let dlist = author_tool(&session, "draft_list", json!({}));
+    assert_eq!(dlist["count"], json!(1));
+    assert_eq!(dlist["drafts"][0]["scene_id"], json!(first_scene));
+    let discarded = author_tool(&session, "draft_discard", json!({"scene": first_scene}));
+    assert_eq!(discarded["changed"], json!(true));
+    assert_eq!(
+        author_tool(&session, "draft_list", json!({}))["count"],
+        json!(0)
+    );
 }
