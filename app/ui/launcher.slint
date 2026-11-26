@@ -14,6 +14,8 @@ export component LauncherView inherits Rectangle {
     callback create-project(path: string, title: string, kind: string);
 
     background: Theme.color.canvas;
+    max-width: 100000px;
+    max-height: 100000px;
 
     Flickable {
         width: 100%;
@@ -61,7 +63,7 @@ export component LauncherView inherits Rectangle {
                                 letter-spacing: -0.3px;
                             }
                             Label {
-                                text: "Continuity-aware writing studio — every fact, reveal, and promise kept in order.";
+                                text: "Continuity-aware writing studio — facts, reveals, and promises in order.";
                                 font-size: 12px;
                                 color: Theme.color.text-muted;
                                 overflow: elide;

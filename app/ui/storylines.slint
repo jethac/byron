@@ -343,15 +343,24 @@ export component StoryLinesView inherits Rectangle {
                                 HorizontalLayout {
                                     spacing: 6px;
                                     cross-axis-alignment: center;
-                                    DragArea {
+                                    Rectangle {
                                         horizontal-stretch: 1;
-                                        data: MapRuntime.transfer(idea.id);
-                                        allow-move: true;
-                                        Label {
-                                            text: idea.title;
-                                            font-size: 11px;
-                                            font-weight: 500;
-                                            overflow: elide;
+                                        min-width: 0px;
+                                        height: idea-lbl.preferred-height;
+                                        clip: true;
+                                        DragArea {
+                                            width: 100%;
+                                            height: 100%;
+                                            data: MapRuntime.transfer(idea.id);
+                                            allow-move: true;
+                                            idea-lbl := Label {
+                                                x: 0px;
+                                                width: parent.width;
+                                                text: idea.title;
+                                                font-size: 11px;
+                                                font-weight: 500;
+                                                overflow: elide;
+                                            }
                                         }
                                     }
                                     Button {

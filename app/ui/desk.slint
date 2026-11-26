@@ -944,22 +944,36 @@ export component DeskView inherits Rectangle {
                                     color: Theme.color.text-muted;
                                 }
 
-                                // Expired aliases shown struck-through (B-14 step 3)
-                                if row.expired-aliases != "": Rectangle {
-                                    height: exp-lbl.preferred-height + 2px;
-                                    exp-lbl := Label {
-                                        text: "No longer: " + row.expired-aliases;
+                                // Expired aliases shown struck-through (B-14 step 3 — strike only the alias, not "No longer:")
+                                if row.expired-aliases != "": HorizontalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+                                    cross-axis-alignment: center;
+                                    Label {
+                                        text: "No longer:";
                                         font-size: 11px;
                                         color: Theme.color.text-muted;
                                         opacity: 0.72;
-                                        overflow: elide;
                                     }
                                     Rectangle {
-                                        x: 56px;
-                                        y: parent.height / 2;
-                                        width: max(0px, min(parent.width - 56px, exp-lbl.preferred-width - 56px));
-                                        height: 1px;
-                                        background: Theme.color.text-muted.with-alpha(0.6);
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        height: exp-lbl.preferred-height + 2px;
+                                        exp-lbl := Label {
+                                            width: 100%;
+                                            text: row.expired-aliases;
+                                            font-size: 11px;
+                                            color: Theme.color.text-muted;
+                                            opacity: 0.72;
+                                            overflow: elide;
+                                        }
+                                        Rectangle {
+                                            x: 0px;
+                                            y: parent.height / 2;
+                                            width: min(parent.width, exp-lbl.preferred-width);
+                                            height: 1px;
+                                            background: Theme.color.text-muted.with-alpha(0.65);
+                                        }
                                     }
                                 }
 
