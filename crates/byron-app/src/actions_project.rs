@@ -1059,6 +1059,216 @@ pub(crate) fn canon_record_alias(
     )
 }
 
+pub(crate) fn canon_delete_fact(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Deleting a fact")?;
+    let id = need(args, "id", "a fact id from canon_at")?;
+    let fact_id = byron_studio::FactId::from_string(id);
+    let exists = session
+        .project
+        .store()
+        .fact(&fact_id, &byron_core::Scope::Author)
+        .map_err(store_error)?
+        .is_some();
+    if !exists {
+        return Ok(json!({ "dry_run": dry_run, "changed": false, "id": id }));
+    }
+    if !dry_run {
+        session
+            .project
+            .delete_fact(&fact_id)
+            .map_err(|e| failed("The fact was not deleted", e))?;
+    }
+    Ok(json!({ "dry_run": dry_run, "changed": true, "id": id }))
+}
+
+pub(crate) fn canon_set_provenance(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Setting a fact's provenance")?;
+    let id = need(args, "fact", "a fact id from canon_at")?;
+    let fact_id = byron_studio::FactId::from_string(id);
+    let mut fact = session
+        .project
+        .store()
+        .fact(&fact_id, &byron_core::Scope::Author)
+        .map_err(store_error)?
+        .ok_or_else(|| {
+            ActionError::new(
+                format!("There is no fact `{id}`."),
+                "Call canon_at to list facts and use an `id` from it.",
+            )
+        })?;
+    let prov_kind = text(args, "provenance").unwrap_or("author");
+    let new_prov = match prov_kind {
+        "author" => byron_studio::Provenance::Author,
+        "imported" => {
+            let source = need(args, "source", "\"lorebook.json\"")?;
+            byron_studio::Provenance::Imported {
+                source: source.to_string(),
+            }
+        }
+        other => {
+            return Err(ActionError::new(
+                format!("`provenance` is `{other}`."),
+                "Use `author` (to mark the fact as authored) or `imported` (with `source`).",
+            ))
+        }
+    };
+    let new_confidence = match text(args, "confidence") {
+        None => fact.confidence,
+        Some("asserted") => byron_studio::Confidence::Asserted,
+        Some("proposed") => byron_studio::Confidence::Proposed,
+        Some("disputed") => byron_studio::Confidence::Disputed,
+        Some(other) => {
+            return Err(ActionError::new(
+                format!("`confidence` is `{other}`."),
+                "Use `asserted`, `proposed` or `disputed`.",
+            ))
+        }
+    };
+    let changed = fact.provenance != new_prov || fact.confidence != new_confidence;
+    fact.provenance = new_prov;
+    fact.confidence = new_confidence;
+    let wire = serde_json::to_value(byron_formats::wire::WireFact::from_model(&fact))
+        .unwrap_or(Value::Null);
+    if changed && !dry_run {
+        session
+            .project
+            .upsert_fact(fact)
+            .map_err(|e| failed("The fact provenance was not updated", e))?;
+    }
+    Ok(json!({
+        "dry_run": dry_run,
+        "changed": changed,
+        "fact": wire,
+    }))
+}
+
+pub(crate) fn alias_delete(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Deleting an alias")?;
+    let before = snapshot(session)?;
+    let target = match (text(args, "id"), text(args, "entity"), text(args, "name")) {
+        (Some(id), _, _) => before.aliases.iter().find(|a| a.id.as_str() == id).cloned(),
+        (None, Some(entity), Some(name)) => {
+            let entity_id =
+                crate::actions_checks::resolve_entity(session, &byron_core::Scope::Author, entity)?;
+            before
+                .aliases
+                .iter()
+                .find(|a| a.entity == entity_id && a.name == name)
+                .cloned()
+        }
+        _ => return Err(ActionError::new(
+            "Give either `id` or both `entity` and `name`.",
+            "Call canon_at to inspect aliases, then pass `id`, or `entity` together with `name`.",
+        )),
+    };
+    let Some(alias) = target else {
+        return Ok(json!({
+            "dry_run": dry_run,
+            "changed": false,
+            "id": text(args, "id"),
+        }));
+    };
+    if !dry_run {
+        session
+            .project
+            .delete_alias(&alias.id)
+            .map_err(|e| failed("The alias was not deleted", e))?;
+    }
+    Ok(json!({
+        "dry_run": dry_run,
+        "changed": true,
+        "id": alias.id.as_str(),
+        "entity": alias.entity.as_str(),
+        "name": alias.name,
+    }))
+}
+
+pub(crate) fn draft_list(session: &AgentSession, _: &Map<String, Value>, _: bool) -> ActionResult {
+    session.require_author("Listing recovered drafts")?;
+    let journal = session.journal()?;
+    let project_path = session.project.path();
+    let summaries = journal
+        .list(project_path)
+        .map_err(|e| failed("Drafts could not be listed", e))?;
+    let snap = snapshot(session)?;
+    let mut drafts = Vec::new();
+    for s in summaries {
+        let record = journal
+            .read(project_path, &s.scene_id)
+            .map_err(|e| failed("Draft could not be read", e))?;
+        let scene = snap.scenes.iter().find(|sc| sc.id == s.scene_id);
+        let saved_bytes = scene.map(|sc| sc.text.len()).unwrap_or(0);
+        let differs_from_saved = match (&record, scene) {
+            (Some(r), Some(sc)) => r.draft != sc.text,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        drafts.push(json!({
+            "scene_id": s.scene_id,
+            "scene_title": scene.map(|sc| sc.title.as_str()).unwrap_or(""),
+            "position": scene.map(|sc| sc.position.to_string()),
+            "updated_at": s.updated_at,
+            "draft_bytes": s.draft_bytes,
+            "saved_bytes": saved_bytes,
+            "generation": record.as_ref().map(|r| r.generation).unwrap_or(0),
+            "differs_from_saved": differs_from_saved,
+        }));
+    }
+    Ok(json!({ "count": drafts.len(), "drafts": drafts }))
+}
+
+pub(crate) fn draft_discard(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Discarding a recovered draft")?;
+    let which = need(args, "scene", "a scene id or its position such as 1.3.1")?;
+    let snap = snapshot(session)?;
+    let scene_id = snap
+        .scenes
+        .iter()
+        .find(|s| s.id == which || s.position.to_string() == which)
+        .map(|s| s.id.clone())
+        .unwrap_or_else(|| which.to_string());
+    let journal = session.journal()?;
+    let project_path = session.project.path();
+    let record = journal
+        .read(project_path, &scene_id)
+        .map_err(|e| failed("Draft could not be read", e))?;
+    let Some(record) = record else {
+        return Ok(json!({
+            "dry_run": dry_run,
+            "changed": false,
+            "scene_id": scene_id,
+        }));
+    };
+    if !dry_run {
+        journal
+            .discard(project_path, &scene_id, record.generation)
+            .map_err(|e| failed("The draft was not discarded", e))?;
+    }
+    Ok(json!({
+        "dry_run": dry_run,
+        "changed": true,
+        "scene_id": scene_id,
+        "generation": record.generation,
+        "draft_bytes": record.draft.len(),
+    }))
+}
+
 // ----------------------------------------------------- B-46 the other half
 
 pub(crate) fn archive_export(

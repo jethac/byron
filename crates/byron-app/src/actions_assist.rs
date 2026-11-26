@@ -1,26 +1,30 @@
 //! Model assistance as registry actions: ask the canon a question, have a
-//! scene critiqued, and extract facts from a scene to accept one by one.
+//! scene critiqued, extract facts from a scene to accept one by one, continue
+//! a scene into scratch, and rewrite a selection into scratch.
 //! Registered in [`crate::actions`].
 //!
 //! Rules (TDD §7, PRD "provider assistance"):
-//! - **What is sent is seen first.** A dry run returns the itemised context,
-//!   the exact messages, the provider, endpoint, model and budget, and an
-//!   `approval` token. A send must quote that token. If anything under the
-//!   request has moved since the preview (the scene, the canon, the
-//!   settings), the token no longer matches and nothing is sent.
+//! - **What is sent is seen first.** A dry run returns the itemised context
+//!   (each item with an `id` and `removable` flag, supporting per-item
+//!   exclusion via `exclude_items` — B-38), the exact messages, the provider,
+//!   endpoint, model and budget, and an `approval` token. A send must quote
+//!   that token. If anything under the request has moved since the preview
+//!   (the scene, the canon, the settings, or `exclude_items`), the token no
+//!   longer matches and nothing is sent.
 //! - **The context is the session's.** It is built with the session's own
 //!   scope, from the same scope-checked queries the leak tests cover. A
 //!   reader or translator session's request never holds what that scope
 //!   cannot see: no later facts, no unrevealed names, no author's notes or
-//!   citations, no continuity findings.
-//! - **Nothing reaches the manuscript.** A response is returned, not
-//!   written. The author may keep it in the notebook (`assist_keep`) or
-//!   accept an extracted fact (`assist_accept`), which is recorded as
-//!   `proposed` with the model as its provenance.
+//!   citations, no continuity findings, no plan summaries, no voice system
+//!   prompts.
+//! - **Nothing reaches the manuscript.** A response is returned as scratch
+//!   only, never written into any scene. The author may keep it in the
+//!   notebook (`assist_keep`) or accept an extracted fact (`assist_accept`),
+//!   which is recorded as `proposed` with the model as its provenance.
 //! - **No call without canon.** An ask with no established facts at the
 //!   position answers "not established" without calling a model.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
 use byron_core::Scope;
@@ -48,12 +52,55 @@ const ASK_SYSTEM: &str = "You answer questions about the author's series using o
 const CRITIQUE_SYSTEM: &str = "You are a candid fiction critique assistant. Comment only on the material provided; do not invent scenes or canon.";
 const EXTRACT_SYSTEM: &str =
     "You extract structured canon facts from fiction prose. Respond with the requested JSON and nothing else.";
+const CONTINUE_SYSTEM: &str = "You are a fiction drafting assistant. Continue the scene seamlessly in the same voice and point of view using only the canon, plan, and voice details provided. Do not invent facts that contradict the canon or reveal anything not in the provided context. Return only the proposed continuation prose.";
+const REWRITE_SYSTEM: &str = "You are a fiction revision assistant. Rewrite only the selected passage according to the author's instruction, staying strictly faithful to the provided canon, names in effect, and surrounding scene context. Return only the proposed rewritten passage.";
 
-/// One item of what a request carries, for the itemised preview.
+/// One item of what a request carries, for the itemised preview (B-38).
 struct Item {
+    id: String,
     kind: &'static str,
     label: String,
     text: String,
+    removable: bool,
+}
+
+/// Parse `exclude_items` (comma-separated item ids) and apply exclusions.
+/// Refuses excluding an item marked `removable: false` so required anchor
+/// inputs (e.g. the question or the selected passage) cannot be silently dropped.
+fn apply_exclusions(
+    args: &Map<String, Value>,
+    items: Vec<Item>,
+) -> Result<(Vec<Item>, Vec<String>), ActionError> {
+    let excluded_set: BTreeSet<String> = text(args, "exclude_items")
+        .map(|s| {
+            s.split(',')
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if excluded_set.is_empty() {
+        return Ok((items, Vec::new()));
+    }
+    for item in &items {
+        if excluded_set.contains(&item.id) && !item.removable {
+            return Err(ActionError::new(
+                format!("Preview item `{}` cannot be removed.", item.id),
+                "Only context items marked `removable: true` can be excluded via `exclude_items`.",
+            ));
+        }
+    }
+    let mut kept = Vec::with_capacity(items.len());
+    let mut actually_excluded = Vec::new();
+    for item in items {
+        if excluded_set.contains(&item.id) {
+            actually_excluded.push(item.id);
+        } else {
+            kept.push(item);
+        }
+    }
+    Ok((kept, actually_excluded))
 }
 
 /// A request built and ready to send, or to show.
@@ -61,6 +108,7 @@ struct Prepared {
     operation: ProviderOperation,
     origin: RequestOrigin,
     items: Vec<Item>,
+    excluded: Vec<String>,
     messages: Vec<Message>,
     provider: String,
     endpoint: String,
@@ -72,7 +120,8 @@ struct Prepared {
 
 impl Prepared {
     /// A token over everything the author approves: what is sent, to whom,
-    /// with which settings, from which project and scene.
+    /// with which settings, from which project and scene, and which items
+    /// were excluded.
     fn approval(&self) -> String {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         let mut feed = |bytes: &[u8]| {
@@ -95,6 +144,9 @@ impl Prepared {
         feed(&self.revision.to_le_bytes());
         feed(self.origin.scene_id.as_deref().unwrap_or("").as_bytes());
         feed(self.origin.scene_text.as_deref().unwrap_or("").as_bytes());
+        for ex in &self.excluded {
+            feed(ex.as_bytes());
+        }
         for message in &self.messages {
             feed(message.role.as_bytes());
             feed(message.content.as_bytes());
@@ -115,9 +167,12 @@ impl Prepared {
             "model": self.model,
             "budget_tokens": self.budget,
             "temperature": self.temperature,
+            "excluded_items": self.excluded,
             "items": self.items.iter().map(|item| json!({
+                "id": item.id,
                 "kind": item.kind,
                 "label": item.label,
+                "removable": item.removable,
                 "characters": item.text.chars().count(),
                 "text": item.text,
             })).collect::<Vec<_>>(),
@@ -135,6 +190,8 @@ fn operation_word(operation: ProviderOperation) -> &'static str {
         ProviderOperation::Ask => "ask",
         ProviderOperation::Critique => "critique",
         ProviderOperation::Extract => "extract",
+        ProviderOperation::Continue => "continue",
+        ProviderOperation::Rewrite => "rewrite",
     }
 }
 
@@ -143,6 +200,7 @@ fn role_word(operation: ProviderOperation) -> &'static str {
         ProviderOperation::Ask => "ask",
         ProviderOperation::Critique => "critic",
         ProviderOperation::Extract => "extractor",
+        ProviderOperation::Continue | ProviderOperation::Rewrite => "drafter",
     }
 }
 
@@ -162,6 +220,7 @@ fn prepare(
     operation: ProviderOperation,
     origin: RequestOrigin,
     items: Vec<Item>,
+    excluded: Vec<String>,
     system: &str,
     user: String,
 ) -> Result<Prepared, ActionError> {
@@ -171,6 +230,7 @@ fn prepare(
         ProviderOperation::Ask => byron_providers::Role::Ask,
         ProviderOperation::Critique => byron_providers::Role::Critic,
         ProviderOperation::Extract => byron_providers::Role::Extractor,
+        ProviderOperation::Continue | ProviderOperation::Rewrite => byron_providers::Role::Drafter,
     };
     let binding = view.settings.bindings.get(&role).ok_or_else(|| {
         ActionError::new(
@@ -199,6 +259,7 @@ fn prepare(
         operation,
         origin,
         items,
+        excluded,
         messages: vec![
             Message {
                 role: "system".into(),
@@ -263,7 +324,7 @@ fn preview_or_send(
         }
         Some(given) if given != approval => {
             return Err(ActionError::new(
-                "What would be sent is not what was previewed: the scene, the canon or the model settings changed since.",
+                "What would be sent is not what was previewed: the scene, the canon, the excluded items or the model settings changed since.",
                 "Preview again with `dry_run`, check it, and send with the new `approval`.",
             ));
         }
@@ -353,12 +414,7 @@ pub(crate) fn assist_ask(
     })?;
     let at = position("at", at_text)?;
     session.require_within_bound(at, "at")?;
-    // The same view canon_at gives this session at that point: scoped,
-    // leak-tested, and without the author's citations for other scopes.
     let canon = crate::actions::call(session, "canon_at", &json!({ "upto": at.to_string() }))?;
-    // canon_at narrowed to a point names entities as a reader there knows
-    // them. The author knows who everyone is; facts stay limited to what is
-    // revealed by then either way.
     let names: HashMap<String, String> = if session.scope().is_author() {
         author_names(session)?
     } else {
@@ -382,8 +438,6 @@ pub(crate) fn assist_ask(
         .take(MAX_FACTS)
         .collect();
     if facts.is_empty() {
-        // Nothing established: a model could only answer from its own
-        // knowledge, so it is not asked.
         return Ok(json!({
             "dry_run": dry_run,
             "changed": false,
@@ -393,17 +447,18 @@ pub(crate) fn assist_ask(
             "evidence": [],
         }));
     }
-    let mut items: Vec<Item> = facts
+    let mut raw_items: Vec<Item> = facts
         .iter()
         .enumerate()
-        .map(|(index, fact)| Item {
-            kind: "fact",
-            label: format!(
-                "Fact {} ({})",
-                index + 1,
-                fact["id"].as_str().unwrap_or_default()
-            ),
-            text: fact_line(fact, &names),
+        .map(|(index, fact)| {
+            let fid = fact["id"].as_str().unwrap_or_default();
+            Item {
+                id: format!("fact:{fid}"),
+                kind: "fact",
+                label: format!("Fact {} ({fid})", index + 1),
+                text: fact_line(fact, &names),
+                removable: true,
+            }
         })
         .collect();
     let in_effect: Vec<String> = canon["aliases"]
@@ -423,20 +478,35 @@ pub(crate) fn assist_ask(
         })
         .collect();
     if !in_effect.is_empty() {
-        items.push(Item {
+        raw_items.push(Item {
+            id: "names".into(),
             kind: "names",
             label: "Names in effect".into(),
             text: in_effect.join("; "),
+            removable: true,
         });
     }
-    items.push(Item {
+    raw_items.push(Item {
+        id: "question".into(),
         kind: "question",
         label: "Question".into(),
         text: question.to_string(),
+        removable: false,
     });
-    let fact_lines: Vec<String> = items
+    let (items, excluded) = apply_exclusions(args, raw_items)?;
+    let fact_items: Vec<&Item> = items.iter().filter(|i| i.kind == "fact").collect();
+    if fact_items.is_empty() {
+        return Ok(json!({
+            "dry_run": dry_run,
+            "changed": false,
+            "sent": false,
+            "established": false,
+            "text": format!("Not established: no canon fact remained in context at {at}."),
+            "evidence": [],
+        }));
+    }
+    let fact_lines: Vec<String> = fact_items
         .iter()
-        .filter(|i| i.kind == "fact")
         .enumerate()
         .map(|(index, item)| format!("{}. {}", index + 1, item.text))
         .collect();
@@ -444,10 +514,10 @@ pub(crate) fn assist_ask(
         "Established canon facts at position {at}:\n{}",
         fact_lines.join("\n")
     );
-    if !in_effect.is_empty() {
+    if let Some(names_item) = items.iter().find(|i| i.kind == "names") {
         user.push_str(&format!(
             "\n\nNames in effect at this position: {}.",
-            in_effect.join("; ")
+            names_item.text
         ));
     }
     user.push_str(&format!("\n\nQuestion: {question}"));
@@ -456,12 +526,16 @@ pub(crate) fn assist_ask(
         scene_id: None,
         scene_text: None,
     };
-    let evidence: Vec<Value> = facts.iter().map(|f| f["id"].clone()).collect();
+    let evidence: Vec<Value> = fact_items
+        .iter()
+        .map(|i| json!(i.id.trim_start_matches("fact:")))
+        .collect();
     let prepared = prepare(
         session,
         ProviderOperation::Ask,
         origin,
         items,
+        excluded,
         ASK_SYSTEM,
         user,
     )?;
@@ -524,7 +598,8 @@ pub(crate) fn assist_critique(
         ));
     }
     let (body, cut) = truncated(&scene.text);
-    let mut items = vec![Item {
+    let mut raw_items = vec![Item {
+        id: format!("scene:{}", scene.id),
         kind: "scene",
         label: format!(
             "Saved text of \u{201c}{}\u{201d} at {}{}",
@@ -533,6 +608,7 @@ pub(crate) fn assist_critique(
             if cut { ", truncated" } else { "" }
         ),
         text: body.clone(),
+        removable: false,
     }];
     // Continuity findings are the author's working notes.
     let mut findings = Vec::new();
@@ -550,22 +626,29 @@ pub(crate) fn assist_critique(
         }
         findings.truncate(20);
         if !findings.is_empty() {
-            items.push(Item {
+            raw_items.push(Item {
+                id: "findings".into(),
                 kind: "findings",
                 label: format!("{} continuity finding(s) for this scene", findings.len()),
                 text: findings.join("\n"),
+                removable: true,
             });
         }
     }
+    let (items, excluded) = apply_exclusions(args, raw_items)?;
+    let findings_text = items
+        .iter()
+        .find(|i| i.kind == "findings")
+        .map(|i| {
+            format!(
+                "\nExisting continuity findings for this scene:\n{}\n",
+                i.text
+            )
+        })
+        .unwrap_or_else(|| "\nNo existing findings for this scene.\n".to_string());
     let user = format!(
-        "Scene \u{201c}{}\u{201d} at position {} (the saved text):\n{body}\n{}\nCritique this scene: continuity with the established canon, pacing, clarity, and anything a reader would trip over. Be specific and concise.",
-        scene.title,
-        scene.position,
-        if findings.is_empty() {
-            "\nNo existing findings for this scene.\n".to_string()
-        } else {
-            format!("\nExisting continuity findings for this scene:\n{}\n", findings.join("\n"))
-        }
+        "Scene \u{201c}{}\u{201d} at position {} (the saved text):\n{body}\n{findings_text}\nCritique this scene: continuity with the established canon, pacing, clarity, and anything a reader would trip over. Be specific and concise.",
+        scene.title, scene.position,
     );
     let origin = RequestOrigin {
         project_path: session.project.path().to_string_lossy().into_owned(),
@@ -577,11 +660,321 @@ pub(crate) fn assist_critique(
         ProviderOperation::Critique,
         origin,
         items,
+        excluded,
         CRITIQUE_SYSTEM,
         user,
     )?;
     let mut out = preview_or_send(session, args, dry_run, prepared)?;
     out["scene"] = json!({"id": scene.id.as_str(), "title": scene.title, "position": scene.position.to_string()});
+    Ok(out)
+}
+
+// ------------------------------------------------ continue & rewrite (B-39)
+
+/// Assemble strictly scoped context items for drafting (continue / rewrite)
+/// at `at`: covering plan nodes, revealed canon facts, active aliases, and
+/// active voice phases. Never includes anything past the session's scope.
+fn scoped_drafter_context(
+    session: &AgentSession,
+    at: Position,
+    scene_text: &str,
+) -> Result<Vec<Item>, ActionError> {
+    let mut items = Vec::new();
+    let author = session.scope().is_author();
+
+    // 1. Covering plan nodes (scoped via plan_context).
+    let plan = crate::actions::call(session, "plan_context", &json!({ "at": at.to_string() }))?;
+    if let Some(nodes) = plan["nodes"].as_array() {
+        for n in nodes {
+            let nid = n["id"].as_str().unwrap_or_default();
+            let label = n["label"].as_str().unwrap_or_default();
+            let text_body = if author {
+                let summary = n["summary"].as_str().unwrap_or_default();
+                let syn = n["synopsis"].as_str().unwrap_or_default();
+                if !summary.is_empty() {
+                    summary.to_string()
+                } else {
+                    syn.to_string()
+                }
+            } else {
+                n["synopsis"].as_str().unwrap_or_default().to_string()
+            };
+            if !text_body.is_empty() {
+                items.push(Item {
+                    id: format!("plan:{nid}"),
+                    kind: "plan",
+                    label: format!("Plan: {label}"),
+                    text: text_body,
+                    removable: true,
+                });
+            }
+        }
+    }
+
+    // 2. Scoped canon facts & active aliases at `at`.
+    let canon = crate::actions::call(session, "canon_at", &json!({ "upto": at.to_string() }))?;
+    let names: HashMap<String, String> = if author {
+        author_names(session)?
+    } else {
+        canon["entities"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|e| {
+                (
+                    e["id"].as_str().unwrap_or_default().to_string(),
+                    e["name"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect()
+    };
+    let facts: Vec<&Value> = canon["facts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["confidence"] != "proposed")
+        .take(50)
+        .collect();
+    for fact in facts {
+        let fid = fact["id"].as_str().unwrap_or_default();
+        items.push(Item {
+            id: format!("fact:{fid}"),
+            kind: "fact",
+            label: format!("Canon fact ({fid})"),
+            text: fact_line(fact, &names),
+            removable: true,
+        });
+    }
+    let in_effect: Vec<String> = canon["aliases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|a| {
+            let entity = a["entity"].as_str().unwrap_or_default();
+            format!(
+                "{} is known as \u{201c}{}\u{201d}",
+                names
+                    .get(entity)
+                    .cloned()
+                    .unwrap_or_else(|| entity.to_string()),
+                a["name"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    if !in_effect.is_empty() {
+        items.push(Item {
+            id: "names".into(),
+            kind: "names",
+            label: "Names in effect".into(),
+            text: in_effect.join("; "),
+            removable: true,
+        });
+    }
+
+    // 3. Active voice phases for entities visible at `at` and mentioned in the scene.
+    let phases = crate::actions::call(session, "voice_phase_list", &json!({}))?;
+    if let Some(list) = phases["phases"].as_array() {
+        for p in list {
+            let from_ok = p["from"]
+                .as_str()
+                .and_then(|s| Position::parse(s).ok())
+                .is_some_and(|from| from <= at);
+            let until_ok = p["until"]
+                .as_str()
+                .and_then(|s| Position::parse(s).ok())
+                .is_none_or(|until| at < until);
+            if !from_ok || !until_ok {
+                continue;
+            }
+            let ename = p["entity_name"].as_str().unwrap_or_default();
+            if !ename.is_empty() && !scene_text.contains(ename) {
+                continue;
+            }
+            let pid = p["id"].as_str().unwrap_or_default();
+            let label = p["label"].as_str().unwrap_or_default();
+            let mut parts = Vec::new();
+            for field in ["description", "personality", "scenario", "mes_example"] {
+                if let Some(v) = p["card"][field].as_str().filter(|s| !s.trim().is_empty()) {
+                    parts.push(format!("{field}: {v}"));
+                }
+            }
+            if author {
+                if let Some(v) = p["card"]["system_prompt"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    parts.push(format!("direction: {v}"));
+                }
+            }
+            if !parts.is_empty() {
+                items.push(Item {
+                    id: format!("voice:{pid}"),
+                    kind: "voice",
+                    label: format!("Voice: {} ({label})", ename),
+                    text: parts.join("\n"),
+                    removable: true,
+                });
+            }
+        }
+    }
+
+    Ok(items)
+}
+
+pub(crate) fn assist_continue(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    let scene = scene_in_scope(session, args)?;
+    let (body, cut) = truncated(&scene.text);
+    let mut raw_items = vec![Item {
+        id: format!("scene:{}", scene.id),
+        kind: "scene",
+        label: format!(
+            "Saved text of \u{201c}{}\u{201d} at {}{}",
+            scene.title,
+            scene.position,
+            if cut { ", truncated" } else { "" }
+        ),
+        text: body.clone(),
+        removable: false,
+    }];
+    raw_items.extend(scoped_drafter_context(
+        session,
+        scene.position,
+        &scene.text,
+    )?);
+    if let Some(instruction) = text(args, "instruction") {
+        raw_items.push(Item {
+            id: "instruction".into(),
+            kind: "instruction",
+            label: "Author instruction".into(),
+            text: instruction.to_string(),
+            removable: true,
+        });
+    }
+    let (items, excluded) = apply_exclusions(args, raw_items)?;
+    let mut user = format!(
+        "Scene \u{201c}{}\u{201d} at position {} (the saved text so far):\n{}\n",
+        scene.title, scene.position, body
+    );
+    for item in items.iter().filter(|i| i.kind != "scene") {
+        user.push_str(&format!(
+            "\n[{} — {}]\n{}\n",
+            item.kind, item.label, item.text
+        ));
+    }
+    user.push_str("\nContinue this scene into a scratch draft. Do not repeat the text above.");
+    let origin = RequestOrigin {
+        project_path: session.project.path().to_string_lossy().into_owned(),
+        scene_id: Some(scene.id.as_str().to_string()),
+        scene_text: Some(scene.text.clone()),
+    };
+    let prepared = prepare(
+        session,
+        ProviderOperation::Continue,
+        origin,
+        items,
+        excluded,
+        CONTINUE_SYSTEM,
+        user,
+    )?;
+    let mut out = preview_or_send(session, args, dry_run, prepared)?;
+    out["scene"] = json!({"id": scene.id.as_str(), "title": scene.title, "position": scene.position.to_string()});
+    out["scratch_only"] = json!(true);
+    Ok(out)
+}
+
+pub(crate) fn assist_rewrite(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    let scene = scene_in_scope(session, args)?;
+    let selection = text(args, "selection").ok_or_else(|| {
+        ActionError::new(
+            "`selection` is required.",
+            "Give the exact passage from the scene's saved text to rewrite.",
+        )
+    })?;
+    if !scene.text.contains(selection) {
+        return Err(ActionError::new(
+            format!("The saved text of `{}` does not contain that selection.", scene.title),
+            "Save the scene first or pass an exact passage from its saved text. Only saved text is ever sent.",
+        ));
+    }
+    let instruction = text(args, "instruction").ok_or_else(|| {
+        ActionError::new(
+            "`instruction` is required.",
+            "Say how to rewrite the selection, for example \"tighten the dialogue and raise the tension\".",
+        )
+    })?;
+    let (body, cut) = truncated(&scene.text);
+    let mut raw_items = vec![
+        Item {
+            id: "selection".into(),
+            kind: "selection",
+            label: "Selected passage to rewrite".into(),
+            text: selection.to_string(),
+            removable: false,
+        },
+        Item {
+            id: "instruction".into(),
+            kind: "instruction",
+            label: "Rewrite instruction".into(),
+            text: instruction.to_string(),
+            removable: false,
+        },
+        Item {
+            id: format!("scene:{}", scene.id),
+            kind: "scene",
+            label: format!(
+                "Surrounding scene \u{201c}{}\u{201d} at {}{}",
+                scene.title,
+                scene.position,
+                if cut { ", truncated" } else { "" }
+            ),
+            text: body,
+            removable: true,
+        },
+    ];
+    raw_items.extend(scoped_drafter_context(
+        session,
+        scene.position,
+        &scene.text,
+    )?);
+    let (items, excluded) = apply_exclusions(args, raw_items)?;
+    let mut user =
+        format!("Selected passage to rewrite:\n{selection}\n\nInstruction: {instruction}\n");
+    for item in items
+        .iter()
+        .filter(|i| i.kind != "selection" && i.kind != "instruction")
+    {
+        user.push_str(&format!(
+            "\n[{} — {}]\n{}\n",
+            item.kind, item.label, item.text
+        ));
+    }
+    user.push_str("\nReturn only the rewritten passage as scratch text.");
+    let origin = RequestOrigin {
+        project_path: session.project.path().to_string_lossy().into_owned(),
+        scene_id: Some(scene.id.as_str().to_string()),
+        scene_text: Some(scene.text.clone()),
+    };
+    let prepared = prepare(
+        session,
+        ProviderOperation::Rewrite,
+        origin,
+        items,
+        excluded,
+        REWRITE_SYSTEM,
+        user,
+    )?;
+    let mut out = preview_or_send(session, args, dry_run, prepared)?;
+    out["scene"] = json!({"id": scene.id.as_str(), "title": scene.title, "position": scene.position.to_string()});
+    out["original"] = json!(selection);
+    out["scratch_only"] = json!(true);
     Ok(out)
 }
 
@@ -665,8 +1058,9 @@ pub(crate) fn assist_extract(
             )
         })
         .collect();
-    let items = vec![
+    let raw_items = vec![
         Item {
+            id: format!("scene:{}", scene.id),
             kind: "scene",
             label: format!(
                 "Saved text of \u{201c}{}\u{201d} at {}{}",
@@ -675,22 +1069,31 @@ pub(crate) fn assist_extract(
                 if cut { ", truncated" } else { "" }
             ),
             text: body.clone(),
+            removable: false,
         },
         Item {
+            id: "entities".into(),
             kind: "entities",
             label: format!("{} known entities", entity_lines.len()),
             text: entity_lines.join("\n"),
+            removable: true,
         },
     ];
+    let (items, excluded) = apply_exclusions(args, raw_items)?;
+    let entities_text = items
+        .iter()
+        .find(|i| i.kind == "entities")
+        .map(|i| {
+            if i.text.is_empty() {
+                "(none registered yet)".to_string()
+            } else {
+                i.text.clone()
+            }
+        })
+        .unwrap_or_else(|| "(omitted by author)".to_string());
     let user = format!(
-        "Scene \u{201c}{}\u{201d} at position {} (the saved text):\n{body}\n\nKnown entities:\n{}\n\nExtract canon facts asserted by this scene. Respond with JSON only:\n{{\"facts\": [{{\"subject\": \"<entity id>\", \"predicate\": \"<present-tense verb phrase>\", \"object\": {{\"literal\": \"<text>\"}} | {{\"entity\": \"<entity id>\"}}, \"true_from\": \"<book.chapter.scene>\", \"revealed_at\": \"<book.chapter.scene>\"}}]}}\nUse only entity ids from the list for subjects and entity objects. Omit facts that are not clearly asserted by the scene.",
-        scene.title,
-        scene.position,
-        if entity_lines.is_empty() {
-            "(none registered yet)".to_string()
-        } else {
-            entity_lines.join("\n")
-        }
+        "Scene \u{201c}{}\u{201d} at position {} (the saved text):\n{body}\n\nKnown entities:\n{entities_text}\n\nExtract canon facts asserted by this scene. Respond with JSON only:\n{{\"facts\": [{{\"subject\": \"<entity id>\", \"predicate\": \"<present-tense verb phrase>\", \"object\": {{\"literal\": \"<text>\"}} | {{\"entity\": \"<entity id>\"}}, \"true_from\": \"<book.chapter.scene>\", \"revealed_at\": \"<book.chapter.scene>\"}}]}}\nUse only entity ids from the list for subjects and entity objects. Omit facts that are not clearly asserted by the scene.",
+        scene.title, scene.position,
     );
     let origin = RequestOrigin {
         project_path: session.project.path().to_string_lossy().into_owned(),
@@ -702,6 +1105,7 @@ pub(crate) fn assist_extract(
         ProviderOperation::Extract,
         origin,
         items,
+        excluded,
         EXTRACT_SYSTEM,
         user,
     )?;
@@ -765,7 +1169,7 @@ pub(crate) fn assist_accept(
     if operation != ProviderOperation::Extract {
         return Err(ActionError::new(
             "Only an extraction's suggestions can be accepted into canon.",
-            "Use assist_keep to keep an answer or a critique in the notebook.",
+            "Use assist_keep to keep an answer, critique, or draft scratch in the notebook.",
         ));
     }
     let index = args.get("index").and_then(Value::as_u64).ok_or_else(|| {

@@ -377,3 +377,135 @@ pub(crate) fn marker_reject(
     }
     Ok(json!({ "dry_run": dry_run, "changed": true, "proposal": id }))
 }
+
+pub(crate) fn marker_waiting_all(
+    session: &AgentSession,
+    _: &Map<String, Value>,
+    _: bool,
+) -> ActionResult {
+    if !session.scope().is_author() {
+        // Waiting markers are the author's reattachment queue; non-Author
+        // sessions receive an empty list, matching note_list and marker_list.
+        return Ok(json!({ "waiting": [], "count": 0 }));
+    }
+    let snapshot = session.project.snapshot().map_err(store_error)?;
+    let waiting: Vec<Value> = snapshot
+        .proposals
+        .iter()
+        .filter(|p| p.kind == "marker_reanchor")
+        .map(|p| {
+            let scene_id = p.payload["scene_id"].as_str().unwrap_or_default();
+            let scene = snapshot.scenes.iter().find(|s| s.id == scene_id);
+            json!({
+                "proposal": p.id,
+                "scene": scene_id,
+                "scene_title": scene.map(|s| s.title.as_str()).unwrap_or(""),
+                "scene_position": scene.map(|s| s.position.to_string()),
+                "kind": p.payload["marker"]["kind"],
+                "was_on": p.payload["selected_text"],
+                "note": p.payload["marker"]["note"],
+                "thread": p.payload["marker"]["thread"],
+                "fact": p.payload["marker"]["fact"],
+            })
+        })
+        .collect();
+    let count = waiting.len();
+    Ok(json!({ "waiting": waiting, "count": count }))
+}
+
+pub(crate) fn marker_edit(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Editing a marker")?;
+    let id = need(args, "id", "a marker id from marker_list")?;
+    let marker_id = byron_studio::MarkerId::from_string(id);
+    let mut marker = session
+        .project
+        .store()
+        .marker(&marker_id)
+        .map_err(store_error)?
+        .ok_or_else(|| {
+            ActionError::new(
+                format!("There is no marker `{id}`."),
+                "Call marker_list to see the markers and use an `id` from it.",
+            )
+        })?;
+    let before = serde_json::to_value(&marker).ok();
+    let given = |name: &str| args.get(name).and_then(Value::as_str).map(str::trim);
+    if let Some(kind) = text(args, "kind") {
+        marker.kind = kind_of(kind)?;
+    }
+    if let Some(note) = args.get("note").and_then(Value::as_str) {
+        marker.note = note.to_string();
+    }
+    if let Some(thread) = given("thread") {
+        marker.thread = if thread.is_empty() {
+            None
+        } else {
+            Some(byron_studio::ThreadId::from_string(thread))
+        };
+    }
+    if let Some(fact) = given("fact") {
+        marker.fact = if fact.is_empty() {
+            None
+        } else {
+            Some(byron_studio::FactId::from_string(fact))
+        };
+    }
+    if let Some(vis) = text(args, "note_visibility") {
+        marker.note_visibility = byron_core::scope::visibility_from_str(vis).ok_or_else(|| {
+            ActionError::new(
+                format!("`note_visibility` is `{vis}`."),
+                "Use `author`, `translator` or `reader`.",
+            )
+        })?;
+    }
+    let changed = serde_json::to_value(&marker).ok() != before;
+    if changed && !dry_run {
+        session
+            .project
+            .upsert_marker(marker.clone())
+            .map_err(|e| refused("The marker was not updated", e))?;
+    }
+    Ok(json!({
+        "dry_run": dry_run,
+        "changed": changed,
+        "marker": {
+            "id": marker.id.as_str(),
+            "kind": kind_name(marker.kind),
+            "position": marker.position.to_string(),
+            "note": marker.note,
+            "note_visibility": byron_core::scope::visibility_str(marker.note_visibility),
+            "thread": marker.thread.as_ref().map(|t| t.as_str()),
+            "fact": marker.fact.as_ref().map(|f| f.as_str()),
+        }
+    }))
+}
+
+pub(crate) fn marker_delete(
+    session: &AgentSession,
+    args: &Map<String, Value>,
+    dry_run: bool,
+) -> ActionResult {
+    session.require_author("Deleting a marker")?;
+    let id = need(args, "id", "a marker id from marker_list")?;
+    let marker_id = byron_studio::MarkerId::from_string(id);
+    let exists = session
+        .project
+        .store()
+        .marker(&marker_id)
+        .map_err(store_error)?
+        .is_some();
+    if !exists {
+        return Ok(json!({ "dry_run": dry_run, "changed": false, "id": id }));
+    }
+    if !dry_run {
+        session
+            .project
+            .delete_marker(&marker_id)
+            .map_err(|e| refused("The marker was not deleted", e))?;
+    }
+    Ok(json!({ "dry_run": dry_run, "changed": true, "id": id }))
+}

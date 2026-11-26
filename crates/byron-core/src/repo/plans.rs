@@ -167,6 +167,55 @@ impl Store {
         Ok(())
     }
 
+    /// Delete a plan node. Refuses if the node has children unless `cascade` is
+    /// true, in which case its subtree is deleted atomically.
+    pub fn delete_node(&self, id: &NodeId, cascade: bool) -> Result<bool> {
+        if self.node(id)?.is_none() {
+            return Ok(false);
+        }
+        let children = self.nodes(&Scope::Author, Some(id))?;
+        if !children.is_empty() && !cascade {
+            return Err(Error::Invariant(format!(
+                "plan node {id} still has {} child node(s); delete or reparent them first, or pass cascade",
+                children.len()
+            )));
+        }
+        self.atomic(|s| {
+            fn remove_subtree(store: &Store, node_id: &NodeId) -> Result<()> {
+                for child in store.nodes(&Scope::Author, Some(node_id))? {
+                    remove_subtree(store, &child.id)?;
+                }
+                store
+                    .conn
+                    .execute("DELETE FROM plan_nodes WHERE id = ?", [node_id.as_str()])?;
+                Ok(())
+            }
+            remove_subtree(s, id)
+        })?;
+        Ok(true)
+    }
+
+    /// Assign sequential `ord` values (0, 1, 2, …) to siblings sharing `parent`.
+    pub fn reorder_siblings(&self, parent: Option<&NodeId>, ordered_ids: &[NodeId]) -> Result<()> {
+        self.atomic(|s| {
+            for (idx, id) in ordered_ids.iter().enumerate() {
+                let node = s
+                    .node(id)?
+                    .ok_or_else(|| Error::NotFound(format!("plan node {id}")))?;
+                if node.parent.as_ref() != parent {
+                    return Err(Error::Invariant(format!(
+                        "plan node {id} does not belong to the requested parent"
+                    )));
+                }
+                s.conn.execute(
+                    "UPDATE plan_nodes SET ord = ?1 WHERE id = ?2",
+                    rusqlite::params![idx as i64, id.as_str()],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn node(&self, id: &NodeId) -> Result<Option<PlanNode>> {
         let mut st = self.conn.prepare(
             "SELECT id, parent, label, span_from, span_from_sort, span_until, span_until_sort,

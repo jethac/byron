@@ -82,25 +82,70 @@ pub(crate) fn story_lines(session: &AgentSession, _: &Map<String, Value>, _: boo
         })
         .collect();
     let last = chapters.len().saturating_sub(1) as f64;
+    let writing_position = chunks.last().and_then(|c| {
+        column(c.position.book, c.position.chapter).map(|at| {
+            json!({
+                "position": c.position.to_string(),
+                "chapter": format!("{}.{}", c.position.book, c.position.chapter),
+                "at": at,
+            })
+        })
+    });
+    let kit_bound = bound.map(|b| {
+        let at = column(b.book, b.chapter).unwrap_or(last);
+        json!({
+            "position": b.to_string(),
+            "chapter": format!("{}.{}", b.book, b.chapter),
+            "at": at,
+        })
+    });
+    // Top-level plan bands (e.g. Acts / Books) for ThreadMap shading.
+    // Non-Author sessions see only nodes within scope (never summaries/links).
+    let band_nodes = if author {
+        nodes.clone()
+    } else {
+        store.nodes(&scope, None).map_err(store_error)?
+    };
+    let bands: Vec<Value> = band_nodes
+        .iter()
+        .filter(|n| n.parent.is_none())
+        .filter_map(|n| {
+            let from = column(n.span.0.book, n.span.0.chapter)?;
+            let to = n
+                .span
+                .1
+                .and_then(|u| column(u.book, u.chapter))
+                .unwrap_or(last);
+            Some(json!({
+                "id": n.id.as_str(),
+                "label": n.label,
+                "from": from,
+                "to": to.max(from),
+            }))
+        })
+        .collect();
 
     // What the check says is overdue, for the author.
-    let overdue: BTreeSet<String> = if author {
-        byron_core::checker::check(store, &Scope::Author)
-            .map_err(store_error)?
-            .iter()
-            .filter(|f| {
-                f.rule == byron_core::checker::RULE_OVERDUE_PAYOFF
-                    || f.rule == byron_core::checker::RULE_DROPPED_THREAD
-            })
-            .flat_map(|f| f.evidence.iter())
-            .filter_map(|e| match e {
-                EvidenceRef::Thread(id) => Some(id.as_str().to_string()),
-                _ => None,
-            })
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
+    let mut overdue_warnings: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut overdue: BTreeSet<String> = BTreeSet::new();
+    if author {
+        for f in byron_core::checker::check(store, &Scope::Author).map_err(store_error)? {
+            if f.rule == byron_core::checker::RULE_OVERDUE_PAYOFF
+                || f.rule == byron_core::checker::RULE_DROPPED_THREAD
+            {
+                for e in &f.evidence {
+                    if let EvidenceRef::Thread(id) = e {
+                        let key = id.as_str().to_string();
+                        overdue.insert(key.clone());
+                        overdue_warnings
+                            .entry(key)
+                            .or_default()
+                            .push(f.message.clone());
+                    }
+                }
+            }
+        }
+    }
 
     let markers = store.markers(&scope, None).map_err(store_error)?;
     let scenes = session.project.snapshot().map_err(store_error)?.scenes;
@@ -128,12 +173,20 @@ pub(crate) fn story_lines(session: &AgentSession, _: &Map<String, Value>, _: boo
             _ if overdue.contains(t.id.as_str()) => "overdue",
             _ => "open",
         };
-        rows.push(json!({
+        let mut row = json!({
             "id": t.id.as_str(),
             "title": t.title,
             "status": state,
             "load_bearing": t.load_bearing,
-        }));
+        });
+        if author {
+            row["notes"] = json!(t.notes);
+            row["overdue_warnings"] = json!(overdue_warnings
+                .get(t.id.as_str())
+                .cloned()
+                .unwrap_or_default());
+        }
+        rows.push(row);
         beats.push(json!({
             "id": format!("{}:raised", t.id.as_str()),
             "thread": i, "at": from, "kind": "raised", "planned": false, "scene": scene_at(&opened),
@@ -194,8 +247,20 @@ pub(crate) fn story_lines(session: &AgentSession, _: &Map<String, Value>, _: boo
                     } else {
                         "offstage"
                     };
-                    spans
-                        .push(json!({"thread": i, "from": touched_to, "to": last, "style": style}));
+                    let quiet_chapters = (last - touched_to).round() as u32;
+                    let label = if style == "overdue" {
+                        format!("overdue · quiet {quiet_chapters} ch")
+                    } else {
+                        format!("offstage · {quiet_chapters} ch")
+                    };
+                    spans.push(json!({
+                        "thread": i,
+                        "from": touched_to,
+                        "to": last,
+                        "style": style,
+                        "chapters_quiet": quiet_chapters,
+                        "label": label,
+                    }));
                 }
                 spans.push(
                     json!({"thread": i, "from": last, "to": last + 0.6, "style": "continues"}),
@@ -236,6 +301,9 @@ pub(crate) fn story_lines(session: &AgentSession, _: &Map<String, Value>, _: boo
         .collect();
     Ok(json!({
         "columns": columns,
+        "bands": bands,
+        "writing_position": writing_position,
+        "kit_bound": kit_bound,
         "threads": rows,
         "spans": spans,
         "beats": beats,

@@ -113,6 +113,30 @@ impl Store {
         Ok(())
     }
 
+    /// Read a key from the store's `meta` table (Author-side project metadata).
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
+        let mut st = self.conn.prepare("SELECT value FROM meta WHERE key = ?1")?;
+        let mut rows = st.query([key])?;
+        Ok(rows.next()?.map(|r| r.get(0)).transpose()?)
+    }
+
+    /// Write a key in the store's `meta` table (Author-side project metadata).
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Delete a key from the store's `meta` table.
+    pub fn delete_meta(&self, key: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM meta WHERE key = ?1", [key])?
+            > 0)
+    }
+
     fn schema_version(&self) -> Result<i64> {
         let has_meta: bool = self.conn.query_row(
             "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='meta'",

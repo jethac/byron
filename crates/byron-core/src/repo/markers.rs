@@ -55,6 +55,22 @@ pub(crate) fn map_marker_pub(row: &rusqlite::Row) -> rusqlite::Result<Marker> {
 }
 
 impl Store {
+    pub fn marker(&self, id: &MarkerId) -> Result<Option<Marker>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, chunk, byte_start, byte_end, position, kind, thread, fact, note, note_visibility
+             FROM markers WHERE id = ?",
+        )?;
+        let mut rows = st.query_map([id.as_str()], map_marker_pub)?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub fn delete_marker(&self, id: &MarkerId) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM markers WHERE id = ?", [id.as_str()])?
+            > 0)
+    }
+
     pub fn insert_marker(&self, m: &Marker) -> Result<()> {
         self.conn.execute(
             "INSERT INTO markers (id, chunk, byte_start, byte_end, position, pos_sort, kind, thread, fact, note, note_visibility)

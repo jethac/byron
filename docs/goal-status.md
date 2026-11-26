@@ -3,9 +3,18 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-26 (model assistance, release builds, the #92 workflow on release builds, audit gaps).
+Last updated: 2026-11-26 (housekeeping + issue triage; ship-adjacent core/action gaps PR #2).
 
-**State at 2026-11-26, later.** Main is `6f96c66`. Merged since #130, each on green Windows gates and Linux CI:
+**State at 2026-11-26, Wave 1 (core/actions PR #2):**
+- **Housekeeping & Issue Triage:** removed untracked React/Tauri leftovers (`dist/`, `node_modules/`, `src-tauri/`, `tsconfig.node.tsbuildinfo`) and stale merged worktree (`mundane-rm`); audited all 81 open GitHub issues and closed 31 already-completed issues with commit/test evidence.
+- **Ship-adjacent core/action gaps (`feat/core-ship-adjacent`):**
+  - **B-14 caret canon & alias linking:** `canon_here` (aliased as `canon_at_offset`) accepts `caret` UTF-8 byte offset, reports `focused_entity`, `at_caret`, and unlinked `alias_candidates` with `suggested_entities`; added `alias_link`, `alias_ignore`, `alias_delete`.
+  - **B-15 early-name fix:** `prose_early_names` includes `suggested_replacement`; added `early_name_fix` (`mode: replace | reveal`).
+  - **B-38 preview item removal:** every Assist preview item carries stable `id` and `removable`; `exclude_items` drops removable items before prompt build and approval hashing.
+  - **B-39 continue & rewrite:** added `ProviderOperation::Continue` / `Rewrite` (`Role::Drafter`) and `assist_continue` / `assist_rewrite` (strictly preview-gated, session-scoped, scratch-only — never mutates manuscript).
+  - **Lower #137 gaps:** `marker_waiting_all`, `canon_delete_fact`, `canon_set_provenance`, `marker_edit`, `marker_delete`, `note_edit`, `note_delete`, `plan_delete`, `plan_reorder`, `checker_rules`, `checker_set_rule`, `checker_apply_fix`, `draft_list`, `draft_discard`, `Workspace::drafts_waiting_details` / `discard_waiting_draft`, and enriched `story_lines` (`bands`, `writing_position`, `kit_bound`, offstage quiet counts/labels, author-only `notes` and `overdue_warnings`). (`voice_phase_import_card` is coordinated as an alias on `byron-interchange`'s `card_import`.)
+
+**Earlier on 2026-11-26.** Main was `79ebfc5` (PR #138). Merged since #130, each on green Windows gates and Linux CI:
 
 - **#132:** after the palette ran an action, nothing had the focus and every shortcut was dead until a click. This was the self-test's one-off "Ctrl+6 did not show the Ledger", which only showed when step 31 failed first. Step 32 now presses Ctrl+6 over the open form on every run.
 - **#133:** release builds. A tag builds a Linux tarball, a Windows zip and, for stable tags, a per-user MSI. The self-test runs on each unpacked archive and on the installed MSI, which is then uninstalled. The PR's own run passed 38 of 38 journeys on all three. See `docs/releasing.md`.
