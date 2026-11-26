@@ -38,6 +38,28 @@ pub const RULE_CONTRADICTION: &str = "contradiction_structured";
 pub const RULE_MISSED_BEAT: &str = "missed_beat";
 pub const RULE_DROPPED_THREAD: &str = "dropped_thread";
 pub const RULE_OVERDUE_PAYOFF: &str = "overdue_payoff";
+pub const RULE_GLOSSARY_DRIFT: &str = "glossary_drift";
+pub const RULE_UNPLANNED_SPAN: &str = "unplanned_span";
+pub const RULE_FREE_CONTRADICTION: &str = "free_contradiction";
+pub const RULE_LEVEL_DRIFT: &str = "level_drift";
+pub const RULE_VOICE_DRIFT: &str = "voice_drift";
+
+/// Optional rules that are OFF by default (issue #45: voice drift is optional
+/// and off by default unless explicitly enabled).
+pub const DEFAULT_SKIP_RULES: &[&str] = &[RULE_VOICE_DRIFT];
+
+/// Every deterministic rule id that `check_with` can emit.
+pub const DETERMINISTIC_RULES: &[&str] = &[
+    RULE_EARLY_REVEAL,
+    RULE_CONTRADICTION,
+    RULE_MISSED_BEAT,
+    RULE_DROPPED_THREAD,
+    RULE_OVERDUE_PAYOFF,
+    RULE_GLOSSARY_DRIFT,
+    RULE_UNPLANNED_SPAN,
+    RULE_LEVEL_DRIFT,
+    RULE_VOICE_DRIFT,
+];
 
 /// Predicates treated as single-valued ("functional") by default: two
 /// asserted, non-disputed facts about the same subject and one of these
@@ -70,7 +92,10 @@ impl Default for CheckOpts {
     fn default() -> Self {
         Self {
             range: None,
-            skip: Vec::new(),
+            skip: DEFAULT_SKIP_RULES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
             functional_predicates: DEFAULT_FUNCTIONAL_PREDICATES
                 .iter()
                 .map(|s| (*s).to_string())
@@ -130,6 +155,7 @@ pub fn check_with(store: &Store, scope: &Scope, opts: &CheckOpts) -> Result<Vec<
     let markers: Vec<Marker> = store.markers(scope, None)?;
     let threads: Vec<Thread> = store.threads(scope, true)?;
     let nodes: Vec<PlanNode> = store.nodes(scope, None)?;
+    let phases: Vec<crate::model::VoicePhase> = store.phases(scope, None)?;
 
     // Reading frontier: range end, else the scope bound, else the latest
     // visible prose.
@@ -149,13 +175,11 @@ pub fn check_with(store: &Store, scope: &Scope, opts: &CheckOpts) -> Result<Vec<
         out.extend(contradictions(&facts, &opts.functional_predicates));
     }
     if !skipped(RULE_DROPPED_THREAD) || !skipped(RULE_OVERDUE_PAYOFF) {
-        out.extend(thread_rules(
-            &markers,
-            &threads,
-            &nodes,
-            frontier.as_ref(),
-            &maxima,
-        ));
+        for f in thread_rules(&markers, &threads, &nodes, frontier.as_ref(), &maxima) {
+            if !skipped(&f.rule) {
+                out.push(f);
+            }
+        }
     }
     if !skipped(RULE_MISSED_BEAT) {
         out.extend(missed_beats(
@@ -166,6 +190,20 @@ pub fn check_with(store: &Store, scope: &Scope, opts: &CheckOpts) -> Result<Vec<
             frontier.as_ref(),
             scope,
         ));
+    }
+    if !skipped(RULE_GLOSSARY_DRIFT) {
+        out.extend(glossary_drift(&chunks, &aliases, &entities, scope));
+    }
+    if !skipped(RULE_UNPLANNED_SPAN) {
+        out.extend(unplanned_spans(&chunks, &nodes));
+    }
+    if !skipped(RULE_LEVEL_DRIFT) && scope.is_author() {
+        out.extend(level_drift(
+            &chunks, &entities, &aliases, &threads, &markers, &facts, &nodes,
+        ));
+    }
+    if !skipped(RULE_VOICE_DRIFT) {
+        out.extend(voice_drift(&chunks, &entities, &aliases, &phases));
     }
     out.sort_by(|a, b| {
         let ka = (
@@ -820,6 +858,748 @@ fn missed_beats(
             message,
             evidence,
         ));
+    }
+    out
+}
+
+// ---------- glossary drift (issue #39) -------------------------------------
+
+/// Optimal string alignment (Damerau-Levenshtein) distance on lowercase chars.
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (m, n) = (a.len(), b.len());
+    let mut dp = vec![vec![0usize; n + 1]; m + 1];
+    for (i, row) in dp.iter_mut().enumerate().take(m + 1) {
+        row[0] = i;
+    }
+    for (j, cell) in dp[0].iter_mut().enumerate().take(n + 1) {
+        *cell = j;
+    }
+    for i in 1..=m {
+        for j in 1..=n {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut val = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                val = val.min(dp[i - 2][j - 2] + 1);
+            }
+            dp[i][j] = val;
+        }
+    }
+    dp[m][n]
+}
+
+/// True when `token_lower` is a regular inflection or possessive of `term_lower`
+/// (e.g. "Vanes", "Vane's", "Valyrian", "Alderish"), so glossary drift never
+/// flags legitimate morphology.
+fn is_inflection(token_lower: &str, term_lower: &str) -> bool {
+    if let Some(suffix) = token_lower.strip_prefix(term_lower) {
+        if matches!(
+            suffix,
+            "" | "s"
+                | "es"
+                | "'s"
+                | "\u{2019}s"
+                | "'"
+                | "\u{2019}"
+                | "ed"
+                | "d"
+                | "ing"
+                | "er"
+                | "ly"
+                | "ian"
+                | "an"
+                | "ish"
+                | "ic"
+        ) {
+            return true;
+        }
+    }
+    // Handle stem drop of trailing 'e' or 'y' before vowel suffix (e.g. "Vane" -> "Vanian", "Valyria" -> "Valyrian").
+    if let Some(stem) = term_lower.strip_suffix(['e', 'a', 'y']) {
+        if stem.len() >= 4 {
+            if let Some(suffix) = token_lower.strip_prefix(stem) {
+                if matches!(suffix, "ian" | "an" | "ies" | "ied" | "ing" | "ish" | "ic") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Flag near-miss spelling drift of canonical/known proper terms in prose
+/// (issue #39) without flagging inflections or known aliases.
+fn glossary_drift(
+    chunks: &[Chunk],
+    aliases: &[Alias],
+    entities: &[Entity],
+    scope: &Scope,
+) -> Vec<Finding> {
+    // Collect single-word proper-noun terms (length >= 5) that are visible to
+    // this scope. Under non-Author scope, only revealed aliases are used so
+    // unrevealed canonical names never leak into findings.
+    let mut terms: Vec<String> = Vec::new();
+    let mut known_lower: BTreeSet<String> = BTreeSet::new();
+    for a in aliases {
+        for word in a.name.split_whitespace() {
+            let clean = word.trim_matches(|c: char| !c.is_alphabetic());
+            if clean.chars().count() >= 2 {
+                known_lower.insert(clean.to_lowercase());
+            }
+            if clean.chars().count() >= 5 && clean.chars().next().is_some_and(char::is_uppercase) {
+                terms.push(clean.to_string());
+            }
+        }
+    }
+    if scope.is_author() {
+        for e in entities {
+            for word in e.canonical.split_whitespace() {
+                let clean = word.trim_matches(|c: char| !c.is_alphabetic());
+                if clean.chars().count() >= 2 {
+                    known_lower.insert(clean.to_lowercase());
+                }
+                if clean.chars().count() >= 5
+                    && clean.chars().next().is_some_and(char::is_uppercase)
+                {
+                    terms.push(clean.to_string());
+                }
+            }
+        }
+    }
+    terms.sort();
+    terms.dedup();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    for chunk in chunks {
+        // Scan capitalized word tokens in chunk.text with UTF-8 byte ranges.
+        let mut i = 0;
+        let text = &chunk.text;
+        while i < text.len() {
+            let ch = text[i..].chars().next().unwrap();
+            if ch.is_alphabetic() {
+                let start = i;
+                i += ch.len_utf8();
+                while i < text.len() {
+                    let c = text[i..].chars().next().unwrap();
+                    if c.is_alphabetic() || c == '\'' || c == '\u{2019}' {
+                        i += c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let raw = &text[start..i];
+                let trimmed = raw
+                    .trim_end_matches("'s")
+                    .trim_end_matches("\u{2019}s")
+                    .trim_end_matches(['\'', '\u{2019}']);
+                let first_upper = trimmed.chars().next().is_some_and(char::is_uppercase);
+                let char_len = trimmed.chars().count();
+                if !first_upper || char_len < 5 {
+                    continue;
+                }
+                let tok_lower = trimmed.to_lowercase();
+                if known_lower.contains(&tok_lower) {
+                    continue;
+                }
+                // Check if token is an inflection of ANY known term before flagging.
+                if terms
+                    .iter()
+                    .any(|t| is_inflection(&tok_lower, &t.to_lowercase()))
+                {
+                    continue;
+                }
+                // Find closest glossary term within edit distance threshold.
+                let mut best: Option<(&str, usize)> = None;
+                for term in &terms {
+                    let term_lower = term.to_lowercase();
+                    let max_dist = if term_lower.chars().count() >= 8 {
+                        2
+                    } else {
+                        1
+                    };
+                    let len_diff = tok_lower
+                        .chars()
+                        .count()
+                        .abs_diff(term_lower.chars().count());
+                    if len_diff > max_dist {
+                        continue;
+                    }
+                    // Require matching initial letter to prevent coincidental
+                    // dictionary-word collisions like "Light" vs "Night".
+                    if tok_lower.chars().next() != term_lower.chars().next() {
+                        continue;
+                    }
+                    let d = damerau_levenshtein(&tok_lower, &term_lower);
+                    if d >= 1 && d <= max_dist && best.is_none_or(|(_, bd)| d < bd) {
+                        best = Some((term.as_str(), d));
+                    }
+                }
+                if let Some((canonical, _)) = best {
+                    let mut f = finding(
+                        RULE_GLOSSARY_DRIFT,
+                        Severity::Warning,
+                        Some(Span {
+                            chunk: chunk.id.clone(),
+                            byte_start: start,
+                            byte_end: start + trimmed.len(),
+                        }),
+                        Some(chunk.position),
+                        format!(
+                            "spelling drift: '{}' at {} is close to glossary term '{}'",
+                            trimmed, chunk.position, canonical
+                        ),
+                        vec![EvidenceRef::Chunk(chunk.id.clone())],
+                    );
+                    f.fix = Some(canonical.to_string());
+                    out.push(f);
+                }
+            } else {
+                i += ch.len_utf8();
+            }
+        }
+    }
+    out
+}
+
+// ---------- unplanned span (issue #41) -------------------------------------
+
+/// Reports exact position ranges of prose chunks not covered by any `PlanNode`
+/// span. Only fires when the project has at least one plan node, so authors
+/// who write without a plan tree are never spammed.
+fn unplanned_spans(chunks: &[Chunk], nodes: &[PlanNode]) -> Vec<Finding> {
+    if nodes.is_empty() || chunks.is_empty() {
+        return Vec::new();
+    }
+    let mut uncovered: Vec<&Chunk> = chunks
+        .iter()
+        .filter(|c| !nodes.iter().any(|n| in_span(&c.position, &n.span)))
+        .collect();
+    if uncovered.is_empty() {
+        return Vec::new();
+    }
+    uncovered.sort_by_key(|c| c.position);
+
+    // Group contiguous uncovered scenes/chapters into clean position ranges.
+    let mut groups: Vec<(Position, Position, Vec<EvidenceRef>)> = Vec::new();
+    for ch in uncovered {
+        let scene_pos = Position::new(ch.position.book, ch.position.chapter, ch.position.scene);
+        match groups.last_mut() {
+            Some((_, end, ev))
+                if end.book == scene_pos.book
+                    && (end.chapter == scene_pos.chapter
+                        || end.chapter + 1 == scene_pos.chapter) =>
+            {
+                if scene_pos > *end {
+                    *end = scene_pos;
+                }
+                if ev.len() < 8 {
+                    ev.push(EvidenceRef::Chunk(ch.id.clone()));
+                }
+            }
+            _ => {
+                groups.push((
+                    scene_pos,
+                    scene_pos,
+                    vec![EvidenceRef::Chunk(ch.id.clone())],
+                ));
+            }
+        }
+    }
+
+    groups
+        .into_iter()
+        .map(|(start, end, ev)| {
+            let range_text = if start == end {
+                format!("{start}")
+            } else {
+                format!("{start}..{end}")
+            };
+            finding(
+                RULE_UNPLANNED_SPAN,
+                Severity::Info,
+                None,
+                Some(start),
+                format!("unplanned prose span {range_text} is not covered by any plan node"),
+                ev,
+            )
+        })
+        .collect()
+}
+
+// ---------- level drift (issue #44) ----------------------------------------
+
+/// Fires on seeded plan/prose divergence and NOT on stubs (empty summary or
+/// prose shorter than 20 words inside the node's span):
+/// 1. A thread linked to the plan node has no marker and none of its entities
+///    appear in the span's prose.
+/// 2. A character entity appears materially (>= 3 mentions) in the span's prose
+///    while absent from the node's summary, linked threads, and linked facts.
+fn level_drift(
+    chunks: &[Chunk],
+    entities: &[Entity],
+    aliases: &[Alias],
+    threads: &[Thread],
+    markers: &[Marker],
+    facts: &[Fact],
+    nodes: &[PlanNode],
+) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let thread_by_id: BTreeMap<&str, &Thread> =
+        threads.iter().map(|t| (t.id.as_str(), t)).collect();
+    let fact_by_id: BTreeMap<&str, &Fact> = facts.iter().map(|f| (f.id.as_str(), f)).collect();
+    let entity_by_id: BTreeMap<&str, &Entity> =
+        entities.iter().map(|e| (e.id.as_str(), e)).collect();
+
+    for node in nodes {
+        if node.summary.trim().is_empty() {
+            continue;
+        }
+        let span_chunks: Vec<&Chunk> = chunks
+            .iter()
+            .filter(|c| in_span(&c.position, &node.span))
+            .collect();
+        let word_count: usize = span_chunks
+            .iter()
+            .map(|c| c.text.split_whitespace().count())
+            .sum();
+        // Stub guard (issue #44): never fire on unwritten or short stub spans.
+        if word_count < 20 {
+            continue;
+        }
+        let combined: String = span_chunks
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // 1. Linked threads absent from the written span.
+        let mut planned_entities: BTreeSet<&str> = BTreeSet::new();
+        for tid in &node.threads {
+            let has_marker = markers
+                .iter()
+                .any(|m| m.thread.as_ref() == Some(tid) && in_span(&m.position, &node.span));
+            let thread = thread_by_id.get(tid.as_str()).copied();
+            let mut entity_seen = false;
+            if let Some(t) = thread {
+                for eid in &t.entities {
+                    planned_entities.insert(eid.as_str());
+                    if let Some(e) = entity_by_id.get(eid.as_str()) {
+                        let names = std::iter::once(e.canonical.as_str()).chain(
+                            aliases
+                                .iter()
+                                .filter(|a| a.entity == e.id)
+                                .map(|a| a.name.as_str()),
+                        );
+                        if names
+                            .into_iter()
+                            .any(|n| !name_spans(&combined, n).is_empty())
+                        {
+                            entity_seen = true;
+                        }
+                    }
+                }
+                if !has_marker && !entity_seen {
+                    out.push(finding(
+                        RULE_LEVEL_DRIFT,
+                        Severity::Warning,
+                        None,
+                        Some(node.span.0),
+                        format!(
+                            "plan '{}' ({}) carries thread '{}', but the written prose has neither a marker nor any of its characters",
+                            node.label,
+                            span_str(&node.span),
+                            t.title
+                        ),
+                        vec![
+                            EvidenceRef::Node(node.id.clone()),
+                            EvidenceRef::Thread(t.id.clone()),
+                        ],
+                    ));
+                }
+            }
+        }
+        for fid in node
+            .facts_to_establish
+            .iter()
+            .chain(node.facts_to_plant.iter())
+        {
+            if let Some(f) = fact_by_id.get(fid.as_str()) {
+                planned_entities.insert(f.subject.as_str());
+                if let FactObject::Entity(obj) = &f.object {
+                    planned_entities.insert(obj.as_str());
+                }
+            }
+        }
+
+        // 2. Character materially present (>= 3 mentions) in prose, absent from plan.
+        for ent in entities
+            .iter()
+            .filter(|e| e.kind == crate::model::EntityKind::Character)
+        {
+            if planned_entities.contains(ent.id.as_str()) {
+                continue;
+            }
+            let names: Vec<&str> = std::iter::once(ent.canonical.as_str())
+                .chain(
+                    aliases
+                        .iter()
+                        .filter(|a| a.entity == ent.id)
+                        .map(|a| a.name.as_str()),
+                )
+                .collect();
+            let in_summary = names
+                .iter()
+                .any(|n| !name_spans(&node.summary, n).is_empty());
+            if in_summary {
+                continue;
+            }
+            let mentions: usize = names.iter().map(|n| name_spans(&combined, n).len()).sum();
+            if mentions >= 3 {
+                out.push(finding(
+                    RULE_LEVEL_DRIFT,
+                    Severity::Warning,
+                    None,
+                    Some(node.span.0),
+                    format!(
+                        "character '{}' appears {} times in '{}' ({}) but is absent from the plan summary, threads, and facts",
+                        ent.canonical,
+                        mentions,
+                        node.label,
+                        span_str(&node.span),
+                    ),
+                    vec![EvidenceRef::Node(node.id.clone())],
+                ));
+            }
+        }
+    }
+    out
+}
+
+// ---------- voice drift (issue #45, optional, OFF by default) --------------
+
+/// Common English contractions checked when a voice phase specifies formal /
+/// no-contractions speech.
+const CONTRACTIONS: &[&str] = &[
+    "don't",
+    "can't",
+    "won't",
+    "isn't",
+    "aren't",
+    "wasn't",
+    "weren't",
+    "haven't",
+    "hasn't",
+    "hadn't",
+    "wouldn't",
+    "couldn't",
+    "shouldn't",
+    "didn't",
+    "doesn't",
+    "i'm",
+    "you're",
+    "we're",
+    "they're",
+    "it's",
+    "that's",
+    "there's",
+    "he's",
+    "she's",
+    "i've",
+    "you've",
+    "we've",
+    "i'll",
+    "you'll",
+    "don\u{2019}t",
+    "can\u{2019}t",
+    "won\u{2019}t",
+    "i\u{2019}m",
+    "it\u{2019}s",
+];
+
+/// Extract quoted dialogue segments from a paragraph.
+fn quoted_segments(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut segs = Vec::new();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (start_byte, ch) = chars[i];
+        if ch == '"' || ch == '\u{201c}' {
+            let close_ch = if ch == '"' { '"' } else { '\u{201d}' };
+            let content_start = start_byte + ch.len_utf8();
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].1 != close_ch {
+                j += 1;
+            }
+            if j < chars.len() {
+                let content_end = chars[j].0;
+                segs.push((
+                    content_start,
+                    content_end,
+                    &text[content_start..content_end],
+                ));
+                i = j + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    segs
+}
+
+/// Optional voice-drift rule (issue #45, OFF by default). Checks quoted
+/// dialogue attributed to a character in a paragraph against their active
+/// `VoicePhase` card constraints (`extensions.byron.voice_avoid` array and
+/// formal/no-contraction cues in `personality` / `description`).
+fn voice_drift(
+    chunks: &[Chunk],
+    entities: &[Entity],
+    aliases: &[Alias],
+    phases: &[crate::model::VoicePhase],
+) -> Vec<Finding> {
+    if phases.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for chunk in chunks {
+        let quotes = quoted_segments(&chunk.text);
+        if quotes.is_empty() {
+            continue;
+        }
+        // Identify characters referenced in this paragraph outside/around dialogue.
+        for phase in phases {
+            if chunk.position < phase.from || phase.until.is_some_and(|u| chunk.position >= u) {
+                continue;
+            }
+            let Some(ent) = entities.iter().find(|e| e.id == phase.entity) else {
+                continue;
+            };
+            let names: Vec<&str> = std::iter::once(ent.canonical.as_str())
+                .chain(
+                    aliases
+                        .iter()
+                        .filter(|a| a.entity == ent.id)
+                        .map(|a| a.name.as_str()),
+                )
+                .collect();
+            if !names.iter().any(|n| !name_spans(&chunk.text, n).is_empty()) {
+                continue;
+            }
+            let personality = phase
+                .card
+                .get("personality")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_lowercase();
+            let description = phase
+                .card
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_lowercase();
+            let forbid_contractions = personality.contains("no contractions")
+                || personality.contains("never contracts")
+                || personality.contains("formal")
+                || description.contains("no contractions")
+                || description.contains("never contracts");
+            let avoid_phrases: Vec<String> = phase
+                .card
+                .get("extensions")
+                .and_then(|e| e.get("byron"))
+                .and_then(|b| b.get("voice_avoid"))
+                .and_then(|a| a.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_lowercase()))
+                .filter(|s| !s.is_empty())
+                .collect();
+
+            for (qstart, qend, dialogue) in &quotes {
+                let d_lower = dialogue.to_lowercase();
+                if forbid_contractions {
+                    if let Some(hit) = CONTRACTIONS
+                        .iter()
+                        .find(|c| match_span(&d_lower, c).is_some())
+                    {
+                        out.push(finding(
+                            RULE_VOICE_DRIFT,
+                            Severity::Warning,
+                            Some(Span {
+                                chunk: chunk.id.clone(),
+                                byte_start: *qstart,
+                                byte_end: *qend,
+                            }),
+                            Some(chunk.position),
+                            format!(
+                                "voice drift: '{}' (phase '{}') uses contraction '{}' in dialogue at {}",
+                                ent.canonical, phase.label, hit, chunk.position
+                            ),
+                            vec![EvidenceRef::Chunk(chunk.id.clone())],
+                        ));
+                        break;
+                    }
+                }
+                for avoid in &avoid_phrases {
+                    if match_span(&d_lower, avoid).is_some() {
+                        out.push(finding(
+                            RULE_VOICE_DRIFT,
+                            Severity::Warning,
+                            Some(Span {
+                                chunk: chunk.id.clone(),
+                                byte_start: *qstart,
+                                byte_end: *qend,
+                            }),
+                            Some(chunk.position),
+                            format!(
+                                "voice drift: '{}' (phase '{}') uses avoided phrase '{}' in dialogue at {}",
+                                ent.canonical, phase.label, avoid, chunk.position
+                            ),
+                            vec![EvidenceRef::Chunk(chunk.id.clone())],
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+// ---------- free contradiction (critic, issue #43) -------------------------
+
+/// Context assembled for a Critic model call to detect free-text contradictions
+/// between a scene's prose and revealed canon facts. Always records the exact
+/// `context_sent` string attached to any resulting [`Finding`].
+#[derive(Debug, Clone)]
+pub struct CriticCheckContext {
+    pub scene_id: crate::ids::SceneId,
+    pub position: Position,
+    pub chunk_ids: Vec<crate::ids::ChunkId>,
+    pub fact_ids: Vec<crate::ids::FactId>,
+    pub context_sent: String,
+}
+
+/// Build strictly scope-filtered context for the Critic free-contradiction rule.
+pub fn build_free_contradiction_context(
+    store: &Store,
+    scope: &Scope,
+    scene_id: &crate::ids::SceneId,
+) -> Result<Option<CriticCheckContext>> {
+    let chunks = store.chunks(scope, Some(scene_id))?;
+    if chunks.is_empty() {
+        return Ok(None);
+    }
+    let position = chunks[0].position;
+    let entities = store.entities(scope, None)?;
+    let facts = store.facts(scope, None, None)?;
+    let relevant_facts: Vec<&Fact> = facts
+        .iter()
+        .filter(|f| f.confidence != Confidence::Proposed && f.revealed_at <= position)
+        .take(60)
+        .collect();
+    if relevant_facts.is_empty() {
+        return Ok(None);
+    }
+    let name_of = |id: &crate::ids::EntityId| -> String {
+        entities
+            .iter()
+            .find(|e| &e.id == id)
+            .map(|e| e.canonical.clone())
+            .unwrap_or_else(|| id.as_str().to_string())
+    };
+    let mut ctx = String::new();
+    ctx.push_str("Established canon facts:\n");
+    for f in &relevant_facts {
+        let obj = match &f.object {
+            FactObject::Literal(s) => s.clone(),
+            FactObject::Entity(e) => name_of(e),
+        };
+        ctx.push_str(&format!(
+            "- [{}] {} {} {} (true_from {})\n",
+            f.id.as_str(),
+            name_of(&f.subject),
+            f.predicate,
+            obj,
+            f.true_from
+        ));
+    }
+    ctx.push_str("\nScene prose:\n");
+    for ch in &chunks {
+        ctx.push_str(&format!("[{}] {}\n", ch.id.as_str(), ch.text));
+    }
+    Ok(Some(CriticCheckContext {
+        scene_id: scene_id.clone(),
+        position,
+        chunk_ids: chunks.iter().map(|c| c.id.clone()).collect(),
+        fact_ids: relevant_facts.iter().map(|f| f.id.clone()).collect(),
+        context_sent: ctx,
+    }))
+}
+
+/// Parse a Critic model's JSON response (`{"contradictions": [{"fact_id", "chunk_id", "message", "severity"}]}`)
+/// into deterministic [`Finding`] values carrying the exact `context_sent`.
+pub fn parse_free_contradiction_findings(
+    context: &CriticCheckContext,
+    model_response: &str,
+) -> Vec<Finding> {
+    let trimmed = model_response.trim();
+    let json_slice = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .and_then(|s| s.strip_suffix("```"))
+        .unwrap_or(trimmed)
+        .trim();
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_slice) else {
+        return Vec::new();
+    };
+    let Some(items) = val["contradictions"].as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(message) = item["message"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let mut evidence = Vec::new();
+        if let Some(fid) = item["fact_id"].as_str() {
+            if context.fact_ids.iter().any(|f| f.as_str() == fid) {
+                evidence.push(EvidenceRef::Fact(crate::ids::FactId::from_string(fid)));
+            }
+        }
+        if let Some(cid) = item["chunk_id"].as_str() {
+            if context.chunk_ids.iter().any(|c| c.as_str() == cid) {
+                evidence.push(EvidenceRef::Chunk(crate::ids::ChunkId::from_string(cid)));
+            }
+        }
+        if evidence.is_empty() {
+            if let Some(first_chunk) = context.chunk_ids.first() {
+                evidence.push(EvidenceRef::Chunk(first_chunk.clone()));
+            }
+        }
+        let severity = match item["severity"].as_str() {
+            Some("error") => Severity::Error,
+            Some("info") => Severity::Info,
+            _ => Severity::Warning,
+        };
+        let mut f = finding(
+            RULE_FREE_CONTRADICTION,
+            severity,
+            None,
+            Some(context.position),
+            message.to_string(),
+            evidence,
+        );
+        f.context_sent = Some(context.context_sent.clone());
+        out.push(f);
     }
     out
 }

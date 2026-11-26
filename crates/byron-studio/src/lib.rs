@@ -291,13 +291,7 @@ impl StudioProject {
     pub fn check(&self) -> Result<ProjectSnapshot> {
         use byron_core::checker;
         let findings = checker::check(&self.store, &Scope::Author)?;
-        let rules = [
-            checker::RULE_EARLY_REVEAL,
-            checker::RULE_CONTRADICTION,
-            checker::RULE_MISSED_BEAT,
-            checker::RULE_DROPPED_THREAD,
-            checker::RULE_OVERDUE_PAYOFF,
-        ];
+        let rules = checker::DETERMINISTIC_RULES;
         self.store.atomic(|store| {
             for previous in store.findings(&Scope::Author)? {
                 if rules.contains(&previous.rule.as_str()) {

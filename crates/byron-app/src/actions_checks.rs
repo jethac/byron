@@ -123,6 +123,7 @@ pub(crate) fn canon_true_at(
 }
 
 pub(crate) const CHECKER_DISABLED_RULES_META: &str = "checker_disabled_rules";
+pub(crate) const CHECKER_ENABLED_RULES_META: &str = "checker_enabled_rules";
 
 pub(crate) struct RuleMeta {
     pub id: &'static str,
@@ -164,16 +165,46 @@ pub(crate) const KNOWN_RULES: &[RuleMeta] = &[
         description: "Flags load-bearing threads unpaid past their planned node's end.",
         default_enabled: true,
     },
+    RuleMeta {
+        id: byron_core::checker::RULE_GLOSSARY_DRIFT,
+        title: "Glossary drift",
+        description:
+            "Flags near-miss spelling drift of canonical terms without flagging inflections.",
+        default_enabled: true,
+    },
+    RuleMeta {
+        id: byron_core::checker::RULE_UNPLANNED_SPAN,
+        title: "Unplanned span",
+        description: "Reports prose position ranges not covered by any plan node.",
+        default_enabled: true,
+    },
+    RuleMeta {
+        id: byron_core::checker::RULE_LEVEL_DRIFT,
+        title: "Level drift",
+        description:
+            "Flags divergence between substantial written prose and its covering plan node.",
+        default_enabled: true,
+    },
+    RuleMeta {
+        id: byron_core::checker::RULE_VOICE_DRIFT,
+        title: "Voice drift (optional)",
+        description:
+            "Optional rule (off by default) checking dialogue against active voice phase constraints.",
+        default_enabled: false,
+    },
+    RuleMeta {
+        id: byron_core::checker::RULE_FREE_CONTRADICTION,
+        title: "Free contradiction (critic)",
+        description: "Model-backed critic check comparing prose against established canon facts.",
+        default_enabled: false,
+    },
 ];
 
-fn load_disabled_rules(
+fn load_rule_set(
     session: &AgentSession,
+    key: &str,
 ) -> Result<std::collections::BTreeSet<String>, ActionError> {
-    let raw = session
-        .project
-        .store()
-        .get_meta(CHECKER_DISABLED_RULES_META)
-        .map_err(store_error)?;
+    let raw = session.project.store().get_meta(key).map_err(store_error)?;
     let list: Vec<String> = raw
         .as_deref()
         .and_then(|s| serde_json::from_str(s).ok())
@@ -181,17 +212,31 @@ fn load_disabled_rules(
     Ok(list.into_iter().collect())
 }
 
-fn save_disabled_rules(
+fn save_rule_set(
     session: &AgentSession,
-    disabled: &std::collections::BTreeSet<String>,
+    key: &str,
+    set: &std::collections::BTreeSet<String>,
 ) -> Result<(), ActionError> {
-    let list: Vec<&String> = disabled.iter().collect();
+    let list: Vec<&String> = set.iter().collect();
     let encoded = serde_json::to_string(&list).map_err(store_error)?;
     session
         .project
         .store()
-        .set_meta(CHECKER_DISABLED_RULES_META, &encoded)
+        .set_meta(key, &encoded)
         .map_err(store_error)
+}
+
+fn load_disabled_rules(
+    session: &AgentSession,
+) -> Result<std::collections::BTreeSet<String>, ActionError> {
+    let mut disabled = load_rule_set(session, CHECKER_DISABLED_RULES_META)?;
+    let enabled = load_rule_set(session, CHECKER_ENABLED_RULES_META)?;
+    for r in KNOWN_RULES {
+        if !r.default_enabled && !enabled.contains(r.id) {
+            disabled.insert(r.id.to_string());
+        }
+    }
+    Ok(disabled)
 }
 
 pub(crate) fn checker_rules(
@@ -228,13 +273,13 @@ pub(crate) fn checker_set_rule(
             "Call checker_rules to see the rule ids and pass one as `rule`.",
         )
     })?;
-    if !KNOWN_RULES.iter().any(|r| r.id == rule) {
+    let Some(meta) = KNOWN_RULES.iter().find(|r| r.id == rule) else {
         let ids: Vec<&str> = KNOWN_RULES.iter().map(|r| r.id).collect();
         return Err(ActionError::new(
             format!("Unknown checker rule `{rule}`."),
             format!("Use one of: {}.", ids.join(", ")),
         ));
-    }
+    };
     let enabled = args
         .get("enabled")
         .and_then(Value::as_bool)
@@ -244,14 +289,28 @@ pub(crate) fn checker_set_rule(
                 "Pass `enabled: true` to turn the rule on or `enabled: false` to skip it.",
             )
         })?;
-    let mut disabled = load_disabled_rules(session)?;
-    let changed = if enabled {
-        disabled.remove(rule)
+    let mut disabled_set = load_rule_set(session, CHECKER_DISABLED_RULES_META)?;
+    let mut enabled_set = load_rule_set(session, CHECKER_ENABLED_RULES_META)?;
+    let was_enabled = if meta.default_enabled {
+        !disabled_set.contains(rule)
     } else {
-        disabled.insert(rule.to_string())
+        enabled_set.contains(rule)
     };
+    let changed = was_enabled != enabled;
     if changed && !dry_run {
-        save_disabled_rules(session, &disabled)?;
+        if enabled {
+            disabled_set.remove(rule);
+            if !meta.default_enabled {
+                enabled_set.insert(rule.to_string());
+            }
+        } else {
+            enabled_set.remove(rule);
+            if meta.default_enabled {
+                disabled_set.insert(rule.to_string());
+            }
+        }
+        save_rule_set(session, CHECKER_DISABLED_RULES_META, &disabled_set)?;
+        save_rule_set(session, CHECKER_ENABLED_RULES_META, &enabled_set)?;
     }
     Ok(json!({
         "dry_run": dry_run,
@@ -419,6 +478,51 @@ pub(crate) fn checker_apply_fix(
                 "action": "marked_disputed",
                 "fact": target_id.as_str(),
             }))
+        }
+        byron_core::checker::RULE_GLOSSARY_DRIFT => {
+            let span = finding.span.as_ref().ok_or_else(|| {
+                ActionError::new(
+                    "This glossary-drift finding has no prose span to fix automatically.",
+                    "Open the scene and edit the spelling manually.",
+                )
+            })?;
+            let replacement = text(args, "replacement")
+                .map(str::to_string)
+                .or_else(|| finding.fix.clone())
+                .ok_or_else(|| {
+                    ActionError::new(
+                        "No suggested replacement spelling is available for this finding.",
+                        "Pass `replacement` explicitly.",
+                    )
+                })?;
+            let chunk = store
+                .chunk(&span.chunk)
+                .map_err(store_error)?
+                .ok_or_else(|| {
+                    ActionError::new(
+                        "The chunk referenced by this finding no longer exists.",
+                        "Re-run continuity_check to refresh the findings.",
+                    )
+                })?;
+            let drifted = chunk
+                .text
+                .get(span.byte_start..span.byte_end)
+                .ok_or_else(|| {
+                    ActionError::new(
+                        "The finding's span no longer aligns with the saved prose.",
+                        "Re-run continuity_check to refresh the findings.",
+                    )
+                })?
+                .to_string();
+            let mut fix_args = Map::new();
+            fix_args.insert("scene".into(), json!(chunk.scene.as_str()));
+            fix_args.insert("name".into(), json!(drifted));
+            fix_args.insert("mode".into(), json!("replace"));
+            fix_args.insert("replacement".into(), json!(replacement));
+            let mut res = crate::actions_here::early_name_fix(session, &fix_args, dry_run)?;
+            res["finding"] = json!(finding_id);
+            res["rule"] = json!(finding.rule);
+            Ok(res)
         }
         other => Err(ActionError::new(
             format!("Rule `{other}` has no automatic fix."),
