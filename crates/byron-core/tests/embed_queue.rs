@@ -158,3 +158,119 @@ fn stale_embed_does_not_overwrite_edited_chunk_text() {
     assert!(store.chunk(&c.id).unwrap().unwrap().embedding.is_some());
     assert_eq!(store.pending_embed_count().unwrap(), 0);
 }
+
+#[test]
+fn renaming_scene_invalidates_embeddings_and_guards_stale_title_writes() {
+    let store = Store::open_memory().unwrap();
+    let s = SceneId::new();
+    store
+        .upsert_scene(&Scene {
+            id: s.clone(),
+            position: pos(1, 1, 1),
+            title: "The Siege of Greyhaven".into(),
+            text: String::new(),
+            status: SceneStatus::Written,
+        })
+        .unwrap();
+    let c = chunk(
+        &s,
+        "c1",
+        Position::para_pos(1, 1, 1, 1),
+        "Hold the gate.",
+        None,
+    );
+    store.insert_chunk(&c).unwrap();
+    let pending = store.embed_pending_with_titles(10).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1.as_deref(), Some("The Siege of Greyhaven"));
+
+    // Embed under the initial title.
+    assert!(store
+        .set_chunk_embedding_if_unchanged(
+            &c.id,
+            "Hold the gate.",
+            Some("The Siege of Greyhaven"),
+            &one_dim()
+        )
+        .unwrap());
+    assert_eq!(store.pending_embed_count().unwrap(), 0);
+    assert!(store.chunk(&c.id).unwrap().unwrap().embedding.is_some());
+
+    // Renaming the scene invalidates stored embeddings and re-queues the chunk.
+    store
+        .upsert_scene(&Scene {
+            id: s.clone(),
+            position: pos(1, 1, 1),
+            title: "The Fall of Greyhaven".into(),
+            text: String::new(),
+            status: SceneStatus::Written,
+        })
+        .unwrap();
+    assert_eq!(store.pending_embed_count().unwrap(), 1);
+    assert!(store.chunk(&c.id).unwrap().unwrap().embedding.is_none());
+
+    // A stale background write computed for the old title is rejected.
+    assert!(!store
+        .set_chunk_embedding_if_unchanged(
+            &c.id,
+            "Hold the gate.",
+            Some("The Siege of Greyhaven"),
+            &one_dim()
+        )
+        .unwrap());
+    assert_eq!(store.pending_embed_count().unwrap(), 1);
+
+    // Writing under the new title succeeds and dequeues.
+    assert!(store
+        .set_chunk_embedding_if_unchanged(
+            &c.id,
+            "Hold the gate.",
+            Some("The Fall of Greyhaven"),
+            &one_dim()
+        )
+        .unwrap());
+    assert_eq!(store.pending_embed_count().unwrap(), 0);
+}
+
+#[test]
+fn upgrading_v1_store_to_v2_backfills_unembedded_chunks_into_embed_queue() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("v1.db");
+    // Seed a schema v1 database directly via rusqlite with one unembedded chunk
+    // and one already-embedded chunk, then open with Store::open (running MIGRATION_2).
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        let (_, v1_sql) = byron_core::schema::MIGRATIONS[0];
+        conn.execute_batch(v1_sql).unwrap();
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', '1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO scenes (id, position, pos_sort, title, text, status)
+             VALUES ('sc1', '1.1.1', '0001.00000001.0001', 'Prologue', 'body', 'written')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO chunks (id, scene, position, pos_sort, text, entities, embedding)
+             VALUES ('c_missing', 'sc1', '1.1.1.1', '0001.00000001.0001.00000001', 'needs embed', '[]', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO chunks (id, scene, position, pos_sort, text, entities, embedding)
+             VALUES ('c_done', 'sc1', '1.1.1.2', '0001.00000001.0001.00000002', 'already done', '[]', ?1)",
+            [one_dim().0],
+        )
+        .unwrap();
+    }
+
+    let store = Store::open(&db).unwrap();
+    assert_eq!(store.pending_embed_count().unwrap(), 1);
+    let pending = store.embed_pending_with_titles(10).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].0.id.as_str(), "c_missing");
+    assert_eq!(pending[0].1.as_deref(), Some("Prologue"));
+}

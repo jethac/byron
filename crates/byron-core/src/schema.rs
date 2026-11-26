@@ -222,6 +222,8 @@ CREATE TABLE IF NOT EXISTS embed_queue (
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT
 );
+INSERT OR IGNORE INTO embed_queue (chunk)
+SELECT id FROM chunks WHERE embedding IS NULL;
 "#;
 
 /// Idempotent migrations. `apply` runs whatever is needed to bring `meta`

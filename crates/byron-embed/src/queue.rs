@@ -17,14 +17,15 @@ use std::time::Duration;
 /// (`attempts`, `last_error`) and left for a later drain — one bad chunk
 /// never stalls the rest.
 pub fn drain_pending(store: &Store, embedder: &dyn ChunkEmbedder, batch: usize) -> Result<usize> {
-    let pending = store.embed_pending(batch)?;
+    let pending = store.embed_pending_with_titles(batch)?;
     let mut done = 0;
-    for chunk in pending {
-        match embedder.embed_document(None, &chunk.text) {
+    for (chunk, title) in pending {
+        match embedder.embed_document(title.as_deref(), &chunk.text) {
             Ok(v) if v.len() == SEMANTIC_DIMS => {
-                if store.set_chunk_embedding_if_text_matches(
+                if store.set_chunk_embedding_if_unchanged(
                     &chunk.id,
                     &chunk.text,
+                    title.as_deref(),
                     &Embedding::from_f32(&v),
                 )? {
                     done += 1;

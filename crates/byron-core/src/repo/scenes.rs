@@ -59,16 +59,46 @@ impl Store {
     // ---------- scenes ----------
 
     pub fn upsert_scene(&self, s: &Scene) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO scenes (id, position, pos_sort, title, text, status) VALUES (?1,?2,?3,?4,?5,?6)
-             ON CONFLICT(id) DO UPDATE SET position=excluded.position, pos_sort=excluded.pos_sort,
-                title=excluded.title, text=excluded.text, status=excluded.status",
-            rusqlite::params![
-                s.id.as_str(), s.position.to_string(), s.position.sort_key(),
-                s.title, s.text, status_str(s.status)
-            ],
-        )?;
-        Ok(())
+        self.atomic(|store| {
+            let prev_title: Option<String> = store
+                .conn
+                .query_row(
+                    "SELECT title FROM scenes WHERE id = ?1",
+                    [s.id.as_str()],
+                    |r| r.get(0),
+                )
+                .ok();
+            store.conn.execute(
+                "INSERT INTO scenes (id, position, pos_sort, title, text, status) VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(id) DO UPDATE SET position=excluded.position, pos_sort=excluded.pos_sort,
+                    title=excluded.title, text=excluded.text, status=excluded.status",
+                rusqlite::params![
+                    s.id.as_str(),
+                    s.position.to_string(),
+                    s.position.sort_key(),
+                    s.title,
+                    s.text,
+                    status_str(s.status)
+                ],
+            )?;
+            // Embeddings include the scene title in the document prompt; when a
+            // scene is renamed, invalidate its chunks' vectors and re-queue them.
+            if prev_title
+                .as_deref()
+                .is_some_and(|old| old.trim() != s.title.trim())
+            {
+                store.conn.execute(
+                    "UPDATE chunks SET embedding = NULL WHERE scene = ?1",
+                    [s.id.as_str()],
+                )?;
+                store.conn.execute(
+                    "INSERT OR IGNORE INTO embed_queue (chunk)
+                     SELECT id FROM chunks WHERE scene = ?1 AND embedding IS NULL",
+                    [s.id.as_str()],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub fn scene(&self, id: &SceneId) -> Result<Option<Scene>> {
@@ -256,6 +286,29 @@ impl Store {
         Ok(())
     }
 
+    /// Chunks waiting for embeddings, oldest first, paired with their scene's
+    /// non-empty trimmed title (if any) for document prompt context.
+    pub fn embed_pending_with_titles(&self, limit: usize) -> Result<Vec<(Chunk, Option<String>)>> {
+        let mut st = self.conn.prepare(
+            "SELECT c.id, c.scene, c.position, c.pos_sort, c.text, c.entities, c.embedding, s.title
+             FROM embed_queue q
+             JOIN chunks c ON c.id = q.chunk
+             LEFT JOIN scenes s ON s.id = c.scene
+             WHERE c.embedding IS NULL
+             ORDER BY q.enqueued_at, c.pos_sort LIMIT ?",
+        )?;
+        let rows = st.query_map([limit as i64], |r| {
+            let chunk = map_chunk(r)?;
+            let raw_title: Option<String> = r.get(7)?;
+            let title = raw_title
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty());
+            Ok((chunk, title))
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     /// Chunks waiting for embeddings, oldest first.
     pub fn embed_pending(&self, limit: usize) -> Result<Vec<Chunk>> {
         let mut st = self.conn.prepare(
@@ -306,6 +359,34 @@ impl Store {
             let updated = s.conn.execute(
                 "UPDATE chunks SET embedding = ?2 WHERE id = ?1 AND text = ?3",
                 rusqlite::params![id.as_str(), emb.0, expected_text],
+            )?;
+            if updated > 0 {
+                s.conn
+                    .execute("DELETE FROM embed_queue WHERE chunk = ?1", [id.as_str()])?;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })
+    }
+
+    /// Store a chunk's embedding only if its stored text AND its scene's
+    /// trimmed title still match what was embedded, preventing a stale
+    /// background write from overwriting a concurrent edit or scene rename.
+    pub fn set_chunk_embedding_if_unchanged(
+        &self,
+        id: &ChunkId,
+        expected_text: &str,
+        expected_title: Option<&str>,
+        emb: &Embedding,
+    ) -> Result<bool> {
+        let norm_title = expected_title.map(str::trim).unwrap_or("");
+        self.atomic(|s| {
+            let updated = s.conn.execute(
+                "UPDATE chunks SET embedding = ?2
+                 WHERE id = ?1 AND text = ?3
+                   AND COALESCE(TRIM((SELECT title FROM scenes WHERE id = chunks.scene)), '') = ?4",
+                rusqlite::params![id.as_str(), emb.0, expected_text, norm_title],
             )?;
             if updated > 0 {
                 s.conn

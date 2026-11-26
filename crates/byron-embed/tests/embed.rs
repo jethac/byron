@@ -245,3 +245,83 @@ fn queue_drains_in_background_without_blocking() {
     }
     worker.shutdown();
 }
+
+#[test]
+fn drain_pending_passes_scene_title_and_reembeds_after_rename() {
+    use std::sync::Mutex;
+
+    struct RecordingEmbedder {
+        inner: HashedTokenEmbedder,
+        seen: Mutex<Vec<(Option<String>, String)>>,
+    }
+
+    impl ChunkEmbedder for RecordingEmbedder {
+        fn name(&self) -> &str {
+            "recording-fallback"
+        }
+
+        fn embed_document(&self, title: Option<&str>, text: &str) -> byron_embed::Result<Vec<f32>> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((title.map(str::to_string), text.to_string()));
+            self.inner.embed_document(title, text)
+        }
+
+        fn embed_query(&self, query: &str) -> byron_embed::Result<Vec<f32>> {
+            self.inner.embed_query(query)
+        }
+    }
+
+    let store = Store::open_memory().unwrap();
+    let s = SceneId::new();
+    store
+        .upsert_scene(&Scene {
+            id: s.clone(),
+            position: pos(1, 1, 1),
+            title: "The Siege of Greyhaven".into(),
+            text: String::new(),
+            status: SceneStatus::Written,
+        })
+        .unwrap();
+    let c = add_bare_chunk(&store, &s, Position::para_pos(1, 1, 1, 1), "Hold the gate.");
+
+    let rec = RecordingEmbedder {
+        inner: HashedTokenEmbedder::new(),
+        seen: Mutex::new(Vec::new()),
+    };
+    assert_eq!(drain_pending(&store, &rec, 10).unwrap(), 1);
+    let first_emb = store.chunk(&c).unwrap().unwrap().embedding.unwrap();
+
+    // Rename scene -> invalidates embedding and re-queues with the new title.
+    store
+        .upsert_scene(&Scene {
+            id: s.clone(),
+            position: pos(1, 1, 1),
+            title: "The Fall of Greyhaven".into(),
+            text: String::new(),
+            status: SceneStatus::Written,
+        })
+        .unwrap();
+    assert_eq!(drain_pending(&store, &rec, 10).unwrap(), 1);
+    let second_emb = store.chunk(&c).unwrap().unwrap().embedding.unwrap();
+    assert_ne!(
+        first_emb.0, second_emb.0,
+        "renamed scene must produce an updated embedding"
+    );
+
+    let seen = rec.seen.lock().unwrap();
+    assert_eq!(
+        *seen,
+        vec![
+            (
+                Some("The Siege of Greyhaven".to_string()),
+                "Hold the gate.".to_string()
+            ),
+            (
+                Some("The Fall of Greyhaven".to_string()),
+                "Hold the gate.".to_string()
+            ),
+        ]
+    );
+}
