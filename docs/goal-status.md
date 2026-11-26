@@ -3,9 +3,19 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-26 (housekeeping + issue triage; ship-adjacent core/action gaps PR #2).
+Last updated: 2026-11-26 (Wave 1 core/actions PR #2 merged as #140; UX-flow & checker PR #3).
 
-**State at 2026-11-26, Wave 1 (core/actions PR #2):**
+**State at 2026-11-26, Wave 1 (core/actions PR #2 & PR #3):**
+- **UX-flow & checker "Later" journeys (`feat/core-ux-checker`):**
+  - **B-09 / #22:** `series_overview` (strictly scoped dashboard summary: writing position, word/entity/fact/thread counts, overdue threads, queue counts, waiting markers, pending returns, stale flags, recovered drafts, last checkpoint).
+  - **B-11 / #31:** `chapter_new` (atomic next chapter position + planned leaf `PlanNode` + first `Scene`).
+  - **B-19:** `chapter_finish` (chapter-scoped continuity check, waiting markers, extraction readiness/preview, checkpoint prompt summary).
+  - **B-36:** `queue_list` and `queue_act` (unified triage queue over proposed facts/extractions, continuity findings, waiting markers, translator returns, and stale-fact flags).
+  - **B-26 / #47:** `byron_core::stale` retcon & chapter-edit stale-fact flagging wired into `canon_record_fact`, `canon_set_provenance`, `scene_save`, and `queue_list`.
+  - **B-25 / #70:** `backfill_plan` and `backfill_step` (budgeted chapter-by-chapter walk from ch 1 with progress persistence).
+  - **#71 Planner operations:** `plan_expand`, `plan_collapse`, and reveal-gated `plan_synopsise`.
+  - **Checker rules & harnesses:** `#39` `glossary_drift` (with auto-fix), `#41` `unplanned_span`, `#43` `free_contradiction` (critic context + `context_sent`), `#44` `level_drift` (ignores stubs), `#45` `voice_drift` (optional, OFF by default), `#48` seeded-error precision/recall benchmark (`checker_benchmark.rs`), `#52` register derivation from relationship facts (`byron_core::register` + `register.yaml`), `#72` dedicated `PlantOnly` proptest (`plant_only_leaks.rs`), and `#87` parametric leak eval harness (`parametric_leak_eval.rs` + `docs/parametric-leak-eval.md`).
+  - **Open product decisions kept untouched:** `#59` kit redaction defaults and `#88`/B-50 multi-writer model.
 - **Housekeeping & Issue Triage:** removed untracked React/Tauri leftovers (`dist/`, `node_modules/`, `src-tauri/`, `tsconfig.node.tsbuildinfo`) and stale merged worktree (`mundane-rm`); audited all 81 open GitHub issues and closed 31 already-completed issues with commit/test evidence.
 - **Ship-adjacent core/action gaps (`feat/core-ship-adjacent`):**
   - **B-14 caret canon & alias linking:** `canon_here` (aliased as `canon_at_offset`) accepts `caret` UTF-8 byte offset, reports `focused_entity`, `at_caret`, and unlinked `alias_candidates` with `suggested_entities`; added `alias_link`, `alias_ignore`, `alias_delete`.
