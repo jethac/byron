@@ -2,7 +2,7 @@
 // + elevated second-screen `MapWindow`.
 // Strictly story vocabulary: thread, beat, shared scene, offstage, planned, paid, dropped, overdue.
 import {
-    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, Select, SelectOption, Checkbox,
+    Theme, ShellRuntime, Label, Paragraph, Button, ButtonVariant, ControlSize, Select, SelectOption, Checkbox,
     Icons, Icon, IconButton,
     Badge, BadgeTone, Banner, BannerTone, CalloutCard,
     PaneHeader, SectionHeader, Card, EmptyState,
@@ -208,6 +208,18 @@ export component StoryLinesView inherits Rectangle {
 
     background: Theme.color.canvas;
 
+    private property <length> win-w: ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px;
+    private property <length> eff-left-width: clamp(
+        root.left-width,
+        min(200px, max(160px, root.win-w * 0.21)),
+        min(340px, max(176px, root.win-w * 0.25))
+    );
+    private property <length> eff-right-width: clamp(
+        root.right-width,
+        min(250px, max(190px, root.win-w * 0.25)),
+        min(420px, max(210px, root.win-w * 0.30))
+    );
+
     HorizontalLayout {
         x: 0px;
         y: 0px;
@@ -219,7 +231,9 @@ export component StoryLinesView inherits Rectangle {
         // LEFT RAIL: THREADS + UNPLACED IDEAS + SEEN AS
         // ============================================================
         Rectangle {
-            width: root.width < 1180px ? clamp(root.left-width, 180px, 210px) : clamp(root.left-width, 200px, 340px);
+            width: root.eff-left-width;
+            horizontal-stretch: 0;
+            clip: true;
             background: Theme.color.surface;
 
             VerticalLayout {
@@ -448,11 +462,14 @@ export component StoryLinesView inherits Rectangle {
         // ============================================================
         VerticalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             spacing: 0px;
 
             // Toolbar matching `Main.png` & `GofMap.png`
             Rectangle {
                 height: 44px;
+                min-width: 0px;
+                clip: true;
                 background: Theme.color.surface;
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
                 HorizontalLayout {
@@ -639,7 +656,9 @@ export component StoryLinesView inherits Rectangle {
         }
 
         Rectangle {
-            width: root.width < 1180px ? clamp(root.right-width, 220px, 250px) : clamp(root.right-width, 250px, 420px);
+            width: root.eff-right-width;
+            horizontal-stretch: 0;
+            clip: true;
             background: Theme.color.surface;
 
             VerticalLayout {

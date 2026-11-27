@@ -2,7 +2,7 @@
 // Extraction Proposals (B-24), Stale Reviews (#47), Translator Returns (B-44/X-02),
 // and Checker Rules toggles (B-35 step 5).
 import {
-    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, Checkbox,
+    Theme, ShellRuntime, Label, Paragraph, Button, ButtonVariant, ControlSize, Checkbox,
     Icons, Icon, IconButton,
     Badge, BadgeTone, Banner, BannerTone, CalloutCard,
     PaneHeader, SectionHeader, Card, EmptyState,
@@ -74,12 +74,15 @@ export component QueueView inherits VerticalLayout {
 
     Rectangle {
         height: 40px;
+        min-width: 0px;
+        clip: true;
         background: Theme.color.surface;
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
         HorizontalLayout {
             padding-left: Theme.space-3;
             padding-right: Theme.space-3;
             spacing: Theme.space-2;
+            alignment: start;
             cross-axis-alignment: center;
             SegmentedControl {
                 compact: true;
@@ -201,7 +204,9 @@ export component QueueView inherits VerticalLayout {
 
             // Left: Findings list grouped by severity
             Rectangle {
-                width: clamp(root.list-width, 280px, 560px);
+                width: clamp(root.list-width, min(280px, max(180px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.28)), min(560px, max(200px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.42)));
+                horizontal-stretch: 0;
+                clip: true;
                 background: Theme.color.surface;
 
                 Flickable {
@@ -260,6 +265,7 @@ export component QueueView inherits VerticalLayout {
             // Right: Finding Evidence & Suggested Fix Workbench (B-35 step 3)
             Flickable {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 content-width: self.width;
                 content-height: max(self.height, det-col.preferred-height);
 

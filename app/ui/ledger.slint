@@ -1,7 +1,7 @@
 // Ledger (B-29, B-30): Catch unplaced ideas (bunnies), promote them to threads,
 // track open/overdue/paid/dropped promises, and link orphan markers.
 import {
-    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption,
+    Theme, ShellRuntime, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption,
     Checkbox, Icons, Icon, IconButton,
     Badge, BadgeTone, Chip, Banner, BannerTone, CalloutCard,
     PaneHeader, SectionHeader, Card, EmptyState,
@@ -123,7 +123,9 @@ export component LedgerView inherits VerticalLayout {
 
         // Left Pane: Filter Chips + Thread/Idea Rows
         Rectangle {
-            width: clamp(root.list-width, 280px, 560px);
+            width: clamp(root.list-width, min(280px, max(180px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.28)), min(560px, max(200px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.42)));
+            horizontal-stretch: 0;
+            clip: true;
             background: Theme.color.surface;
 
             VerticalLayout {
@@ -229,6 +231,7 @@ export component LedgerView inherits VerticalLayout {
         // Right Pane: Selected Thread / Idea Inspector & Editor
         Flickable {
             horizontal-stretch: 1;
+            min-width: 0px;
             content-width: self.width;
             content-height: max(self.height, insp.preferred-height);
 

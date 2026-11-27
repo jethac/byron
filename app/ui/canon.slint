@@ -3,7 +3,7 @@
 // structured Fact Editor with removable knower chips, Visual Alias Timeline,
 // Interactive PositionScrubber, and Fix-it Divergence DiffBlock.
 import {
-    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, TextArea,
+    Theme, ShellRuntime, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, TextArea,
     Select, SelectOption, Icons, Icon, IconButton,
     Badge, BadgeTone, Chip, Banner, BannerTone, CalloutCard,
     PaneHeader, SectionHeader, Card, EmptyState,
@@ -156,7 +156,9 @@ export component CanonView inherits VerticalLayout {
 
         // LEFT PANE: Entity List + Quick Add Entity
         Rectangle {
-            width: clamp(root.entities-width, 210px, 380px);
+            width: clamp(root.entities-width, min(210px, max(160px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.24)), min(380px, max(180px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.34)));
+            horizontal-stretch: 0;
+            clip: true;
             background: Theme.color.surface;
 
             VerticalLayout {
@@ -458,14 +460,17 @@ export component CanonView inherits VerticalLayout {
                                     VerticalLayout {
                                         spacing: 6px;
                                         Label { text: "Value kind"; font-size: 13px; font-weight: 500; }
-                                        SegmentedControl {
-                                            compact: true;
-                                            label: "Fact value kind";
-                                            value <=> root.fact-object-kind;
-                                            options: [
-                                                { id: "literal", label: "Literal" },
-                                                { id: "entity", label: "Entity" },
-                                            ];
+                                        HorizontalLayout {
+                                            alignment: start;
+                                            SegmentedControl {
+                                                compact: true;
+                                                label: "Fact value kind";
+                                                value <=> root.fact-object-kind;
+                                                options: [
+                                                    { id: "literal", label: "Literal" },
+                                                    { id: "entity", label: "Entity" },
+                                                ];
+                                            }
                                         }
                                     }
                                     if root.fact-object-kind != "entity": TextField {
