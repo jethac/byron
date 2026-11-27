@@ -1,7 +1,7 @@
 // Assist (B-23, B-24, B-38 itemized context preview with per-item exclusion, B-39 Continue & Rewrite).
 // Nothing is sent until previewed; nothing ever edits the manuscript directly.
 import {
-    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, TextArea,
+    Theme, ShellRuntime, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, TextArea,
     Icons, Icon, IconButton,
     Badge, BadgeTone, Banner, BannerTone, CalloutCard,
     PaneHeader, SectionHeader, Card, CollapsibleSection, EmptyState,
@@ -75,7 +75,9 @@ export component AssistView inherits VerticalLayout {
         // LEFT PANE: Prompt + Itemized Context Preview (B-38)
         // ============================================================
         Rectangle {
-            width: clamp(root.left-width, 320px, 680px);
+            width: clamp(root.left-width, min(320px, max(200px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.32)), min(680px, max(220px, (ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px) * 0.48)));
+            horizontal-stretch: 0;
+            clip: true;
             background: Theme.color.surface;
 
             Flickable {
@@ -266,6 +268,7 @@ export component AssistView inherits VerticalLayout {
         // ============================================================
         Flickable {
             horizontal-stretch: 1;
+            min-width: 0px;
             content-width: self.width;
             content-height: max(self.height, right-col.preferred-height);
 

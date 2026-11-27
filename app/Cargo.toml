@@ -28,7 +28,7 @@ byron-formats = { path = "../crates/byron-formats" }
 # long-scene typing fix, undoable replace-range, the editor and
 # screen-reader fixes, editor marks (decorations), find and replace, spell checking,
 # and accessible names on text fields.
-tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "e1db3661ef0846129aa17aaf35da28f9774c14f4" }
+tools-frontend-slint = { git = "https://github.com/splatterfacegames/jethaforge", rev = "2be81bdbda6758e36c9c3a713ec955fe0fcab91a" }
 # The same Slint the shell is built against: the jethac/slint fork revision
 # and feature set from tools-frontend-slint's Cargo.toml. Keep the two in step.
 slint = { git = "https://github.com/jethac/slint.git", rev = "769073f182119a8ec012d6b73c5a3271fd35dcc2", default-features = false, features = [

@@ -4,7 +4,7 @@
 // B-18 quick notebook popover.
 import { ListView } from "std-widgets.slint";
 import {
-    Theme, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption,
+    Theme, ShellRuntime, Label, Paragraph, Button, ButtonVariant, ControlSize, TextField, Select, SelectOption,
     ProseEditor, EditorMark, MarkStyle, Icons, Icon, IconButton,
     Badge, BadgeTone, StatusPill, Chip, Banner, BannerTone, CalloutCard,
     PaneHeader, SectionHeader, Card, CollapsibleSection, EmptyState,
@@ -136,6 +136,21 @@ export component DeskView inherits Rectangle {
 
     background: Theme.color.canvas;
 
+    // Keep sidebars strictly locked to user-dragged widths at >= 1024px so widening
+    // only grows the center writing column; gently compress on narrow windows (< 1024px)
+    // so the center editor always stays readable and never clips off-screen.
+    private property <length> win-w: ShellRuntime.window-width > 0px ? ShellRuntime.window-width : 1440px;
+    private property <length> eff-scenes-width: clamp(
+        root.scenes-width,
+        min(196px, max(150px, root.win-w * 0.20)),
+        min(380px, max(168px, root.win-w * 0.25))
+    );
+    private property <length> eff-right-width: clamp(
+        root.right-width,
+        min(240px, max(180px, root.win-w * 0.24)),
+        min(460px, max(200px, root.win-w * 0.30))
+    );
+
     HorizontalLayout {
         width: 100%;
         height: 100%;
@@ -145,7 +160,9 @@ export component DeskView inherits Rectangle {
         // LEFT PANE: Scenes list + compact toggleable New Scene drawer
         // ============================================================
         if root.show-scenes-rail: Rectangle {
-            width: clamp(root.scenes-width, 196px, 380px);
+            width: root.eff-scenes-width;
+            horizontal-stretch: 0;
+            clip: true;
             background: Theme.color.surface;
 
             VerticalLayout {
@@ -314,13 +331,16 @@ export component DeskView inherits Rectangle {
         // ============================================================
         // CENTER PANE: Scene Header + Banners + Plan Context + Editor
         // ============================================================
-        VerticalLayout {
+        center-pane := VerticalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             spacing: 0px;
 
             // Scene Header Bar (B-14 / B-15 / B-19 style)
             Rectangle {
                 height: 40px;
+                min-width: 0px;
+                clip: true;
                 background: Theme.color.surface;
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.color.border; }
                 HorizontalLayout {
@@ -343,13 +363,14 @@ export component DeskView inherits Rectangle {
                     }
                     Label {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         text: root.active-scene == "" ? "No scene open" : (root.active-title == "" ? "Untitled scene" : root.active-title);
                         font-size: 13px;
                         font-weight: 650;
                         overflow: elide;
                     }
 
-                    if root.active-scene != "": StatusPill {
+                    if root.active-scene != "" && root.win-w >= 900px: StatusPill {
                         text: root.desk-state == DeskState.clean ? "Saved"
                             : root.desk-state == DeskState.dirty ? "Unsaved changes"
                             : "Save failed";
@@ -362,15 +383,20 @@ export component DeskView inherits Rectangle {
                         compact: true;
                     }
 
-                    if root.active-scene != "": Button {
+                    if root.active-scene != "" && root.win-w >= 980px: Button {
                         text: "Quick note";
                         left-icon: Icons.bookmark;
                         variant: ButtonVariant.ghost;
                         size: ControlSize.xs;
                         clicked => { root.quick-note-open = !root.quick-note-open; }
                     }
+                    if root.active-scene != "" && root.win-w < 980px: IconButton {
+                        icon: Icons.bookmark;
+                        label: "Quick note";
+                        clicked => { root.quick-note-open = !root.quick-note-open; }
+                    }
 
-                    if root.active-scene != "": Button {
+                    if root.active-scene != "" && root.win-w >= 860px: Button {
                         text: "Finish";
                         left-icon: Icons.check;
                         variant: ButtonVariant.outline;
@@ -505,6 +531,8 @@ export component DeskView inherits Rectangle {
 
             // B-17 Collapsible Plan Context Drawer
             if root.active-scene != "": Rectangle {
+                min-width: 0px;
+                clip: true;
                 background: Theme.color.surface-raised;
                 accessible-role: groupbox;
                 accessible-label: "Plan context: " + (root.plan-context.length == 0 ? "no plan node covers this scene yet" : root.plan-context[0]);
@@ -561,7 +589,7 @@ export component DeskView inherits Rectangle {
                                     overflow: elide;
                                 }
                             }
-                            if root.plan-establish-labels.length > 0 || root.plan-plant-labels.length > 0: HorizontalLayout {
+                            if root.plan-establish-labels.length > 0: HorizontalLayout {
                                 padding-top: 2px;
                                 spacing: 6px;
                                 alignment: start;
@@ -571,6 +599,11 @@ export component DeskView inherits Rectangle {
                                     tone: BadgeTone.info;
                                     compact: true;
                                 }
+                            }
+                            if root.plan-plant-labels.length > 0: HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                cross-axis-alignment: center;
                                 for pl in root.plan-plant-labels: Badge {
                                     text: "Plant only, do not state · " + pl;
                                     tone: BadgeTone.warning;
@@ -680,6 +713,8 @@ export component DeskView inherits Rectangle {
 
             // Contextual Selection Marker Bar (B-16)
             if root.active-scene != "": Rectangle {
+                min-width: 0px;
+                clip: true;
                 background: Theme.color.surface;
                 Rectangle { y: 0px; height: 1px; background: Theme.color.border; }
                 VerticalLayout {
@@ -695,13 +730,16 @@ export component DeskView inherits Rectangle {
                         cross-axis-alignment: center;
                         Icon { icon: Icons.tag; size: 13px; color: editor.has-selection ? Theme.color.accent : Theme.color.text-muted; }
                         Label {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            overflow: elide;
                             text: editor.has-selection ? "Selection ready to mark" : "Highlight prose to anchor a marker (Ctrl+M)";
                             font-size: 11px;
                             font-weight: editor.has-selection ? 600 : 400;
                             color: editor.has-selection ? Theme.color.text : Theme.color.text-muted;
                         }
-                        Rectangle { horizontal-stretch: 1; }
                         Label {
+                            horizontal-stretch: 0;
                             text: root.draft-words + (root.draft-words == 1 ? " word" : " words");
                             font-size: 11px;
                             font-family: Theme.font-mono;
@@ -786,7 +824,9 @@ export component DeskView inherits Rectangle {
         }
 
         if root.show-right-rail && root.active-scene != "": Rectangle {
-            width: clamp(root.right-width, 240px, 460px);
+            width: root.eff-right-width;
+            horizontal-stretch: 0;
+            clip: true;
             background: Theme.color.surface;
             accessible-role: groupbox;
             accessible-label: "At " + root.here-at;
