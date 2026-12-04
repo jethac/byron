@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
-    build_client, parse_base_url, ApiKey, CompletionRequest, CompletionResponse, Message, Provider,
+    parse_base_url, ApiKey, CompletionRequest, CompletionResponse, Message, Provider,
     DEFAULT_TIMEOUT,
 };
 
@@ -25,6 +25,23 @@ use crate::{
 pub const ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 /// The API version header required by the Messages API.
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+fn build_anthropic_client(timeout: Duration) -> anyhow::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|err| anyhow::anyhow!("failed to build HTTP client: {err}"))
+}
+
+fn is_loopback_http(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(address)) => address == std::net::Ipv4Addr::new(127, 0, 0, 1),
+        Some(url::Host::Ipv6(address)) => address == std::net::Ipv6Addr::LOCALHOST,
+        None => false,
+    }
+}
 
 pub struct AnthropicProvider {
     base_url: String,
@@ -59,16 +76,26 @@ impl AnthropicProvider {
             base_url
         };
         let normalized = parse_base_url(base_url)?;
+        let parsed = url::Url::parse(&normalized)?;
+        let api_key = ApiKey(api_key);
+        if api_key.0.as_deref().is_some_and(|key| !key.is_empty())
+            && parsed.scheme() == "http"
+            && !is_loopback_http(&parsed)
+        {
+            anyhow::bail!(
+                "provider base_url must use https:// unless it is loopback when an API key is set"
+            );
+        }
         let base_url = normalized.trim_end_matches('/').to_string();
         anyhow::ensure!(!model.trim().is_empty(), "provider model must be non-empty");
         let timeout = DEFAULT_TIMEOUT;
         Ok(Self {
             base_url,
             model: model.to_string(),
-            api_key: ApiKey(api_key),
+            api_key,
             timeout,
             context_window: None,
-            client: build_client(timeout)?,
+            client: build_anthropic_client(timeout)?,
         })
     }
 
@@ -79,7 +106,7 @@ impl AnthropicProvider {
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
-        if let Ok(client) = build_client(timeout) {
+        if let Ok(client) = build_anthropic_client(timeout) {
             self.client = client;
         }
         self

@@ -20,8 +20,8 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use byron_core::ids::{EntityId, FactId, NodeId, ProposalId, ThreadId};
 use byron_core::model::{
-    CharacterCardData, Confidence, Entity, FactObject, Marker, MarkerKind, NoteVisibility,
-    Provenance, Thread, ThreadStatus, VoicePhase,
+    CharacterCardData, Entity, Marker, MarkerKind, NoteVisibility, PlanNode, Thread, ThreadStatus,
+    VoicePhase,
 };
 use byron_core::repo::queue::{ProposalRecord, ProposalStatus};
 use byron_core::{Scope, Store};
@@ -549,6 +549,34 @@ fn read_bundle(path: &Path) -> Result<StudioBundle> {
     Ok(bundle)
 }
 
+fn write_fresh_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn refuse_different_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    match std::fs::read(path) {
+        Ok(existing) if existing != bytes => bail!(
+            "{} already exists with different content; refusing to overwrite it",
+            path.display()
+        ),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => bail!(
+            "{} disappeared while the bundle was being written; retry the export",
+            path.display()
+        ),
+        Err(error) => Err(error).with_context(|| format!("reading destination {}", path.display())),
+    }
+}
+
 fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -561,17 +589,8 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_file_name(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)
+    write_fresh_file(&tmp, bytes)
         .with_context(|| format!("creating temporary bundle for {}", path.display()))?;
-    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error).with_context(|| format!("writing {}", path.display()));
-    }
-    drop(file);
 
     match std::fs::hard_link(&tmp, path) {
         Ok(()) => {
@@ -580,19 +599,19 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let _ = std::fs::remove_file(&tmp);
-            if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
-                Ok(())
-            } else {
-                bail!(
-                    "{} already exists with different content; refusing to overwrite it",
-                    path.display()
-                )
-            }
+            refuse_different_bytes(path, bytes)
         }
         Err(_) => {
             let _ = std::fs::remove_file(&tmp);
-            std::fs::write(path, bytes)
-                .with_context(|| format!("writing studio bundle {}", path.display()))
+            match write_fresh_file(path, bytes) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    refuse_different_bytes(path, bytes)
+                }
+                Err(error) => {
+                    Err(error).with_context(|| format!("writing studio bundle {}", path.display()))
+                }
+            }
         }
     }
 }
@@ -634,7 +653,16 @@ pub fn export_studio_bundle(
                 .with_context(|| format!("reading destination {}", out_path.display()))
         }
     };
-    let changed = existing.as_deref() != Some(bytes.as_slice());
+    let changed = match existing.as_deref() {
+        Some(existing) if existing != bytes.as_slice() => {
+            bail!(
+                "{} already exists with different content; refusing to overwrite it",
+                out_path.display()
+            )
+        }
+        Some(_) => false,
+        None => true,
+    };
     if changed && !dry_run {
         write_new_file(out_path, &bytes)?;
     }
@@ -695,7 +723,7 @@ fn surface_conflict(
     if already {
         return Ok(());
     }
-    let payload = json!({
+    let mut payload = json!({
         "kind": kind,
         "id": id,
         "local": local,
@@ -703,6 +731,9 @@ fn surface_conflict(
         "writer_id": bundle.writer_id,
         "content_sha256": bundle.content_sha256,
     });
+    if kind == "fact" {
+        payload["fact_id"] = json!(id);
+    }
     store.upsert_proposal_record(&ProposalRecord {
         id: proposal_id,
         kind: STUDIO_CONFLICT_KIND.to_string(),
@@ -715,38 +746,142 @@ fn surface_conflict(
     Ok(())
 }
 
-fn surface_fact_conflict(
+fn skip_conflict(
     store: &Store,
     bundle: &StudioBundle,
-    fact: &WireFact,
-    local: &Value,
-    incoming: &Value,
+    policy: ConflictPolicy,
     report: &mut StudioImportReport,
+    conflict: StudioConflict,
 ) -> Result<()> {
-    let digest = conflict_digest(bundle, "fact", &fact.id, local, incoming);
-    let id = FactId::from_string(format!("studio_fact_conflict_{}", &digest[..32]));
-    if store.fact(&id, &Scope::Author)?.is_some() {
-        return Ok(());
+    if policy == ConflictPolicy::FlagReview {
+        surface_conflict(
+            store,
+            bundle,
+            &conflict.kind,
+            &conflict.id,
+            &conflict.local,
+            &conflict.incoming,
+            report,
+        )?;
     }
-    let mut proposed = fact.to_model()?;
-    proposed.id = id;
-    proposed.predicate = format!("studio_conflict: {}", fact.predicate);
-    proposed.object = FactObject::Literal(format!(
-        "Review incoming fact {} from writer {}",
-        fact.id, bundle.writer_id
-    ));
-    proposed.known_by.clear();
-    proposed.provenance = Provenance::Imported {
-        source: format!(
-            "studio bundle {} ({})",
-            bundle.writer_id, bundle.content_sha256
-        ),
-    };
-    proposed.confidence = Confidence::Proposed;
-    proposed.note = "The shared canon disagrees with this writer's local fact.".to_string();
-    store.insert_fact(&proposed)?;
-    report.note_write("fact_conflict");
+    report.skipped += 1;
+    report.conflicts.push(conflict);
     Ok(())
+}
+
+fn insert_plan_node(
+    store: &Store,
+    bundle: &StudioBundle,
+    policy: ConflictPolicy,
+    report: &mut StudioImportReport,
+    incoming: &WireNode,
+    model: PlanNode,
+    local: Option<&WireNode>,
+) -> Result<bool> {
+    match store.insert_node(&model) {
+        Ok(()) => Ok(true),
+        Err(byron_core::Error::Invariant(message))
+            if message.contains("span")
+                || message.contains("parent")
+                || message.contains("child") =>
+        {
+            let parent = incoming
+                .parent
+                .as_deref()
+                .map(NodeId::from_string)
+                .map(|id| store.node(&id))
+                .transpose()?
+                .flatten();
+            let mut local_value = json!({
+                "parent": incoming.parent,
+                "reason": message,
+            });
+            if let Some(parent) = &parent {
+                local_value["parent_label"] = json!(parent.label);
+                local_value["parent_span_from"] = json!(pos_to_string(&parent.span.0));
+                local_value["parent_span_until"] = json!(parent.span.1.as_ref().map(pos_to_string));
+            }
+            if let Some(local) = local {
+                local_value["local"] = serde_json::to_value(local)?;
+            }
+            let incoming_value = serde_json::to_value(shared_node(incoming))?;
+            skip_conflict(
+                store,
+                bundle,
+                policy,
+                report,
+                StudioConflict {
+                    kind: "plan_node".to_string(),
+                    id: incoming.id.clone(),
+                    resolution: "skipped_parent_span".to_string(),
+                    local: local_value,
+                    incoming: incoming_value,
+                },
+            )?;
+            Ok(false)
+        }
+        Err(byron_core::Error::NotFound(message)) => {
+            let local_value = json!({
+                "parent": incoming.parent,
+                "reason": message,
+            });
+            let incoming_value = serde_json::to_value(shared_node(incoming))?;
+            skip_conflict(
+                store,
+                bundle,
+                policy,
+                report,
+                StudioConflict {
+                    kind: "plan_node".to_string(),
+                    id: incoming.id.clone(),
+                    resolution: "skipped_missing_parent".to_string(),
+                    local: local_value,
+                    incoming: incoming_value,
+                },
+            )?;
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+type RetainedPhase = (
+    StudioPhase,
+    byron_core::Position,
+    Option<byron_core::Position>,
+);
+
+fn phase_intervals_overlap(
+    a_from: &byron_core::Position,
+    a_until: &Option<byron_core::Position>,
+    b_from: &byron_core::Position,
+    b_until: &Option<byron_core::Position>,
+) -> bool {
+    let a_before_b_end = match a_until {
+        None => true,
+        Some(end) => b_from < end,
+    };
+    let b_before_a_end = match b_until {
+        None => true,
+        Some(end) => a_from < end,
+    };
+    a_before_b_end && b_before_a_end
+}
+
+fn overlapping_phase<'a>(
+    retained: &'a BTreeMap<String, RetainedPhase>,
+    incoming: &StudioPhase,
+    from: &byron_core::Position,
+    until: &Option<byron_core::Position>,
+) -> Option<&'a StudioPhase> {
+    retained
+        .values()
+        .find_map(|(phase, local_from, local_until)| {
+            (phase.id != incoming.id
+                && phase.entity == incoming.entity
+                && phase_intervals_overlap(from, until, local_from, local_until))
+            .then_some(phase)
+        })
 }
 
 fn apply_import(
@@ -871,10 +1006,11 @@ fn apply_import(
                     incoming_value.clone(),
                 );
                 if policy == ConflictPolicy::FlagReview {
-                    surface_fact_conflict(
+                    surface_conflict(
                         store,
                         bundle,
-                        incoming,
+                        "fact",
+                        &incoming.id,
                         &local_value,
                         &incoming_value,
                         report,
@@ -900,10 +1036,48 @@ fn apply_import(
         .map(local_phase)
         .map(|phase| (phase.id.clone(), phase))
         .collect();
-    for incoming in &bundle.voice_phases {
+    let mut retained_phases: BTreeMap<String, RetainedPhase> = BTreeMap::new();
+    for phase in local_phases.values() {
+        retained_phases.insert(
+            phase.id.clone(),
+            (
+                phase.clone(),
+                pos_from_string(&phase.from)?,
+                phase.until.as_deref().map(pos_from_string).transpose()?,
+            ),
+        );
+    }
+    let mut incoming_phases: Vec<&StudioPhase> = bundle.voice_phases.iter().collect();
+    incoming_phases.sort_by_key(|phase| !local_phases.contains_key(&phase.id));
+    for incoming in incoming_phases {
+        let incoming_model = incoming.to_model()?;
+        let incoming_from = pos_from_string(&incoming.from)?;
+        let incoming_until = incoming.until.as_deref().map(pos_from_string).transpose()?;
+        let overlapping =
+            overlapping_phase(&retained_phases, incoming, &incoming_from, &incoming_until).cloned();
         match local_phases.get(&incoming.id) {
             None => {
-                store.upsert_phase(&incoming.to_model()?)?;
+                if let Some(local_overlap) = overlapping {
+                    skip_conflict(
+                        store,
+                        bundle,
+                        policy,
+                        report,
+                        StudioConflict {
+                            kind: "voice_phase".to_string(),
+                            id: incoming.id.clone(),
+                            resolution: "skipped_overlap".to_string(),
+                            local: serde_json::to_value(local_overlap)?,
+                            incoming: serde_json::to_value(incoming)?,
+                        },
+                    )?;
+                    continue;
+                }
+                store.upsert_phase(&incoming_model)?;
+                retained_phases.insert(
+                    incoming.id.clone(),
+                    (incoming.clone(), incoming_from, incoming_until),
+                );
                 report.note_write("voice_phase");
             }
             Some(local) if same_value(local, incoming) => {}
@@ -911,28 +1085,57 @@ fn apply_import(
                 let local_value = serde_json::to_value(local)?;
                 let incoming_value = serde_json::to_value(incoming)?;
                 let take = policy == ConflictPolicy::TakeIncoming;
-                conflict(
-                    report,
-                    "voice_phase",
-                    &incoming.id,
-                    if take { "incoming_taken" } else { "local_kept" },
-                    local_value.clone(),
-                    incoming_value.clone(),
-                );
-                if policy == ConflictPolicy::FlagReview {
-                    surface_conflict(
-                        store,
-                        bundle,
+                if take {
+                    if let Some(local_overlap) = overlapping {
+                        skip_conflict(
+                            store,
+                            bundle,
+                            policy,
+                            report,
+                            StudioConflict {
+                                kind: "voice_phase".to_string(),
+                                id: incoming.id.clone(),
+                                resolution: "skipped_overlap".to_string(),
+                                local: serde_json::to_value(local_overlap)?,
+                                incoming: incoming_value,
+                            },
+                        )?;
+                        continue;
+                    }
+                    conflict(
+                        report,
                         "voice_phase",
                         &incoming.id,
-                        &local_value,
-                        &incoming_value,
-                        report,
-                    )?;
-                }
-                if take {
-                    store.upsert_phase(&incoming.to_model()?)?;
+                        "incoming_taken",
+                        local_value,
+                        incoming_value,
+                    );
+                    store.upsert_phase(&incoming_model)?;
+                    retained_phases.insert(
+                        incoming.id.clone(),
+                        (incoming.clone(), incoming_from, incoming_until),
+                    );
                     report.note_write("voice_phase");
+                } else {
+                    conflict(
+                        report,
+                        "voice_phase",
+                        &incoming.id,
+                        "local_kept",
+                        local_value.clone(),
+                        incoming_value.clone(),
+                    );
+                    if policy == ConflictPolicy::FlagReview {
+                        surface_conflict(
+                            store,
+                            bundle,
+                            "voice_phase",
+                            &incoming.id,
+                            &local_value,
+                            &incoming_value,
+                            report,
+                        )?;
+                    }
                 }
             }
         }
@@ -1026,41 +1229,61 @@ fn apply_import(
                         continue;
                     }
                 }
-                store.insert_node(&incoming.to_model()?)?;
-                report.note_write("plan_node");
+                let model = incoming.to_model()?;
+                if insert_plan_node(store, bundle, policy, report, incoming, model, None)? {
+                    report.note_write("plan_node");
+                }
             }
             Some(local) if same_value(local, &shared_node(incoming)) => {}
             Some(local) => {
                 let local_value = serde_json::to_value(local)?;
                 let incoming_value = serde_json::to_value(shared_node(incoming))?;
                 let take = policy == ConflictPolicy::TakeIncoming;
-                conflict(
-                    report,
-                    "plan_node",
-                    &incoming.id,
-                    if take { "incoming_taken" } else { "local_kept" },
-                    local_value.clone(),
-                    incoming_value.clone(),
-                );
-                if policy == ConflictPolicy::FlagReview {
-                    surface_conflict(
-                        store,
-                        bundle,
-                        "plan_node",
-                        &incoming.id,
-                        &local_value,
-                        &incoming_value,
-                        report,
-                    )?;
-                }
                 if take {
                     let mut model = incoming.to_model()?;
                     let local_model = store.node(&NodeId::from_string(incoming.id.clone()))?;
                     if let Some(local_model) = local_model {
                         model.summary = local_model.summary;
                     }
-                    store.insert_node(&model)?;
-                    report.note_write("plan_node");
+                    if insert_plan_node(
+                        store,
+                        bundle,
+                        policy,
+                        report,
+                        incoming,
+                        model,
+                        Some(local),
+                    )? {
+                        conflict(
+                            report,
+                            "plan_node",
+                            &incoming.id,
+                            "incoming_taken",
+                            local_value,
+                            incoming_value,
+                        );
+                        report.note_write("plan_node");
+                    }
+                } else {
+                    conflict(
+                        report,
+                        "plan_node",
+                        &incoming.id,
+                        "local_kept",
+                        local_value.clone(),
+                        incoming_value.clone(),
+                    );
+                    if policy == ConflictPolicy::FlagReview {
+                        surface_conflict(
+                            store,
+                            bundle,
+                            "plan_node",
+                            &incoming.id,
+                            &local_value,
+                            &incoming_value,
+                            report,
+                        )?;
+                    }
                 }
             }
         }
@@ -1098,15 +1321,51 @@ fn apply_import(
                 let local_value = serde_json::to_value(local)?;
                 let incoming_value = serde_json::to_value(&shared_incoming)?;
                 let take = policy == ConflictPolicy::TakeIncoming;
+                let local_model = if take {
+                    store.marker(&byron_core::MarkerId::from_string(incoming.id.clone()))?
+                } else {
+                    None
+                };
+                let protected_author_note = local_model.as_ref().filter(|marker| {
+                    marker.note_visibility == NoteVisibility::Author && !marker.note.is_empty()
+                });
+                let note_collision =
+                    take && protected_author_note.is_some() && shared_incoming.note.is_some();
+                if take
+                    && store
+                        .chunk(&byron_core::ChunkId::from_string(incoming.chunk.clone()))?
+                        .is_none()
+                {
+                    skip_conflict(
+                        store,
+                        bundle,
+                        policy,
+                        report,
+                        StudioConflict {
+                            kind: "marker".to_string(),
+                            id: incoming.id.clone(),
+                            resolution: "skipped_missing_chunk".to_string(),
+                            local: local_value,
+                            incoming: incoming_value,
+                        },
+                    )?;
+                    continue;
+                }
                 conflict(
                     report,
                     "marker",
                     &incoming.id,
-                    if take { "incoming_taken" } else { "local_kept" },
+                    if note_collision {
+                        "local_author_note_kept"
+                    } else if take {
+                        "incoming_taken"
+                    } else {
+                        "local_kept"
+                    },
                     local_value.clone(),
                     incoming_value.clone(),
                 );
-                if policy == ConflictPolicy::FlagReview {
+                if policy == ConflictPolicy::FlagReview || note_collision {
                     surface_conflict(
                         store,
                         bundle,
@@ -1119,10 +1378,13 @@ fn apply_import(
                 }
                 if take {
                     let mut model = shared_incoming.to_model()?;
-                    if shared_incoming.note.is_none() {
-                        if let Some(local_model) =
-                            store.marker(&byron_core::MarkerId::from_string(incoming.id.clone()))?
+                    if let Some(local_model) = local_model {
+                        if local_model.note_visibility == NoteVisibility::Author
+                            && !local_model.note.is_empty()
                         {
+                            model.note = local_model.note;
+                            model.note_visibility = NoteVisibility::Author;
+                        } else if shared_incoming.note.is_none() {
                             model.note = local_model.note;
                         }
                     }

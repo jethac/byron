@@ -857,6 +857,90 @@ fn sync_ledger_extended(
     w.set_orphan_markers(ModelRc::new(VecModel::from(orphans)));
 }
 
+fn studio_conflict_value_summary(kind: &str, value: &serde_json::Value) -> String {
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    let object = |value: &serde_json::Value| {
+        value
+            .get("literal")
+            .and_then(|value| value.as_str())
+            .or_else(|| value.get("entity").and_then(|value| value.as_str()))
+            .map(str::to_string)
+            .unwrap_or_else(|| value.to_string())
+    };
+    let summary = match kind {
+        "fact" => {
+            let predicate = text(&value["predicate"]);
+            let object = object(&value["object"]);
+            match (predicate.is_empty(), object.is_empty()) {
+                (false, false) => format!("{predicate} {object}"),
+                (false, true) => predicate,
+                _ => object,
+            }
+        }
+        "entity" => text(&value["canonical"]),
+        "alias" => text(&value["name"]),
+        "thread" => text(&value["title"]),
+        "plan_node" => {
+            let mut label = text(&value["label"]);
+            if label.is_empty() {
+                label = text(&value["parent_label"]);
+            }
+            let mut from = text(&value["span_from"]);
+            if from.is_empty() {
+                from = text(&value["parent_span_from"]);
+            }
+            let mut until = text(&value["span_until"]);
+            if until.is_empty() {
+                until = text(&value["parent_span_until"]);
+            }
+            match (label.is_empty(), from.is_empty()) {
+                (false, false) if !until.is_empty() => format!("{label} ({from}..{until})"),
+                (false, false) => format!("{label} ({from})"),
+                (false, true) => label,
+                (true, false) if !until.is_empty() => format!("{from}..{until}"),
+                (true, false) => from,
+                _ => String::new(),
+            }
+        }
+        "voice_phase" => text(&value["label"]),
+        "marker" => {
+            let kind = text(&value["kind"]);
+            let position = text(&value["position"]);
+            let note = text(&value["note"]);
+            let head = match (kind.is_empty(), position.is_empty()) {
+                (false, false) => format!("{kind} at {position}"),
+                (false, true) => kind,
+                (true, false) => position,
+                _ => String::new(),
+            };
+            match (head.is_empty(), note.is_empty()) {
+                (false, false) => format!("{head}: {note}"),
+                (false, true) => head,
+                _ => note,
+            }
+        }
+        _ => String::new(),
+    };
+    if !summary.is_empty() {
+        return summary;
+    }
+    match value {
+        serde_json::Value::Null => "none".to_string(),
+        serde_json::Value::String(value) => value.clone(),
+        serde_json::Value::Object(map) => {
+            for key in ["canonical", "name", "title", "label", "note", "predicate"] {
+                if let Some(value) = map.get(key).and_then(|value| value.as_str())
+                    && !value.is_empty()
+                {
+                    return value.to_string();
+                }
+            }
+            value.to_string()
+        }
+        _ => value.to_string(),
+    }
+}
+
 fn sync_queue_and_rules(app: &App, ws: &Workspace) {
     let w = &app.window;
     // Enrich FindingView with rule, position, fixable
@@ -930,19 +1014,50 @@ fn sync_queue_and_rules(app: &App, ws: &Workspace) {
                         ("Return note", "resolve", "Resolve", "reject", "Reject")
                     }
                     "stale_review" => ("Stale review", "dismiss", "Mark reviewed", "", ""),
+                    "studio_conflict" => {
+                        let conflict_kind = item["detail"]["kind"].as_str().unwrap_or("record");
+                        if conflict_kind == "fact" {
+                            (
+                                "Studio conflict",
+                                "accept",
+                                "Accept incoming",
+                                "dismiss",
+                                "Dismiss",
+                            )
+                        } else {
+                            ("Studio conflict", "", "", "dismiss", "Dismiss")
+                        }
+                    }
                     _ => ("Item", "", "", "", ""),
+                };
+                let (title, subtitle) = if kind == "studio_conflict" {
+                    let detail = &item["detail"];
+                    let conflict_kind = detail["kind"].as_str().unwrap_or("record");
+                    let record_id = detail["id"].as_str().unwrap_or_default();
+                    let local = studio_conflict_value_summary(conflict_kind, &detail["local"]);
+                    let incoming =
+                        studio_conflict_value_summary(conflict_kind, &detail["incoming"]);
+                    (
+                        format!("Studio {conflict_kind}: {record_id}"),
+                        format!("Local: {local} · Incoming: {incoming}"),
+                    )
+                } else {
+                    (
+                        item["title"].as_str().unwrap_or_default().to_string(),
+                        item["fix"]
+                            .as_str()
+                            .or_else(|| item["target_status"].as_str())
+                            .unwrap_or_default()
+                            .to_string(),
+                    )
                 };
                 queue_rows.push(QueueItemRow {
                     id: item["id"].as_str().unwrap_or_default().into(),
                     kind: kind.into(),
                     kind_label: kind_label.into(),
                     severity: item["severity"].as_str().unwrap_or("info").into(),
-                    title: item["title"].as_str().unwrap_or_default().into(),
-                    subtitle: item["fix"]
-                        .as_str()
-                        .or_else(|| item["target_status"].as_str())
-                        .unwrap_or_default()
-                        .into(),
+                    title: title.into(),
+                    subtitle: subtitle.into(),
                     position: item["position"].as_str().unwrap_or_default().into(),
                     primary_action: p_act.into(),
                     primary_label: p_lbl.into(),
@@ -2602,4 +2717,26 @@ pub fn wire_extended(app: &Rc<App>) {
             }
         })
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::studio_conflict_value_summary;
+    use serde_json::json;
+
+    #[test]
+    fn studio_conflict_values_are_readable() {
+        let fact = json!({"predicate": "knows", "object": {"literal": "the tide"}});
+        assert_eq!(
+            studio_conflict_value_summary("fact", &fact),
+            "knows the tide"
+        );
+        let entity = json!({"canonical": "Mira", "notes": ""});
+        assert_eq!(studio_conflict_value_summary("entity", &entity), "Mira");
+        let marker = json!({"kind": "foreshadow", "note": null});
+        assert_eq!(
+            studio_conflict_value_summary("marker", &marker),
+            "foreshadow"
+        );
+    }
 }

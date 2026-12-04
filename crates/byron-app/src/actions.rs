@@ -104,7 +104,11 @@ impl ActionSpec {
     /// Whether a caller can preview it: every write, and every action that
     /// sends something out only after an approved preview.
     pub fn previews(&self) -> bool {
-        self.writes || self.params.iter().any(|p| p.name == "approval")
+        self.writes
+            || self
+                .params
+                .iter()
+                .any(|p| p.name == "approval" || p.name == "dry_run")
     }
 }
 
@@ -1769,8 +1773,9 @@ static REGISTRY: &[ActionSpec] = &[
         params: &[
             ParamSpec { name: "path", kind: ParamKind::String, required: false, help: "The studio bundle .json file." },
             ParamSpec { name: "bundle", kind: ParamKind::String, required: false, help: "Alias for path." },
+            ParamSpec { name: "dry_run", kind: ParamKind::Boolean, required: false, help: "Validate and report without changing anything." },
         ],
-        writes: true,
+        writes: false,
         aliases: &[],
         run: st::studio_bundle_inspect,
     },
@@ -2228,6 +2233,9 @@ pub fn call_without_project(name: &str, args: &Value) -> ActionResult {
 pub fn input_schema(action: &ActionSpec) -> Value {
     let mut properties = Map::new();
     for p in action.params {
+        if p.name == "dry_run" && action.previews() {
+            continue;
+        }
         properties.insert(
             p.name.to_string(),
             json!({
@@ -2247,6 +2255,8 @@ pub fn input_schema(action: &ActionSpec) -> Value {
                 "type": "boolean",
                 "description": if action.writes {
                     "Report what would change and change nothing."
+                } else if action.params.iter().any(|p| p.name == "dry_run") {
+                    "Report the result and change nothing."
                 } else {
                     "Show exactly what would be sent, and to whom, and send nothing."
                 },

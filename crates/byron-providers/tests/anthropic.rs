@@ -226,6 +226,65 @@ fn base_url_defaults_and_context_window_round_trip() {
         .is_none());
 }
 
+#[test]
+fn api_key_requires_https_for_non_loopback_base_urls() {
+    for base in [
+        "http://example.com",
+        "http://192.168.1.20:8080",
+        "http://127.0.0.2:8080",
+    ] {
+        let error = AnthropicProvider::new(base, "claude-test", Some("sk-ant-test".into()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("https://"), "{base}: {error}");
+    }
+
+    for base in [
+        ANTHROPIC_BASE_URL,
+        "https://example.com/v1",
+        "http://localhost:8080",
+        "http://LOCALHOST:8080/v1",
+        "http://127.0.0.1:9000",
+        "http://[::1]:8080/v1",
+    ] {
+        assert!(
+            AnthropicProvider::new(base, "claude-test", Some("sk-ant-test".into())).is_ok(),
+            "{base} should be accepted"
+        );
+    }
+
+    assert!(
+        AnthropicProvider::new("http://example.com", "claude-test", None).is_ok(),
+        "a keyless local/proxy endpoint may use http"
+    );
+    assert!(
+        AnthropicProvider::new("http://example.com", "claude-test", Some(String::new())).is_ok(),
+        "an empty key is not configured"
+    );
+}
+
+#[tokio::test]
+async fn redirect_does_not_forward_the_api_key_to_another_origin() {
+    let target = MockServer::start(|_| (200, ok_response()));
+    let redirect = MockServer::start_redirect(format!("{}/messages", target.base_url));
+    let provider = AnthropicProvider::new(
+        &redirect.base_url,
+        "claude-test",
+        Some("sk-ant-secret".to_string()),
+    )
+    .unwrap();
+
+    let error = provider.complete(request()).await.unwrap_err().to_string();
+    assert!(error.contains("302"), "{error}");
+    assert!(
+        target.requests().is_empty(),
+        "the redirect must not be followed"
+    );
+    let requests = redirect.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].header("x-api-key"), Some("sk-ant-secret"));
+}
+
 #[tokio::test]
 async fn debug_output_never_contains_the_anthropic_key() {
     let server = MockServer::start(|_| (200, ok_response()));

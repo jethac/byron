@@ -566,7 +566,8 @@ pub(crate) fn queue_list(
         }
     }
 
-    // 6. Studio-bundle conflicts kept for review (B-50).
+    // 6. Studio-bundle conflicts kept for review (B-50). Fact conflicts
+    // can be accepted into canon; every conflict can be dismissed.
     for p in snap
         .proposals
         .iter()
@@ -574,15 +575,17 @@ pub(crate) fn queue_list(
     {
         *counts.get_mut("studio_conflict").unwrap() += 1;
         if filter_kind == "all" || filter_kind == "studio_conflict" {
+            let record_kind = p.payload["kind"].as_str().unwrap_or("record");
+            let record_id = p.payload["id"].as_str().unwrap_or("");
             items.push(json!({
                 "kind": "studio_conflict",
                 "id": p.id,
-                "title": format!(
-                    "Studio conflict: {} {}",
-                    p.payload["kind"].as_str().unwrap_or("record"),
-                    p.payload["id"].as_str().unwrap_or("")
-                ),
-                "actions": ["dismiss"],
+                "title": format!("Studio conflict: {record_kind} {record_id}"),
+                "actions": if record_kind == "fact" {
+                    json!(["accept", "dismiss"])
+                } else {
+                    json!(["dismiss"])
+                },
                 "detail": p.payload,
             }));
         }
@@ -676,6 +679,63 @@ pub(crate) fn queue_act(
             }
             Ok(
                 json!({ "dry_run": dry_run, "changed": true, "kind": kind, "id": id, "action": "dismissed" }),
+            )
+        }
+        ("studio_conflict", "accept" | "assert") => {
+            let store = session.project.store();
+            let proposal = byron_studio::ProposalId::from_string(id);
+            let pending = store
+                .proposals(
+                    Some(ProposalStatus::Pending),
+                    Some(byron_formats::STUDIO_CONFLICT_KIND),
+                )
+                .map_err(store_error)?
+                .into_iter()
+                .find(|(pid, _, _, _)| pid == &proposal);
+            let Some((_, _, payload, _)) = pending else {
+                return Ok(json!({ "dry_run": dry_run, "changed": false, "kind": kind, "id": id }));
+            };
+            if payload["kind"].as_str() != Some("fact") {
+                return Err(ActionError::new(
+                    "Only a studio fact conflict can be accepted into canon.",
+                    "Dismiss this conflict, or accept it from the fact conflict's queue item.",
+                ));
+            }
+            let fact_id = payload["fact_id"]
+                .as_str()
+                .or_else(|| payload["id"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            let incoming: byron_formats::wire::WireFact =
+                serde_json::from_value(payload["incoming"].clone()).map_err(|error| {
+                    ActionError::new(
+                        format!("The staged incoming fact is unreadable: {error}"),
+                        "Dismiss this conflict and import the bundle again.",
+                    )
+                })?;
+            let mut accepted = incoming.to_model().map_err(store_error)?;
+            accepted.id = byron_studio::FactId::from_string(fact_id.clone());
+            let local = store
+                .fact(&accepted.id, &Scope::Author)
+                .map_err(store_error)?
+                .ok_or_else(|| {
+                    ActionError::new(
+                        format!("The local fact `{fact_id}` no longer exists."),
+                        "Dismiss this conflict; there is no local fact left to update.",
+                    )
+                })?;
+            accepted.note = local.note;
+            if !dry_run {
+                store
+                    .atomic(|tx| {
+                        tx.insert_fact(&accepted)?;
+                        tx.decide_proposal(&proposal, ProposalStatus::Accepted)?;
+                        Ok(())
+                    })
+                    .map_err(store_error)?;
+            }
+            Ok(
+                json!({ "dry_run": dry_run, "changed": true, "kind": kind, "id": id, "fact": fact_id, "action": "accepted" }),
             )
         }
         ("studio_conflict", "dismiss" | "reject" | "resolve") => {

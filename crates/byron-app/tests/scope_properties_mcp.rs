@@ -137,7 +137,11 @@ fn studio_bundle_actions_are_author_only_and_have_dry_runs() {
     for name in names {
         let action = actions::find(name).unwrap_or_else(|| panic!("{name} is registered"));
         assert_eq!(action.journey, "B-50", "{name}");
-        assert!(action.writes, "{name} is a write action");
+        assert_eq!(
+            action.writes,
+            name != "studio_bundle_inspect",
+            "{name} write flag"
+        );
         assert_eq!(
             actions::input_schema(action)["properties"]["dry_run"]["type"],
             "boolean",

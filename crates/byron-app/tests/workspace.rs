@@ -1760,6 +1760,46 @@ fn a_write_action_saves_the_draft_first_and_refreshes_the_workspace() {
         .any(|c| c.message.contains("By action")));
 }
 
+/// A read-only action must not flush the Desk's unsaved draft to disk.
+#[test]
+fn read_only_bundle_inspect_keeps_an_unsaved_draft() {
+    use serde_json::json;
+    let mut f = fixture();
+    let bundle = f._dir.path().join("inspect.json");
+    f.ws.run_action(
+        "studio_bundle_export",
+        &json!({"out": bundle.to_string_lossy(), "writer_id": "writer-a"}),
+    )
+    .unwrap();
+
+    f.ws.edit("Unsaved prose that must stay unsaved.");
+    assert_eq!(f.ws.desk().save_state, SaveState::Dirty);
+    let saved_text = f.ws.desk().saved_text.clone();
+
+    let inspected =
+        f.ws.run_action(
+            "studio_bundle_inspect",
+            &json!({"path": bundle.to_string_lossy()}),
+        )
+        .unwrap();
+    assert_eq!(inspected["valid"], json!(true), "{inspected}");
+    assert_eq!(inspected["changed"], json!(false));
+    assert_eq!(f.ws.desk().save_state, SaveState::Dirty);
+    assert_eq!(f.ws.desk().draft, "Unsaved prose that must stay unsaved.");
+    assert_eq!(f.ws.desk().saved_text, saved_text);
+
+    let dry =
+        f.ws.run_action(
+            "studio_bundle_inspect",
+            &json!({"path": bundle.to_string_lossy(), "dry_run": true}),
+        )
+        .unwrap();
+    assert_eq!(dry["dry_run"], json!(true), "{dry}");
+    assert_eq!(f.ws.desk().save_state, SaveState::Dirty);
+    assert_eq!(f.ws.desk().draft, "Unsaved prose that must stay unsaved.");
+    assert_eq!(f.ws.desk().saved_text, saved_text);
+}
+
 /// A refusal comes back with its next step, and is kept as the outcome.
 #[test]
 fn a_refused_action_says_what_to_do_next() {

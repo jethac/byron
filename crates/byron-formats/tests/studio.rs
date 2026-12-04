@@ -388,11 +388,21 @@ fn flag_review_preserves_local_conflicts_and_surfaces_them_once() {
         .into_iter()
         .filter(|fact| fact.confidence == Confidence::Proposed)
         .count();
-    assert_eq!(proposed, 1, "the fact conflict reaches the queue");
+    assert_eq!(
+        proposed, 0,
+        "fact conflicts use the review lane, not synthetic canon"
+    );
     let conflicts = target
         .proposals(None, Some(byron_formats::STUDIO_CONFLICT_KIND))
         .unwrap();
-    assert_eq!(conflicts.len(), 3, "entity/thread/node conflict items");
+    assert_eq!(conflicts.len(), 4, "entity/fact/thread/node conflict items");
+    let fact_conflict = conflicts
+        .iter()
+        .find(|(_, _, payload, _)| payload["kind"] == "fact")
+        .expect("fact conflict is queued for review");
+    assert_eq!(fact_conflict.2["id"], "fact_shared");
+    assert!(fact_conflict.2["local"].is_object());
+    assert!(fact_conflict.2["incoming"].is_object());
 
     let again = import_studio_bundle(&target, &path, ConflictPolicy::FlagReview, false).unwrap();
     assert!(!again.changed, "{again:?}");
@@ -402,7 +412,7 @@ fn flag_review_preserves_local_conflicts_and_surfaces_them_once() {
             .proposals(None, Some(byron_formats::STUDIO_CONFLICT_KIND))
             .unwrap()
             .len(),
-        3
+        4
     );
 }
 
@@ -459,4 +469,285 @@ fn dry_run_import_reports_without_writing() {
     assert_eq!(preview.imported.entities, 1);
     assert!(target.entities(&Scope::Author, None).unwrap().is_empty());
     assert!(target.facts(&Scope::Author, None, None).unwrap().is_empty());
+}
+
+fn scene_with_chunk(store: &Store, scene_id: &str, chunk_id: &str) {
+    let scene = Scene {
+        id: SceneId::from_string(scene_id),
+        position: pos(1),
+        title: "Arrival".to_string(),
+        text: "The lamp was lit.".to_string(),
+        status: SceneStatus::Written,
+    };
+    store.upsert_scene(&scene).unwrap();
+    store
+        .insert_chunk(&Chunk {
+            id: ChunkId::from_string(chunk_id),
+            scene: scene.id,
+            position: pos(1),
+            text: "The lamp was lit.".to_string(),
+            entities: vec![],
+            embedding: None,
+        })
+        .unwrap();
+}
+
+fn marker_record(id: &str, chunk: &str, note: &str, note_visibility: NoteVisibility) -> Marker {
+    Marker {
+        id: MarkerId::from_string(id),
+        span: Span {
+            chunk: ChunkId::from_string(chunk),
+            byte_start: 0,
+            byte_end: 4,
+        },
+        position: pos(1),
+        kind: MarkerKind::Foreshadow,
+        thread: None,
+        fact: None,
+        note: note.to_string(),
+        note_visibility,
+    }
+}
+
+fn phase_record(id: &str, entity: &str, from: u32, until: Option<u32>) -> VoicePhase {
+    VoicePhase {
+        id: PhaseId::from_string(id),
+        entity: EntityId::from_string(entity),
+        label: format!("phase {id}"),
+        from: pos(from),
+        until: until.map(pos),
+        card: serde_json::json!({"name": "Mira"})
+            .as_object()
+            .unwrap()
+            .clone(),
+        examples_from_prose: false,
+    }
+}
+
+fn plan_span(id: &str, parent: Option<&str>, label: &str, from: u32, until: u32) -> PlanNode {
+    PlanNode {
+        id: NodeId::from_string(id),
+        parent: parent.map(NodeId::from_string),
+        order: 1,
+        label: label.to_string(),
+        span: (pos(from), Some(pos(until))),
+        summary: format!("PRIVATE-{id}"),
+        synopsis: None,
+        synopsis_provenance: None,
+        threads: vec![],
+        facts_to_establish: vec![],
+        facts_to_plant: vec![],
+        status: NodeStatus::Planned,
+    }
+}
+
+#[test]
+fn export_refuses_to_clobber_a_different_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = writer_store("a");
+    let out = dir.path().join("bundle.json");
+    std::fs::write(&out, b"local bytes").unwrap();
+
+    for dry_run in [false, true] {
+        let error = export_studio_bundle(&store, &out, "writer-a", dry_run)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("refusing to overwrite"), "{error}");
+        assert_eq!(std::fs::read(&out).unwrap(), b"local bytes");
+    }
+}
+
+#[test]
+fn take_incoming_preserves_nonempty_author_marker_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Store::open_memory().unwrap();
+    source
+        .upsert_entity(&entity("ent_shared", "Mira", ""))
+        .unwrap();
+    scene_with_chunk(&source, "scene_source", "chunk_shared");
+    source
+        .insert_marker(&marker_record(
+            "marker_shared",
+            "chunk_shared",
+            "shared translator note",
+            NoteVisibility::Translator,
+        ))
+        .unwrap();
+    let path = dir.path().join("bundle.json");
+    export_studio_bundle(&source, &path, "writer-a", false).unwrap();
+
+    let target = Store::open_memory().unwrap();
+    scene_with_chunk(&target, "scene_target", "chunk_shared");
+    target
+        .insert_marker(&marker_record(
+            "marker_shared",
+            "chunk_shared",
+            "PRIVATE-AUTHOR-MARKER-NOTE",
+            NoteVisibility::Author,
+        ))
+        .unwrap();
+
+    let report = import_studio_bundle(&target, &path, ConflictPolicy::TakeIncoming, false).unwrap();
+    let marker = target
+        .marker(&MarkerId::from_string("marker_shared"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker.note, "PRIVATE-AUTHOR-MARKER-NOTE");
+    assert_eq!(marker.note_visibility, NoteVisibility::Author);
+    assert!(report
+        .conflicts
+        .iter()
+        .any(|conflict| conflict.id == "marker_shared"
+            && conflict.resolution == "local_author_note_kept"));
+
+    let conflicts = target
+        .proposals(None, Some(byron_formats::STUDIO_CONFLICT_KIND))
+        .unwrap();
+    assert_eq!(conflicts.len(), 1);
+    let payload = &conflicts[0].2;
+    assert_eq!(payload["kind"], "marker");
+    assert_eq!(payload["id"], "marker_shared");
+    assert_eq!(payload["incoming"]["note"], "shared translator note");
+    assert!(
+        !payload.to_string().contains("PRIVATE-AUTHOR-MARKER-NOTE"),
+        "the private note must not be copied into the review lane"
+    );
+}
+
+#[test]
+fn take_incoming_marker_with_missing_chunk_keeps_local_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Store::open_memory().unwrap();
+    source
+        .upsert_entity(&entity("ent_shared", "Mira", ""))
+        .unwrap();
+    scene_with_chunk(&source, "scene_source", "chunk_source");
+    source
+        .insert_marker(&marker_record(
+            "marker_shared",
+            "chunk_source",
+            "incoming note",
+            NoteVisibility::Translator,
+        ))
+        .unwrap();
+    let path = dir.path().join("bundle.json");
+    export_studio_bundle(&source, &path, "writer-a", false).unwrap();
+
+    let target = Store::open_memory().unwrap();
+    scene_with_chunk(&target, "scene_target", "chunk_target");
+    target
+        .insert_marker(&marker_record(
+            "marker_shared",
+            "chunk_target",
+            "local note",
+            NoteVisibility::Reader,
+        ))
+        .unwrap();
+
+    let report = import_studio_bundle(&target, &path, ConflictPolicy::TakeIncoming, false).unwrap();
+    let marker = target
+        .marker(&MarkerId::from_string("marker_shared"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker.span.chunk, ChunkId::from_string("chunk_target"));
+    assert_eq!(marker.note, "local note");
+    assert_eq!(report.skipped, 1);
+    assert!(report.conflicts.iter().any(|conflict| {
+        conflict.kind == "marker"
+            && conflict.id == "marker_shared"
+            && conflict.resolution == "skipped_missing_chunk"
+    }));
+}
+
+#[test]
+fn plan_span_conflict_skips_dependent_child_without_aborting_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Store::open_memory().unwrap();
+    source
+        .upsert_entity(&entity("ent_shared", "Mira", ""))
+        .unwrap();
+    source
+        .insert_node(&plan_span("node_parent", None, "Widened parent", 1, 5))
+        .unwrap();
+    source
+        .insert_node(&plan_span(
+            "node_child",
+            Some("node_parent"),
+            "Incoming child",
+            3,
+            4,
+        ))
+        .unwrap();
+    source
+        .insert_fact(&fact("fact_new", "ent_shared", "unrelated fact", ""))
+        .unwrap();
+    let path = dir.path().join("bundle.json");
+    export_studio_bundle(&source, &path, "writer-a", false).unwrap();
+
+    let target = Store::open_memory().unwrap();
+    target
+        .insert_node(&plan_span("node_parent", None, "Local parent", 1, 2))
+        .unwrap();
+
+    let report = import_studio_bundle(&target, &path, ConflictPolicy::FlagReview, false).unwrap();
+    let parent = target
+        .node(&NodeId::from_string("node_parent"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(parent.label, "Local parent");
+    assert_eq!(parent.span, (pos(1), Some(pos(2))));
+    assert!(target
+        .node(&NodeId::from_string("node_child"))
+        .unwrap()
+        .is_none());
+    assert!(target
+        .fact(&FactId::from_string("fact_new"), &Scope::Author)
+        .unwrap()
+        .is_some());
+    assert_eq!(report.skipped, 1);
+    assert!(report.conflicts.iter().any(|conflict| {
+        conflict.kind == "plan_node"
+            && conflict.id == "node_child"
+            && conflict.resolution == "skipped_parent_span"
+    }));
+}
+
+#[test]
+fn overlapping_voice_phase_is_skipped_without_aborting_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Store::open_memory().unwrap();
+    source
+        .upsert_entity(&entity("ent_shared", "Mira", ""))
+        .unwrap();
+    source
+        .upsert_phase(&phase_record("phase_incoming", "ent_shared", 2, Some(4)))
+        .unwrap();
+    source
+        .insert_fact(&fact("fact_new", "ent_shared", "unrelated fact", ""))
+        .unwrap();
+    let path = dir.path().join("bundle.json");
+    export_studio_bundle(&source, &path, "writer-a", false).unwrap();
+
+    let target = Store::open_memory().unwrap();
+    target
+        .upsert_entity(&entity("ent_shared", "Mira", ""))
+        .unwrap();
+    target
+        .upsert_phase(&phase_record("phase_local", "ent_shared", 1, Some(3)))
+        .unwrap();
+
+    let report = import_studio_bundle(&target, &path, ConflictPolicy::FlagReview, false).unwrap();
+    let phases = target.phases(&Scope::Author, None).unwrap();
+    assert_eq!(phases.len(), 1);
+    assert_eq!(phases[0].id, PhaseId::from_string("phase_local"));
+    assert!(target
+        .fact(&FactId::from_string("fact_new"), &Scope::Author)
+        .unwrap()
+        .is_some());
+    assert_eq!(report.skipped, 1);
+    assert!(report.conflicts.iter().any(|conflict| {
+        conflict.kind == "voice_phase"
+            && conflict.id == "phase_incoming"
+            && conflict.resolution == "skipped_overlap"
+    }));
 }

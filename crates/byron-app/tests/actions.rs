@@ -3418,6 +3418,119 @@ fn studio_bundle_actions_share_canon_without_private_notes_and_are_idempotent() 
 }
 
 #[test]
+fn studio_fact_conflicts_accept_or_dismiss_without_synthetic_canon() {
+    use byron_core::Store;
+
+    fn write_conflict_bundle(path: &std::path::Path) {
+        let source = Store::open_memory().unwrap();
+        source
+            .upsert_entity(&Entity {
+                id: EntityId::from_string("ent_heroine"),
+                kind: EntityKind::Character,
+                canonical: "Truename Vance".into(),
+                notes: String::new(),
+            })
+            .unwrap();
+        source
+            .insert_fact(&Fact {
+                id: FactId::from_string("fact_01"),
+                subject: EntityId::from_string("ent_heroine"),
+                predicate: "learned".into(),
+                object: FactObject::Literal("source tide".into()),
+                true_from: Position::new(1, 1, 1),
+                true_until: None,
+                revealed_at: Position::new(1, 1, 1),
+                known_by: vec![],
+                provenance: Provenance::Author,
+                confidence: Confidence::Asserted,
+                note: String::new(),
+                when: None,
+            })
+            .unwrap();
+        byron_formats::studio::export_studio_bundle(&source, path, "writer-a", false).unwrap();
+    }
+
+    let fact_in = |session: &AgentSession| {
+        author_tool(session, "canon_at", json!({}))["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|fact| fact["id"] == "fact_01")
+            .cloned()
+            .unwrap()
+    };
+    let conflict_item = |session: &AgentSession| {
+        author_tool(session, "queue_list", json!({"kind": "studio_conflict"}))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["detail"]["kind"] == "fact" && item["detail"]["id"] == "fact_01")
+            .cloned()
+            .unwrap()
+    };
+
+    let (dir, path) = series();
+    let bundle = dir.path().join("fact-conflict.json");
+    write_conflict_bundle(&bundle);
+    let session = author(&path);
+    let imported = author_tool(
+        &session,
+        "studio_bundle_import",
+        json!({"path": bundle.to_string_lossy()}),
+    );
+    assert_eq!(imported["changed"], json!(true), "{imported}");
+    assert!(fact_in(&session)["predicate"]
+        .as_str()
+        .is_some_and(|predicate| !predicate.starts_with("studio_conflict:")));
+
+    let item = conflict_item(&session);
+    assert_eq!(item["actions"], json!(["accept", "dismiss"]));
+    assert!(item["detail"]["local"].is_object());
+    assert!(item["detail"]["incoming"].is_object());
+
+    let dry = author_tool(
+        &session,
+        "queue_act",
+        json!({"kind": "studio_conflict", "id": item["id"], "action": "accept", "dry_run": true}),
+    );
+    assert_eq!(dry["changed"], json!(true), "{dry}");
+    assert_eq!(fact_in(&session)["object"], json!({"literal": "secret-01"}));
+
+    let accepted = author_tool(
+        &session,
+        "queue_act",
+        json!({"kind": "studio_conflict", "id": item["id"], "action": "accept"}),
+    );
+    assert_eq!(accepted["action"], json!("accepted"), "{accepted}");
+    let fact = fact_in(&session);
+    assert_eq!(fact["object"], json!({"literal": "source tide"}));
+    assert_eq!(fact["note"], json!("AUTHOR-ONLY citation 01"));
+    assert_eq!(
+        author_tool(&session, "queue_list", json!({"kind": "studio_conflict"}))["counts"]
+            ["studio_conflict"],
+        json!(0)
+    );
+
+    let (_dismiss_dir, dismiss_path) = series();
+    let dismiss_session = author(&dismiss_path);
+    author_tool(
+        &dismiss_session,
+        "studio_bundle_import",
+        json!({"path": bundle.to_string_lossy()}),
+    );
+    let dismiss_item = conflict_item(&dismiss_session);
+    let dismissed = author_tool(
+        &dismiss_session,
+        "queue_act",
+        json!({"kind": "studio_conflict", "id": dismiss_item["id"], "action": "dismiss"}),
+    );
+    assert_eq!(dismissed["action"], json!("dismissed"), "{dismissed}");
+    let fact = fact_in(&dismiss_session);
+    assert_eq!(fact["object"], json!({"literal": "secret-01"}));
+    assert_eq!(fact["note"], json!("AUTHOR-ONLY citation 01"));
+}
+
+#[test]
 fn marker_notes_are_author_only_until_promoted_to_a_translator_kit() {
     let (dir, path) = series();
     let session = author(&path);
