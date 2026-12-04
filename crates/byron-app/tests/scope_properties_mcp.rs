@@ -121,3 +121,53 @@ fn a_500_chapter_series_is_filtered_by_every_read_tool() {
         }
     }
 }
+
+/// B-50: studio bundle actions are Author-only writes and expose the
+/// registry's dry-run contract. A reader session is refused before any
+/// bundle path is read.
+#[test]
+fn studio_bundle_actions_are_author_only_and_have_dry_runs() {
+    use byron_app::actions;
+
+    let names = [
+        "studio_bundle_export",
+        "studio_bundle_inspect",
+        "studio_bundle_import",
+    ];
+    for name in names {
+        let action = actions::find(name).unwrap_or_else(|| panic!("{name} is registered"));
+        assert_eq!(action.journey, "B-50", "{name}");
+        assert!(action.writes, "{name} is a write action");
+        assert_eq!(
+            actions::input_schema(action)["properties"]["dry_run"]["type"],
+            "boolean",
+            "{name} supports dry_run"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("scope.byron");
+    {
+        let project = StudioProject::create(&path, "Scope", "original").unwrap();
+        scope_series::reader_clock_case(project.store(), 1, 1, 1).unwrap();
+    }
+    let session = AgentSession::open(
+        &path,
+        Scope::Reader {
+            upto: Position::end_of_chapter(1, 1),
+        },
+    )
+    .unwrap();
+    for name in names {
+        let reply = mcp::handle(
+            &session,
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": {}}}),
+        )
+        .unwrap();
+        assert_eq!(reply["result"]["isError"], json!(true), "{name}: {reply}");
+        assert!(reply["result"]["structuredContent"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Author session"));
+    }
+}

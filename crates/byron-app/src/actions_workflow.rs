@@ -450,6 +450,7 @@ pub(crate) fn queue_list(
                 "marker_reanchor": 0,
                 "translator_return": 0,
                 "stale_review": 0,
+                "studio_conflict": 0,
                 "total": 0,
             },
             "items": [],
@@ -465,6 +466,7 @@ pub(crate) fn queue_list(
         ("marker_reanchor", 0),
         ("translator_return", 0),
         ("stale_review", 0),
+        ("studio_conflict", 0),
     ]);
 
     // 1. Extraction lane: proposed facts awaiting assertion + pending extraction proposals.
@@ -564,6 +566,28 @@ pub(crate) fn queue_list(
         }
     }
 
+    // 6. Studio-bundle conflicts kept for review (B-50).
+    for p in snap
+        .proposals
+        .iter()
+        .filter(|p| p.kind == byron_formats::STUDIO_CONFLICT_KIND)
+    {
+        *counts.get_mut("studio_conflict").unwrap() += 1;
+        if filter_kind == "all" || filter_kind == "studio_conflict" {
+            items.push(json!({
+                "kind": "studio_conflict",
+                "id": p.id,
+                "title": format!(
+                    "Studio conflict: {} {}",
+                    p.payload["kind"].as_str().unwrap_or("record"),
+                    p.payload["id"].as_str().unwrap_or("")
+                ),
+                "actions": ["dismiss"],
+                "detail": p.payload,
+            }));
+        }
+    }
+
     let total: usize = counts.values().sum();
     Ok(json!({
         "counts": {
@@ -572,6 +596,7 @@ pub(crate) fn queue_list(
             "marker_reanchor": counts["marker_reanchor"],
             "translator_return": counts["translator_return"],
             "stale_review": counts["stale_review"],
+            "studio_conflict": counts["studio_conflict"],
             "total": total,
         },
         "items": items,
@@ -587,7 +612,7 @@ pub(crate) fn queue_act(
     let kind = text(args, "kind").ok_or_else(|| {
         ActionError::new(
             "`kind` is required.",
-            "Pass `kind` from queue_list: extraction, continuity, marker_reanchor, translator_return, or stale_review.",
+            "Pass `kind` from queue_list: extraction, continuity, marker_reanchor, translator_return, stale_review, or studio_conflict.",
         )
     })?;
     let id = text(args, "id").ok_or_else(|| {
@@ -648,6 +673,29 @@ pub(crate) fn queue_act(
             }
             if !dry_run {
                 byron_core::stale::dismiss_stale_flag(store, id).map_err(store_error)?;
+            }
+            Ok(
+                json!({ "dry_run": dry_run, "changed": true, "kind": kind, "id": id, "action": "dismissed" }),
+            )
+        }
+        ("studio_conflict", "dismiss" | "reject" | "resolve") => {
+            let store = session.project.store();
+            let proposal = byron_studio::ProposalId::from_string(id);
+            let pending = store
+                .proposals(
+                    Some(ProposalStatus::Pending),
+                    Some(byron_formats::STUDIO_CONFLICT_KIND),
+                )
+                .map_err(store_error)?
+                .into_iter()
+                .any(|(pid, _, _, _)| pid == proposal);
+            if !pending {
+                return Ok(json!({ "dry_run": dry_run, "changed": false, "kind": kind, "id": id }));
+            }
+            if !dry_run {
+                store
+                    .decide_proposal(&proposal, ProposalStatus::Rejected)
+                    .map_err(store_error)?;
             }
             Ok(
                 json!({ "dry_run": dry_run, "changed": true, "kind": kind, "id": id, "action": "dismissed" }),

@@ -207,6 +207,13 @@ pub struct Marker {
 }
 ```
 
+**Decision #59 (kit redaction defaults).** Marker notes default to
+`NoteVisibility::Author`; a note stays out of translator and reader kits
+until the author explicitly promotes it. The Desk marker bar exposes a
+one-click `Promote to translator` / `Make author-only` toggle over
+`marker_edit`, and `marker_add` sends no note to a translator kit unless
+that choice was made.
+
 Bunnies have no position, so no scope predicate can ever admit them. This is enforced by the type, not by a filter.
 
 ### 3.5 Voice phases
@@ -547,8 +554,8 @@ Steps 1 and 6 run in Byron's CI. Steps 2 to 6 run in Housecat's CI against the p
 2. ~~Python core reuse.~~ Decided: none. Clean Rust implementation from the design. See section 2.
 3. **Position stability under reordering.** ULIDs on scenes with positions as a separate ordering table, or positions on the scene row. Leaning ordering table.
 4. **Extraction quality on local models.** Whether a local model can produce usable triples, or whether extraction should default to a frontier model even when drafting is local.
-5. **Kit redaction defaults.** Whether marker notes default to Translator-visible or Author-only. Leaning Author-only with a one-click promote.
-6. **Multi-writer.** Per-writer notebooks in one series database, or one database per writer with a shared canon export. Deferred past M3.
+5. ~~**Kit redaction defaults.** Whether marker notes default to Translator-visible or Author-only. Leaning Author-only with a one-click promote.~~ **Decided (#59):** marker notes default to `NoteVisibility::Author`; an explicit one-click promote makes them Translator-visible. Default notes never appear in a translator kit.
+6. ~~**Multi-writer.** Per-writer notebooks in one series database, or one database per writer with a shared canon export. Deferred past M3.~~ **Decided (#88 / B-50):** one `.byron` database per writer plus deterministic shared-canon studio bundles (`byron-studio-bundle-v1`). Each writer's Notebook and Author-only marker notes stay strictly local and are never exported; export, inspect and conflict-safe merge are registry actions.
 
 ---
 

@@ -184,6 +184,7 @@ pub(crate) fn marker_list(
             "position": position,
             "text": words,
             "note": marker.note,
+            "note_visibility": byron_core::scope::visibility_str(marker.note_visibility),
             "thread": marker.thread.as_ref().map(|t| t.as_str().to_string()),
             "fact": marker.fact.as_ref().map(|f| f.as_str().to_string()),
         }));
@@ -247,6 +248,15 @@ pub(crate) fn marker_add(
     let note = text(args, "note").unwrap_or_default().to_string();
     let thread = text(args, "thread").map(str::to_string);
     let fact = text(args, "fact").map(str::to_string);
+    let note_visibility = match text(args, "note_visibility") {
+        Some(value) => byron_core::scope::visibility_from_str(value).ok_or_else(|| {
+            ActionError::new(
+                format!("`note_visibility` is `{value}`."),
+                "Use `author`, `translator` or `reader`.",
+            )
+        })?,
+        None => byron_core::model::NoteVisibility::Author,
+    };
 
     // The same words marked the same way are the same marker.
     let store = session.project.store();
@@ -271,12 +281,16 @@ pub(crate) fn marker_add(
         });
     let preview = json!({
         "kind": kind_name(kind), "scene": scene.id, "text": words,
-        "note": note, "thread": thread, "fact": fact,
+        "note": note, "note_visibility": byron_core::scope::visibility_str(note_visibility),
+        "thread": thread, "fact": fact,
     });
     if same || dry_run {
         return Ok(json!({ "dry_run": dry_run, "changed": !same, "marker": preview }));
     }
-    session
+    let marker_note = note.clone();
+    let marker_thread = thread.clone();
+    let marker_fact = fact.clone();
+    let snapshot = session
         .project
         .mark_selection(MarkerSelection {
             scene_id: scene.id.clone(),
@@ -291,6 +305,27 @@ pub(crate) fn marker_add(
             clear_fact: false,
         })
         .map_err(|e| refused("The marker was not saved", e))?;
+    if note_visibility != byron_core::model::NoteVisibility::Author {
+        let created = snapshot
+            .markers
+            .iter()
+            .find(|marker| {
+                marker.span == span
+                    && marker.kind == kind
+                    && marker.note == marker_note
+                    && marker.thread.as_ref().map(|t| t.as_str().to_string()) == marker_thread
+                    && marker.fact.as_ref().map(|f| f.as_str().to_string()) == marker_fact
+            })
+            .cloned()
+            .ok_or_else(|| refused("The marker was not saved", "new marker is missing"))?;
+        let mut updated = created;
+        updated.note_visibility = note_visibility;
+        session
+            .project
+            .store()
+            .insert_marker(&updated)
+            .map_err(|e| refused("The marker visibility was not saved", e))?;
+    }
     Ok(json!({ "dry_run": false, "changed": true, "marker": preview }))
 }
 

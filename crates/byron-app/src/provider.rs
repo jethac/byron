@@ -24,8 +24,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::runtime::{spawn, JoinHandle};
 use byron_providers::{
-    CompletionRequest, CompletionResponse, Message, OpenAiCompatibleProvider, Provider,
-    ProviderConfig, Role, RoleBinding, RoleSettings,
+    AnthropicProvider, CompletionRequest, CompletionResponse, Message, OpenAiCompatibleProvider,
+    Provider, ProviderConfig, ProviderKind, Role, RoleBinding, RoleSettings,
 };
 use byron_studio::{Confidence, Fact, FactObject, ProjectSnapshot, Provenance, StudioProject};
 use serde::{Deserialize, Serialize};
@@ -404,10 +404,15 @@ impl ProviderService {
         anyhow::ensure!(!name.is_empty(), "Provider name is required");
         let model = config.model.trim().to_string();
         anyhow::ensure!(!model.is_empty(), "Provider model is required");
-        // Reuse the compatible adapter's tested URL validation (http(s),
-        // host, no userinfo/query/fragment; generic errors).
-        OpenAiCompatibleProvider::new(&config.base_url, &model, None)
-            .map_err(|error| anyhow::anyhow!("Provider endpoint is not usable: {error}"))?;
+        // Reuse the adapters' tested URL validation (http(s), host, no
+        // userinfo/query/fragment; generic errors).
+        let endpoint = match config.kind {
+            ProviderKind::Anthropic => {
+                AnthropicProvider::new(&config.base_url, &model, None).map(|_| ())
+            }
+            _ => OpenAiCompatibleProvider::new(&config.base_url, &model, None).map(|_| ()),
+        };
+        endpoint.map_err(|error| anyhow::anyhow!("Provider endpoint is not usable: {error}"))?;
 
         // Transactional: mutate a candidate, persist it, and only then
         // swap it into the live settings under the same lock. A failed
@@ -622,7 +627,17 @@ impl ProviderService {
             None => None,
         };
 
-        let provider = OpenAiCompatibleProvider::new(&config.base_url, &binding.model, api_key)?;
+        let provider: Box<dyn Provider> = match config.kind {
+            ProviderKind::Anthropic => Box::new(
+                AnthropicProvider::new(&config.base_url, &binding.model, api_key)?
+                    .with_context_window(config.context_window),
+            ),
+            _ => Box::new(OpenAiCompatibleProvider::new(
+                &config.base_url,
+                &binding.model,
+                api_key,
+            )?),
+        };
         let completion = CompletionRequest {
             messages: request.messages,
             max_output_tokens,

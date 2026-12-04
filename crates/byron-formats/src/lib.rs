@@ -25,6 +25,7 @@ pub mod project;
 pub mod publish;
 pub mod returns;
 pub mod scrivener;
+pub mod studio;
 pub mod templates;
 pub mod wire;
 mod xml_util;
@@ -61,6 +62,11 @@ pub use project::{
 };
 pub use publish::{publish_docx, publish_html};
 pub use scrivener::{import_scrivener, rtf_to_text, ScrivenerImportReport};
+pub use studio::{
+    export_studio_bundle, import_studio_bundle, inspect_studio_bundle, ConflictPolicy,
+    StudioBundle, StudioBundleCounts, StudioConflict, StudioExportReport, StudioImportReport,
+    StudioInspectReport, StudioMarker, StudioPhase, STUDIO_BUNDLE_FORMAT, STUDIO_CONFLICT_KIND,
+};
 pub use templates::{
     apply_story_template, build_story_template, list_story_templates, StoryTemplateInfo,
     TemplateApplyOptions, TemplateApplyReport,

@@ -3329,3 +3329,158 @@ fn pr3_ux_workflow_actions_and_planner_operations() {
         "expected genericised name: {syn_text}"
     );
 }
+
+// ---- B-50: multi-writer studio canon bundles ------------------------------
+
+#[test]
+fn studio_bundle_actions_share_canon_without_private_notes_and_are_idempotent() {
+    let (dir, path) = series();
+    let session = author(&path);
+    author_tool(
+        &session,
+        "note_add",
+        json!({"body": "PRIVATE-STUDIO-NOTEBOOK-91"}),
+    );
+    author_tool(
+        &session,
+        "marker_add",
+        json!({
+            "scene": "1.8.1",
+            "kind": "note",
+            "text": "marker-08",
+            "note": "PRIVATE-STUDIO-AUTHOR-MARKER-91"
+        }),
+    );
+    let out = dir.path().join("studio-bundle.json");
+    let exported = author_tool(
+        &session,
+        "studio_bundle_export",
+        json!({"out": out.to_string_lossy(), "writer_id": "writer-a"}),
+    );
+    assert_eq!(exported["changed"], json!(true), "{exported}");
+    assert_eq!(exported["writer_id"], json!("writer-a"));
+    assert_eq!(exported["counts"]["facts"], json!(CHAPTERS));
+    let raw = std::fs::read_to_string(&out).unwrap();
+    assert!(!raw.contains("PRIVATE-STUDIO-NOTEBOOK-91"), "{raw}");
+    assert!(!raw.contains("PRIVATE-STUDIO-AUTHOR-MARKER-91"), "{raw}");
+    assert!(!raw.contains("AUTHOR-ONLY"), "{raw}");
+
+    let inspected = author_tool(
+        &session,
+        "studio_bundle_inspect",
+        json!({"path": out.to_string_lossy()}),
+    );
+    assert_eq!(inspected["valid"], json!(true), "{inspected}");
+    assert_eq!(inspected["writer_id"], json!("writer-a"));
+    assert_eq!(inspected["counts"]["facts"], json!(CHAPTERS));
+
+    let target_dir = tempfile::tempdir().unwrap();
+    let target_path = target_dir.path().join("writer-b.byron");
+    StudioProject::create(&target_path, "Writer B", "original").unwrap();
+    let target = author(&target_path);
+    let imported = author_tool(
+        &target,
+        "studio_bundle_import",
+        json!({"path": out.to_string_lossy()}),
+    );
+    assert_eq!(imported["changed"], json!(true), "{imported}");
+    assert_eq!(imported["conflict_policy"], json!("flag_review"));
+    assert_eq!(imported["counts"]["facts"], json!(CHAPTERS));
+    assert!(
+        author_tool(&target, "canon_at", json!({}))["facts"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= CHAPTERS as usize
+    );
+    assert_eq!(
+        author_tool(&target, "note_list", json!({}))["notes"],
+        json!([]),
+        "writer A's notebook never arrives"
+    );
+    let again = author_tool(
+        &target,
+        "studio_bundle_import",
+        json!({"path": out.to_string_lossy()}),
+    );
+    assert_eq!(again["changed"], json!(false), "{again}");
+    assert_eq!(again["writes"], json!(0), "{again}");
+
+    let dry_out = dir.path().join("writer-b-dry-run.json");
+    let dry = author_tool(
+        &target,
+        "studio_bundle_export",
+        json!({"out": dry_out.to_string_lossy(), "dry_run": true}),
+    );
+    assert_eq!(dry["dry_run"], json!(true), "{dry}");
+    assert_eq!(dry["changed"], json!(true), "{dry}");
+    assert!(!dry_out.exists(), "a dry run wrote a bundle");
+}
+
+#[test]
+fn marker_notes_are_author_only_until_promoted_to_a_translator_kit() {
+    let (dir, path) = series();
+    let session = author(&path);
+    let text = "The lamp was lit. Nobody saw the lamp go out.";
+    author_tool(
+        &session,
+        "scene_save",
+        json!({"scene": "1.8.1", "text": text}),
+    );
+    author_tool(
+        &session,
+        "marker_add",
+        json!({
+            "scene": "1.8.1",
+            "kind": "foreshadow",
+            "text": "lamp",
+            "occurrence": 1,
+            "note": "MARKER-AUTHOR-ONLY-59"
+        }),
+    );
+    let listed = author_tool(&session, "marker_list", json!({"scene": "1.8.1"}));
+    assert_eq!(
+        listed["markers"][0]["note_visibility"],
+        json!("author"),
+        "{listed}"
+    );
+    let marker_id = listed["markers"][0]["id"].as_str().unwrap().to_string();
+
+    let first_kit = dir.path().join("kit-before.byron");
+    let first = author_tool(
+        &session,
+        "kit_export",
+        json!({"through_chapter": 8, "out": first_kit.to_string_lossy()}),
+    );
+    assert_eq!(first["changed"], json!(true), "{first}");
+    let kit = byron_formats::read_kit(&first_kit).unwrap();
+    assert!(kit
+        .markers
+        .iter()
+        .all(|marker| !marker.note.contains("MARKER-AUTHOR-ONLY-59")));
+
+    let promoted = author_tool(
+        &session,
+        "marker_edit",
+        json!({"id": marker_id, "note_visibility": "translator"}),
+    );
+    assert_eq!(promoted["changed"], json!(true), "{promoted}");
+    assert_eq!(
+        promoted["marker"]["note_visibility"],
+        json!("translator"),
+        "{promoted}"
+    );
+
+    let second_kit = dir.path().join("kit-after.byron");
+    let second = author_tool(
+        &session,
+        "kit_export",
+        json!({"through_chapter": 8, "out": second_kit.to_string_lossy()}),
+    );
+    assert_eq!(second["changed"], json!(true), "{second}");
+    let kit = byron_formats::read_kit(&second_kit).unwrap();
+    assert!(kit
+        .markers
+        .iter()
+        .any(|marker| marker.note.contains("MARKER-AUTHOR-ONLY-59")));
+}

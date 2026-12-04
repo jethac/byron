@@ -159,6 +159,7 @@ impl Settings {
                 base_url: base_url.trim().to_string(),
                 model: model.trim().to_string(),
                 key_ref: (!key_ref.is_empty()).then(|| key_ref.to_string()),
+                context_window: None,
             })
             .map(|_| ())
             .map_err(|e| e.to_string());

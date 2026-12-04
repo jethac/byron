@@ -185,6 +185,7 @@ fn provider_config(base_url: &str, key_ref: Option<&str>) -> ProviderConfig {
         base_url: base_url.to_string(),
         model: "test-model".to_string(),
         key_ref: key_ref.map(str::to_string),
+        context_window: None,
     }
 }
 

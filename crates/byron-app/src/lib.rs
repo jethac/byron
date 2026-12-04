@@ -29,6 +29,7 @@ mod actions_notebook;
 mod actions_phases;
 mod actions_plan;
 mod actions_project;
+mod actions_studio;
 mod actions_threads;
 mod actions_workflow;
 pub mod mcp;

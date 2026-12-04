@@ -189,6 +189,7 @@ fn parametric_leak_eval_zero_prompt_leaks_across_scopes() {
             base_url: mock.base_url.clone(),
             model: "eval-mock".into(),
             key_ref: None,
+            context_window: None,
         })
         .unwrap();
     for role in [Role::Ask, Role::Critic, Role::Drafter] {
