@@ -36,6 +36,8 @@ pub enum ProviderKind {
     /// Ollama's native API (reserved; the compatible `/v1` adapter is the
     /// supported path in this phase).
     Ollama,
+    /// Anthropic's native Messages API (`/v1/messages`).
+    Anthropic,
 }
 
 /// A named provider configuration. `key_ref` names an entry in the OS
@@ -48,6 +50,9 @@ pub struct ProviderConfig {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_ref: Option<String>,
+    /// Optional usable context window in tokens, for budgeting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
 }
 
 /// Binds a pipeline role to a provider, model and token budget.

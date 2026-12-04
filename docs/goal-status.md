@@ -3,7 +3,14 @@
 Living status for the plan in `B:\docs\notes\GOAL.md` (written 2026-11-23). This file
 covers the Byron repo only. It is kept on `main`.
 
-Last updated: 2026-11-26 (Wave 3 Final Verification & NVDA step prep on `bd52882`).
+Last updated: 2026-12-04 (B-50 studio collaboration and polish).
+
+**State at 2026-12-04 (B-50 / #88 / #59 / #60 / B-49):**
+- **50/50 journeys:** added `studio_bundle_export` / `studio_bundle_inspect` / `studio_bundle_import` (deterministic `byron-studio-bundle-v1`, Author-only, dry-run and idempotent) with a conflict-safe FlagReview/KeepLocal/TakeIncoming merge, one `.byron` database per writer, and a dedicated leak test proving Notebook captures, Author-only marker notes and provider keys never enter a bundle. TDD §11 q6 records the multi-writer decision.
+- **Kit redaction (#59):** marker notes default to `NoteVisibility::Author`; the Desk marker bar has a one-click `Promote to translator` / `Make author-only` toggle, and the default stays out of translator kits. TDD §3.4 and §11 q5 record the decision.
+- **Anthropic (#60):** `ProviderKind::Anthropic`, `AnthropicProvider` (`/v1/messages`, `x-api-key`, `anthropic-version: 2023-06-01`, system separation) and `ProviderConfig::context_window`, wired into the provider builder and covered by loopback conformance tests.
+- **B-49 drag-to-detach:** the Story Lines header has a pointer drag handle that opens the existing `MapWindow` after a >48px drag; the button, shortcuts and selftest docking step remain intact.
+- **Verification:** workspace tests, clippy and app build pass; `byron-studio --selftest` passes **70/70 steps across all 47 of its journeys**, including the new B-50 step.
 
 **State at 2026-11-26, Wave 3 (Release Build, Selftest & Cross-App Verification):**
 - **Fresh Flagship Release Builds (`bd52882`, `--locked`, `D:\build\qa\*`):**

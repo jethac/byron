@@ -8,7 +8,7 @@ import {
 } from "@jethaforge";
 
 export component KitsView inherits VerticalLayout {
-    in-out property <string> kits-tab: "export"; // "export" | "compare" | "publish" | "import" | "obsidian"
+    in-out property <string> kits-tab: "export"; // "export" | "compare" | "publish" | "import" | "obsidian" | "studio"
 
     // ---- Export Kit (X-01, B-42)
     in-out property <string> kit-scope: "translator";
@@ -44,6 +44,12 @@ export component KitsView inherits VerticalLayout {
     in-out property <string> obsidian-export-out;
     in-out property <string> obsidian-import-path;
 
+    // ---- Studio Sync (B-50)
+    in-out property <string> studio-writer: "writer-a";
+    in-out property <string> studio-export-path;
+    in-out property <string> studio-import-path;
+    in-out property <string> studio-conflict-policy: "flag_review";
+
     in property <string> kit-message;
     in property <string> kit-error;
 
@@ -56,6 +62,11 @@ export component KitsView inherits VerticalLayout {
     callback import-format(kind: string, path: string, dry-run: bool);
     callback obsidian-export(scope: string, upto: string, out: string, dry-run: bool);
     callback obsidian-import(path: string, dry-run: bool);
+    callback studio-export(writer: string, path: string);
+    callback studio-inspect(path: string);
+    callback studio-merge(path: string, policy: string);
+    callback browse-studio-export();
+    callback browse-studio-import();
     callback browse-into(field: string);
 
     spacing: 0px;
@@ -73,6 +84,7 @@ export component KitsView inherits VerticalLayout {
                 { id: "publish", label: "Publish" },
                 { id: "import", label: "Import" },
                 { id: "obsidian", label: "Obsidian Vault" },
+                { id: "studio", label: "Studio Sync" },
             ];
         }
     }
@@ -533,6 +545,105 @@ export component KitsView inherits VerticalLayout {
                                 size: ControlSize.sm;
                                 enabled: root.obsidian-import-path != "";
                                 clicked => { root.obsidian-import(root.obsidian-import-path, false); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ================================================================
+            // TAB 6: STUDIO SYNC (`B-50`, #88)
+            // ================================================================
+            if root.kits-tab == "studio": HorizontalLayout {
+                spacing: Theme.space-4;
+
+                // Export this writer's shared canon.
+                Card {
+                    width: (root.width - 2 * Theme.space-5 - Theme.space-4) / 2;
+                    raised: false;
+                    card-padding: Theme.space-4;
+                    label: "Export studio bundle";
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+                        SectionHeader { title: "STUDIO SYNC · ONE DATABASE PER WRITER"; }
+                        Paragraph {
+                            text: "Share canon, plan, voice phases and threads as a deterministic byron-studio-bundle-v1 file. Your Notebook and Author-only marker notes never leave this project.";
+                            font-size: 12px;
+                            color: Theme.color.text-muted;
+                        }
+                        TextField {
+                            size: ControlSize.sm;
+                            label: "Writer label";
+                            placeholder: "writer-a";
+                            text <=> root.studio-writer;
+                        }
+                        PathField {
+                            label: "New studio bundle (.json)";
+                            placeholder: "C:\\Writing\\studio-bundle.json";
+                            text <=> root.studio-export-path;
+                            browse-clicked => { root.browse-studio-export(); }
+                        }
+                        HorizontalLayout {
+                            alignment: end;
+                            Button {
+                                text: "Export studio bundle";
+                                left-icon: Icons.upload;
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.studio-export-path != "" && root.studio-writer != "";
+                                clicked => { root.studio-export(root.studio-writer, root.studio-export-path); }
+                            }
+                        }
+                    }
+                }
+
+                // Inspect or merge another writer's bundle.
+                Card {
+                    width: (root.width - 2 * Theme.space-5 - Theme.space-4) / 2;
+                    raised: false;
+                    card-padding: Theme.space-4;
+                    label: "Inspect or merge studio bundle";
+                    VerticalLayout {
+                        spacing: Theme.space-3;
+                        SectionHeader { title: "INSPECT / MERGE"; }
+                        Paragraph {
+                            text: "Inspect verifies the format and SHA-256 checksum. Merge keeps local conflicts for review by default, or choose another conflict policy.";
+                            font-size: 12px;
+                            color: Theme.color.text-muted;
+                        }
+                        PathField {
+                            label: "Studio bundle to inspect or merge (.json)";
+                            placeholder: "C:\\Writing\\writer-b-bundle.json";
+                            text <=> root.studio-import-path;
+                            browse-clicked => { root.browse-studio-import(); }
+                        }
+                        Select {
+                            label: "Conflict policy";
+                            value <=> root.studio-conflict-policy;
+                            options: [
+                                { value: "flag_review", label: "Flag for review (keep local)", enabled: true },
+                                { value: "keep_local", label: "Keep local", enabled: true },
+                                { value: "take_incoming", label: "Take incoming shared fields", enabled: true },
+                            ];
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            Button {
+                                text: "Inspect bundle";
+                                left-icon: Icons.eye;
+                                variant: ButtonVariant.outline;
+                                size: ControlSize.sm;
+                                enabled: root.studio-import-path != "";
+                                clicked => { root.studio-inspect(root.studio-import-path); }
+                            }
+                            Button {
+                                text: "Merge studio bundle";
+                                left-icon: Icons.download;
+                                variant: ButtonVariant.primary;
+                                size: ControlSize.sm;
+                                enabled: root.studio-import-path != "";
+                                clicked => { root.studio-merge(root.studio-import-path, root.studio-conflict-policy); }
                             }
                         }
                     }

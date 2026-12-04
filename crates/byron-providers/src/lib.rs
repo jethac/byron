@@ -9,6 +9,7 @@
 //! or log text, and are sent exactly once, as an `Authorization: Bearer`
 //! header.
 
+pub mod anthropic;
 pub mod keychain;
 pub mod roles;
 pub mod types;
@@ -18,6 +19,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::Deserialize;
 
+pub use anthropic::{AnthropicProvider, ANTHROPIC_BASE_URL, ANTHROPIC_VERSION};
 pub use roles::{ProviderConfig, ProviderKind, Role, RoleBinding, RoleSettings, SamplingParams};
 pub use types::{CompletionRequest, CompletionResponse, Message, Provider};
 

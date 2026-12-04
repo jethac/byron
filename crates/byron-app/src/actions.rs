@@ -32,6 +32,7 @@ use crate::actions_notebook as n;
 use crate::actions_phases as vp;
 use crate::actions_plan as pl;
 use crate::actions_project as p;
+use crate::actions_studio as st;
 use crate::actions_threads as t;
 use crate::actions_workflow as wf;
 
@@ -103,7 +104,11 @@ impl ActionSpec {
     /// Whether a caller can preview it: every write, and every action that
     /// sends something out only after an approved preview.
     pub fn previews(&self) -> bool {
-        self.writes || self.params.iter().any(|p| p.name == "approval")
+        self.writes
+            || self
+                .params
+                .iter()
+                .any(|p| p.name == "approval" || p.name == "dry_run")
     }
 }
 
@@ -963,6 +968,7 @@ static REGISTRY: &[ActionSpec] = &[
             ParamSpec { name: "start", kind: ParamKind::Integer, required: false, help: "Instead of text: where the selection starts, in UTF-16 units from the start of the scene." },
             ParamSpec { name: "end", kind: ParamKind::Integer, required: false, help: "Instead of text: where the selection ends." },
             ParamSpec { name: "note", kind: ParamKind::String, required: false, help: "Why it is marked. The author's alone unless a kit is told otherwise." },
+            ParamSpec { name: "note_visibility", kind: ParamKind::String, required: false, help: "author (default), translator or reader. Default notes stay out of translator kits." },
             ParamSpec { name: "thread", kind: ParamKind::String, required: false, help: "Id of the thread it belongs to, from thread_list." },
             ParamSpec { name: "fact", kind: ParamKind::String, required: false, help: "Id of the fact it rests on, from canon_at." },
         ],
@@ -1745,6 +1751,50 @@ static REGISTRY: &[ActionSpec] = &[
         run: p::draft_discard,
     },
     ActionSpec {
+        name: "studio_bundle_export",
+        title: "Export studio bundle",
+        journey: "B-50",
+        description: "Export this writer's shared canon as a deterministic byron-studio-bundle-v1 file. Notebook notes, author-only marker notes, entity notes, citations and plan summaries stay local. Author only.",
+        params: &[
+            ParamSpec { name: "out", kind: ParamKind::String, required: false, help: "Destination .json bundle path (must not exist yet, unless it is identical)." },
+            ParamSpec { name: "path", kind: ParamKind::String, required: false, help: "Alias for out." },
+            ParamSpec { name: "writer_id", kind: ParamKind::String, required: false, help: "This writer's stable label, for example writer-a. Defaults to author." },
+            ParamSpec { name: "writer", kind: ParamKind::String, required: false, help: "Alias for writer_id." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: st::studio_bundle_export,
+    },
+    ActionSpec {
+        name: "studio_bundle_inspect",
+        title: "Inspect studio bundle",
+        journey: "B-50",
+        description: "Validate a studio bundle's format and SHA-256 checksum and report its writer and shared record counts. Refuses corrupt or tampered files. Author only.",
+        params: &[
+            ParamSpec { name: "path", kind: ParamKind::String, required: false, help: "The studio bundle .json file." },
+            ParamSpec { name: "bundle", kind: ParamKind::String, required: false, help: "Alias for path." },
+            ParamSpec { name: "dry_run", kind: ParamKind::Boolean, required: false, help: "Validate and report without changing anything." },
+        ],
+        writes: false,
+        aliases: &[],
+        run: st::studio_bundle_inspect,
+    },
+    ActionSpec {
+        name: "studio_bundle_import",
+        title: "Merge studio bundle",
+        journey: "B-50",
+        description: "Merge a verified studio bundle into this writer's canon. Conflicts default to flag_review: keep local and surface the conflict in the Unified Queue. Idempotent: the same bundle twice writes nothing. Author only.",
+        params: &[
+            ParamSpec { name: "path", kind: ParamKind::String, required: false, help: "The studio bundle .json file." },
+            ParamSpec { name: "bundle", kind: ParamKind::String, required: false, help: "Alias for path." },
+            ParamSpec { name: "conflict_policy", kind: ParamKind::String, required: false, help: "flag_review (default), keep_local, or take_incoming." },
+            ParamSpec { name: "policy", kind: ParamKind::String, required: false, help: "Alias for conflict_policy." },
+        ],
+        writes: true,
+        aliases: &[],
+        run: st::studio_bundle_import,
+    },
+    ActionSpec {
         name: "story_lines",
         title: "Story Lines",
         journey: "B-33",
@@ -2183,6 +2233,9 @@ pub fn call_without_project(name: &str, args: &Value) -> ActionResult {
 pub fn input_schema(action: &ActionSpec) -> Value {
     let mut properties = Map::new();
     for p in action.params {
+        if p.name == "dry_run" && action.previews() {
+            continue;
+        }
         properties.insert(
             p.name.to_string(),
             json!({
@@ -2202,6 +2255,8 @@ pub fn input_schema(action: &ActionSpec) -> Value {
                 "type": "boolean",
                 "description": if action.writes {
                     "Report what would change and change nothing."
+                } else if action.params.iter().any(|p| p.name == "dry_run") {
+                    "Report the result and change nothing."
                 } else {
                     "Show exactly what would be sent, and to whom, and send nothing."
                 },

@@ -90,6 +90,7 @@ fn settings(dir: &std::path::Path, fake: &Fake) -> ProviderState {
             base_url: fake.base_url.clone(),
             model: "test-model".into(),
             key_ref: None,
+            context_window: None,
         })
         .unwrap();
     for role in [Role::Ask, Role::Critic, Role::Extractor, Role::Drafter] {

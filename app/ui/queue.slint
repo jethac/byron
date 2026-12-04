@@ -93,7 +93,7 @@ export component QueueView inherits VerticalLayout {
                     { id: "findings", label: "Findings (" + root.findings.length + ")" },
                     { id: "waiting", label: "Waiting markers (" + root.all-waiting-markers.length + ")" },
                     { id: "returns", label: "Returns (" + root.return-pending + ")" },
-                    { id: "proposals", label: "Proposals & Stale" },
+                    { id: "proposals", label: "Proposals & Conflicts" },
                     { id: "rules", label: "Rules" },
                 ];
             }
@@ -547,10 +547,10 @@ export component QueueView inherits VerticalLayout {
             padding: Theme.space-4;
             spacing: Theme.space-2;
 
-            SectionHeader { title: "PROPOSED FACTS & STALE REVIEWS"; }
+            SectionHeader { title: "PROPOSED FACTS, STUDIO CONFLICTS & STALE REVIEWS"; }
 
             for item in root.queue-items: Rectangle {
-                property <bool> show-it: item.kind == "extraction" || item.kind == "stale_review";
+                property <bool> show-it: item.kind == "extraction" || item.kind == "stale_review" || item.kind == "studio_conflict";
                 visible: self.show-it;
                 height: self.show-it ? p-card.preferred-height : 0px;
                 clip: true;

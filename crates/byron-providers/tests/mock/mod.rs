@@ -35,7 +35,13 @@ impl Request {
     }
 }
 
-type Responder = Arc<dyn Fn(&Request) -> (u16, String) + Send + Sync>;
+struct Reply {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+type Responder = Arc<dyn Fn(&Request) -> Reply + Send + Sync>;
 
 /// A running mock server.
 pub struct MockServer {
@@ -46,7 +52,25 @@ pub struct MockServer {
 impl MockServer {
     /// Start a server answering every request with `responder`.
     pub fn start(responder: impl Fn(&Request) -> (u16, String) + Send + Sync + 'static) -> Self {
-        Self::start_boxed(Arc::new(responder))
+        Self::start_boxed(Arc::new(move |request| {
+            let (status, body) = responder(request);
+            Reply {
+                status,
+                headers: Vec::new(),
+                body,
+            }
+        }))
+    }
+
+    /// Start a server that redirects every request to `location`.
+    #[allow(dead_code)]
+    pub fn start_redirect(location: impl Into<String>) -> Self {
+        let location = location.into();
+        Self::start_boxed(Arc::new(move |_| Reply {
+            status: 302,
+            headers: vec![("Location".to_string(), location.clone())],
+            body: String::new(),
+        }))
     }
 
     /// Stall mode: accepts connections, reads the request, then never
@@ -163,18 +187,25 @@ async fn serve(
     };
     requests.lock().expect("request lock").push(request.clone());
 
-    let (status, body) = responder(&request);
-    let reason = match status {
+    let reply = responder(&request);
+    let reason = match reply.status {
         200 => "OK",
+        302 => "Found",
         400 => "Bad Request",
         401 => "Unauthorized",
         500 => "Internal Server Error",
         _ => "Error",
     };
-    let response = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
+    let mut response = format!(
+        "HTTP/1.1 {} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        reply.status,
+        reply.body.len()
     );
+    for (name, value) in &reply.headers {
+        response.push_str(&format!("{name}: {value}\r\n"));
+    }
+    response.push_str("\r\n");
+    response.push_str(&reply.body);
     stream.write_all(response.as_bytes()).await?;
     stream.shutdown().await
 }

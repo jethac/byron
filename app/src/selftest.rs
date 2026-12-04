@@ -201,6 +201,7 @@ const JOURNEYS: &[&[&str]] = &[
     &["B-36", "B-35"], // 67 Unified Queue surfaces items and toggles checker rules live
     &["B-42", "B-46"], // 68 Kits Obsidian Vault exports a scoped reader vault cleanly
     &["B-38", "B-39"], // 69 Assist exclude_items drops excluded items & Rewrite previews cleanly
+    &["B-50"], // 70 Studio Sync exports/merges shared canon without private notebooks
 ];
 
 /// One line per journey, for the report and the docs.
@@ -254,6 +255,10 @@ const JOURNEY_NAMES: &[(&str, &str)] = &[
     ("A-02", "Script a whole job from the command line"),
     ("A-03", "Let an agent work through MCP"),
     ("A-06", "Preview before an agent changes anything"),
+    (
+        "B-50",
+        "Share canon between writers without sharing notebooks",
+    ),
 ];
 
 /// A stand-in for an OpenAI-compatible model on a loopback port, so the
@@ -4147,6 +4152,149 @@ const STEPS: &[Step] = &[
                 removed_id,
                 before_msgs.len(),
                 after_msgs.len()
+            ))
+        },
+    ),
+    (
+        "Studio Sync: writer A shares canon and a plan, never the notebook; writer B merges it and keeps their own notebook",
+        |app, dir| {
+            const PRIVATE_A_NOTEBOOK: &str = "PRIVATE-B50-WRITER-A-NOTEBOOK";
+            const PRIVATE_A_PLAN: &str = "PRIVATE-B50-WRITER-A-PLAN-SUMMARY";
+            let bundle = dir.join("writer-a-studio-bundle.json");
+            let writer_b_path = dir.join("writer-b.byron");
+            let _ = std::fs::remove_file(&bundle);
+            let _ = std::fs::remove_dir_all(&writer_b_path);
+
+            let (fact_id, plan_id) = {
+                let mut ws = app.workspace.borrow_mut();
+                let entity = ws
+                    .run_action("canon_at", &serde_json::json!({}))
+                    .map_err(|e| e.to_string())?["entities"][0]["id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                check(!entity.is_empty(), "no entity exists for the shared fact")?;
+                let fact = ws
+                    .run_action(
+                        "canon_record_fact",
+                        &serde_json::json!({
+                            "subject": entity,
+                            "predicate": "studio_shared",
+                            "object": "B-50 shared tide",
+                            "true_from": "1.1.1",
+                            "note": "writer A citation"
+                        }),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let plan = ws
+                    .run_action(
+                        "plan_save",
+                        &serde_json::json!({
+                            "request_key": "b50-shared-plan",
+                            "label": "B-50 shared plan",
+                            "from": "1.1.1",
+                            "until": "1.2.1",
+                            "summary": PRIVATE_A_PLAN,
+                            "synopsis": "B-50 shared synopsis"
+                        }),
+                    )
+                    .map_err(|e| e.to_string())?;
+                ws.run_action("note_add", &serde_json::json!({"body": PRIVATE_A_NOTEBOOK}))
+                    .map_err(|e| e.to_string())?;
+                let exported = ws
+                    .run_action(
+                        "studio_bundle_export",
+                        &serde_json::json!({
+                            "out": bundle.to_string_lossy(),
+                            "writer_id": "writer-a"
+                        }),
+                    )
+                    .map_err(|e| e.to_string())?;
+                check(
+                    exported["changed"] == serde_json::json!(true),
+                    format!("writer A export failed: {exported}"),
+                )?;
+                (
+                    fact["fact"]["id"].as_str().unwrap_or_default().to_string(),
+                    plan["node"]["id"]
+                        .as_str()
+                        .or_else(|| plan["id"].as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            };
+            check(!fact_id.is_empty(), "no shared fact id")?;
+
+            let raw = std::fs::read_to_string(&bundle).map_err(|e| e.to_string())?;
+            check(
+                !raw.contains(PRIVATE_A_NOTEBOOK),
+                "writer A's private notebook note is in the studio bundle",
+            )?;
+            check(
+                !raw.contains(PRIVATE_A_PLAN),
+                "writer A's private plan summary is in the studio bundle",
+            )?;
+            check(
+                raw.contains("B-50 shared tide"),
+                "the shared fact is missing from the bundle",
+            )?;
+
+            let writer_b =
+                byron_studio::StudioProject::create(&writer_b_path, "Writer B", "original")
+                    .map_err(|e| e.to_string())?;
+            writer_b
+                .capture_note("PRIVATE-B50-WRITER-B-NOTEBOOK")
+                .map_err(|e| e.to_string())?;
+            drop(writer_b);
+
+            let session =
+                byron_app::actions::AgentSession::open(&writer_b_path, byron_studio::Scope::Author)
+                    .map_err(|e| e.to_string())?;
+            let imported = byron_app::actions::call(
+                &session,
+                "studio_bundle_import",
+                &serde_json::json!({"path": bundle.to_string_lossy()}),
+            )
+            .map_err(|e| e.to_string())?;
+            check(
+                imported["changed"] == serde_json::json!(true),
+                format!("writer B import failed: {imported}"),
+            )?;
+            let canon = byron_app::actions::call(&session, "canon_at", &serde_json::json!({}))
+                .map_err(|e| e.to_string())?
+                .to_string();
+            check(
+                canon.contains("B-50 shared tide"),
+                "writer B did not receive the shared fact",
+            )?;
+            let plans = byron_app::actions::call(&session, "plan_list", &serde_json::json!({}))
+                .map_err(|e| e.to_string())?
+                .to_string();
+            check(
+                plans.contains("B-50 shared plan") && !plans.contains(PRIVATE_A_PLAN),
+                "writer B did not receive the shared plan without the private summary",
+            )?;
+            let notes = byron_app::actions::call(&session, "note_list", &serde_json::json!({}))
+                .map_err(|e| e.to_string())?
+                .to_string();
+            check(
+                notes.contains("PRIVATE-B50-WRITER-B-NOTEBOOK")
+                    && !notes.contains(PRIVATE_A_NOTEBOOK),
+                "writer B's notebook was not kept separate",
+            )?;
+            let again = byron_app::actions::call(
+                &session,
+                "studio_bundle_import",
+                &serde_json::json!({"path": bundle.to_string_lossy()}),
+            )
+            .map_err(|e| e.to_string())?;
+            check(
+                again["changed"] == serde_json::json!(false)
+                    && again["writes"] == serde_json::json!(0),
+                format!("re-import was not idempotent: {again}"),
+            )?;
+            Ok(format!(
+                "writer A fact {fact_id} and plan {plan_id} merged; notebooks stayed private"
             ))
         },
     ),

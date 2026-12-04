@@ -40,4 +40,8 @@ pub struct CompletionResponse {
 pub trait Provider: Send + Sync {
     async fn complete(&self, request: CompletionRequest) -> anyhow::Result<CompletionResponse>;
     async fn embed(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>>;
+    /// The configured usable context window for `model`, when known.
+    fn context_window(&self, _model: &str) -> Option<u32> {
+        None
+    }
 }

@@ -201,6 +201,7 @@ export component AppWindow inherits WorkspaceShell {
     in property <[WaitingMarkerRow]> waiting-markers;
     in property <[WaitingMarkerRow]> all-waiting-markers;
     in property <[SceneMarkerRow]> scene-markers;
+    in property <[string]> marker-visibilities;
     in property <string> marker-error;
     in property <string> marker-next;
     in-out property <string> marker-kind: "foreshadow";
@@ -216,6 +217,7 @@ export component AppWindow inherits WorkspaceShell {
     callback reattach-marker(proposal: string, anchor: int, cursor: int);
     callback reject-marker(proposal: string);
     callback delete-marker(id: string);
+    callback set-marker-visibility(id: string, visibility: string);
     public function mark-editor-selection() { desk-view.mark-editor-selection(); }
     public function reattach-to-editor-selection(proposal: string) { desk-view.reattach-to-editor-selection(proposal); }
 
@@ -374,6 +376,7 @@ export component AppWindow inherits WorkspaceShell {
     in property <string> lines-inspector-checker-body;
     in property <string> lines-inspector-checker-tone: "warning";
     callback move-lines-to-window();
+    callback detach-story-lines();
     callback lines-selection-changed(id: string);
     callback lines-thread-selected(id: string);
     callback open-line-item(id: string);
@@ -588,6 +591,10 @@ export component AppWindow inherits WorkspaceShell {
     in-out property <string> diff-b;
     in-out property <string> obsidian-export-out;
     in-out property <string> obsidian-import-path;
+    in-out property <string> studio-writer: "writer-a";
+    in-out property <string> studio-export-path;
+    in-out property <string> studio-import-path;
+    in-out property <string> studio-conflict-policy: "flag_review";
     in property <string> kit-message;
     in property <string> kit-error;
     in property <bool> diff-loaded;
@@ -601,6 +608,11 @@ export component AppWindow inherits WorkspaceShell {
     callback diff-kits(a: string, b: string);
     callback obsidian-export(scope: string, upto: string, out: string, dry-run: bool);
     callback obsidian-import(path: string, dry-run: bool);
+    callback studio-export(writer: string, path: string);
+    callback studio-inspect(path: string);
+    callback studio-merge(path: string, policy: string);
+    callback browse-studio-export();
+    callback browse-studio-import();
     callback browse-into(field: string);
 
     // =========================================================================
@@ -686,6 +698,7 @@ export component AppWindow inherits WorkspaceShell {
             scene-marks: root.scene-marks;
             waiting-markers: root.waiting-markers;
             scene-markers: root.scene-markers;
+            marker-visibilities: root.marker-visibilities;
             marker-error: root.marker-error;
             marker-next: root.marker-next;
             marker-kind <=> root.marker-kind;
@@ -722,6 +735,7 @@ export component AppWindow inherits WorkspaceShell {
             reattach-marker(p, a, c) => { root.reattach-marker(p, a, c); }
             reject-marker(p) => { root.reject-marker(p); }
             delete-marker(id) => { root.delete-marker(id); }
+            set-marker-visibility(id, v) => { root.set-marker-visibility(id, v); }
             open-queue-waiting => { root.queue-tab = "waiting"; root.navigate-view("check"); }
             accept-alias-offer(n, eid) => { root.accept-alias-offer(n, eid); }
             ignore-alias-offer(n) => { root.ignore-alias-offer(n); }
@@ -787,6 +801,7 @@ export component AppWindow inherits WorkspaceShell {
             thread-selected(id) => { root.lines-thread-selected(id); }
             open-item(id) => { root.open-line-item(id); }
             move-to-window => { root.move-lines-to-window(); }
+            detach-story-lines => { root.detach-story-lines(); }
             new-thread => { root.navigate-view("ledger"); }
             add-beat => { root.navigate-view("map"); }
             extend-thread => { root.navigate-view("ledger"); }
@@ -1076,6 +1091,10 @@ export component AppWindow inherits WorkspaceShell {
             import-path <=> root.import-path;
             obsidian-export-out <=> root.obsidian-export-out;
             obsidian-import-path <=> root.obsidian-import-path;
+            studio-writer <=> root.studio-writer;
+            studio-export-path <=> root.studio-export-path;
+            studio-import-path <=> root.studio-import-path;
+            studio-conflict-policy <=> root.studio-conflict-policy;
             kit-message: root.kit-message;
             kit-error: root.kit-error;
 
@@ -1088,6 +1107,11 @@ export component AppWindow inherits WorkspaceShell {
             import-format(k, p, d) => { root.import-format(k, p, d); }
             obsidian-export(s, u, o, d) => { root.obsidian-export(s, u, o, d); }
             obsidian-import(p, d) => { root.obsidian-import(p, d); }
+            studio-export(w, p) => { root.studio-export(w, p); }
+            studio-inspect(p) => { root.studio-inspect(p); }
+            studio-merge(p, policy) => { root.studio-merge(p, policy); }
+            browse-studio-export => { root.browse-studio-export(); }
+            browse-studio-import => { root.browse-studio-import(); }
             browse-into(f) => { root.browse-into(f); }
         }
 
