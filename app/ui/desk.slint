@@ -78,6 +78,7 @@ export component DeskView inherits Rectangle {
     in property <[EditorMark]> scene-marks;
     in property <[WaitingMarkerRow]> waiting-markers;
     in property <[SceneMarkerRow]> scene-markers;
+    in property <[string]> marker-visibilities;
     in property <string> marker-error;
     in property <string> marker-next;
     in-out property <string> marker-kind: "foreshadow";
@@ -91,6 +92,7 @@ export component DeskView inherits Rectangle {
     callback reattach-marker(proposal: string, anchor: int, cursor: int);
     callback reject-marker(proposal: string);
     callback delete-marker(id: string);
+    callback set-marker-visibility(id: string, visibility: string);
     callback open-queue-waiting();
 
     // ---- canon at cursor (B-14) & early names (B-15)
@@ -1080,7 +1082,7 @@ export component DeskView inherits Rectangle {
                             description: "Select prose in the editor and click Mark selection (Ctrl+M) to track foreshadowing, payoffs, and load-bearing lines.";
                         }
 
-                        for mk in root.scene-markers: Card {
+                        for mk[mk-index] in root.scene-markers: Card {
                             raised: true;
                             left-bar: mk.thread-color != transparent ? mk.thread-color : Theme.color.accent;
                             card-padding: Theme.space-3;
@@ -1099,6 +1101,21 @@ export component DeskView inherits Rectangle {
                                         compact: true;
                                     }
                                     Rectangle { horizontal-stretch: 1; }
+                                    if mk.note != "": Button {
+                                        text: (mk-index < root.marker-visibilities.length
+                                                ? root.marker-visibilities[mk-index] : "author") == "author"
+                                            ? "Promote to translator" : "Make author-only";
+                                        variant: ButtonVariant.ghost;
+                                        size: ControlSize.xs;
+                                        clicked => {
+                                            root.set-marker-visibility(
+                                                mk.id,
+                                                (mk-index < root.marker-visibilities.length
+                                                    ? root.marker-visibilities[mk-index] : "author") == "author"
+                                                    ? "translator" : "author"
+                                            );
+                                        }
+                                    }
                                     IconButton {
                                         icon: Icons.trash;
                                         label: "Delete marker";

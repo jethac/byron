@@ -190,6 +190,7 @@ export component StoryLinesView inherits Rectangle {
     callback thread-selected(id: string);
     callback open-item(id: string);
     callback move-to-window();
+    callback detach-story-lines();
     callback new-thread();
     callback add-beat();
     callback extend-thread();
@@ -518,6 +519,58 @@ export component StoryLinesView inherits Rectangle {
                     }
 
                     Rectangle { horizontal-stretch: 1; }
+
+                    // B-49: pointer drag-to-detach handle. A drag of more
+                    // than 48px pops Story Lines into its own window.
+                    Rectangle {
+                        width: 128px;
+                        height: 26px;
+                        horizontal-stretch: 0;
+                        border-radius: Theme.radius-sm;
+                        background: drag-touch.has-hover ? Theme.color.surface-hover : Theme.color.surface-raised;
+                        border-width: 1px;
+                        border-color: Theme.color.border-subtle;
+                        accessible-role: button;
+                        accessible-label: "Drag to pop Story Lines out into its own window";
+                        private property <length> origin-x;
+                        private property <length> origin-y;
+                        private property <bool> dragging;
+                        private property <bool> fired;
+                        drag-touch := TouchArea {
+                            mouse-cursor: grab;
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down) {
+                                    parent.origin-x = self.mouse-x;
+                                    parent.origin-y = self.mouse-y;
+                                    parent.dragging = true;
+                                    parent.fired = false;
+                                } else if (event.kind == PointerEventKind.up
+                                    || event.kind == PointerEventKind.cancel) {
+                                    parent.dragging = false;
+                                }
+                            }
+                            moved => {
+                                if (parent.dragging && !parent.fired) {
+                                    if (self.mouse-x - parent.origin-x > 48px
+                                        || self.mouse-x - parent.origin-x < -48px
+                                        || self.mouse-y - parent.origin-y > 48px
+                                        || self.mouse-y - parent.origin-y < -48px) {
+                                        parent.fired = true;
+                                        parent.dragging = false;
+                                        root.detach-story-lines();
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            cross-axis-alignment: center;
+                            Icon { icon: Icons.external-link; size: 12px; color: Theme.color.text-muted; }
+                            Label { text: "Drag to pop out"; font-size: 10px; color: Theme.color.text-muted; }
+                        }
+                    }
 
                     if root.width >= 1180px: Button {
                         text: root.lines-window-open ? "On 2nd screen" : "2nd screen";

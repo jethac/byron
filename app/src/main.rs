@@ -38,7 +38,7 @@ use byron_app::workspace::{
     CloseChoice, CloseTarget, FactInput, KitBound, PhaseInput, PlanInput, PlanLink, PlanNodeRow,
     SaveState, Workspace,
 };
-use byron_studio::{EntityKind, Fact, FactObject, Provenance};
+use byron_studio::{EntityKind, Fact, FactObject, NoteVisibility, Provenance};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use tools_frontend_slint::toasts::ToastManager;
 use tools_frontend_slint::{Action, Commands, Menu, MenuItem, ShellWindow, ThemeName};
@@ -322,6 +322,28 @@ impl App {
             w.set_restore_id(SharedString::default());
         }
         ui_ext::sync_extended(self, &ws);
+        let visibilities: Vec<SharedString> = w
+            .get_scene_markers()
+            .iter()
+            .map(|row| {
+                let visibility = ws
+                    .snapshot()
+                    .and_then(|snapshot| {
+                        snapshot
+                            .markers
+                            .iter()
+                            .find(|marker| marker.id.as_str() == row.id.as_str())
+                    })
+                    .map(|marker| marker.note_visibility)
+                    .unwrap_or(NoteVisibility::Author);
+                match visibility {
+                    NoteVisibility::Reader => "reader".into(),
+                    NoteVisibility::Translator => "translator".into(),
+                    NoteVisibility::Author => "author".into(),
+                }
+            })
+            .collect();
+        w.set_marker_visibilities(ModelRc::new(VecModel::from(visibilities)));
     }
 
     /// The open scene's markers, as marks over its text and as rows for
@@ -2430,6 +2452,28 @@ fn wire(app: &Rc<App>) {
             }
         })
     });
+    w.on_set_marker_visibility(|id, visibility| {
+        with_app(|app| {
+            let result = app.workspace.borrow_mut().run_action(
+                "marker_edit",
+                &serde_json::json!({ "id": id.as_str(), "note_visibility": visibility.as_str() }),
+            );
+            app.sync();
+            match result {
+                Ok(_) => {
+                    app.toasts.info(if visibility == "author" {
+                        "Marker note is Author only."
+                    } else {
+                        "Marker note promoted to translator visibility."
+                    });
+                }
+                Err(error) => {
+                    app.toasts
+                        .error(format!("{} {}", error.message, error.next));
+                }
+            }
+        })
+    });
     w.on_reattach_marker(|proposal, anchor, cursor| {
         with_app(|app| {
             app.marker_button("Marker reattached", |ws| {
@@ -2529,6 +2573,14 @@ fn wire(app: &Rc<App>) {
     });
     w.on_open_line_item(|id| with_app(|app| app.open_line_item(&id)));
     w.on_move_lines_to_window(|| {
+        with_app(|app| {
+            if let Err(error) = app.move_lines_to_window() {
+                app.toasts
+                    .error(format!("Could not open the window: {error}"));
+            }
+        })
+    });
+    w.on_detach_story_lines(|| {
         with_app(|app| {
             if let Err(error) = app.move_lines_to_window() {
                 app.toasts
@@ -2934,6 +2986,127 @@ fn wire(app: &Rc<App>) {
         })
     });
     w.on_kit_bound_changed(|| with_app(App::sync));
+
+    // B-50: Studio Sync (one .byron database per writer).
+    w.on_studio_export(|writer, path| {
+        with_app(|app| {
+            let args = serde_json::json!({
+                "out": path.trim(),
+                "writer_id": writer.trim(),
+            });
+            let result = app
+                .workspace
+                .borrow_mut()
+                .run_action("studio_bundle_export", &args);
+            app.sync();
+            match result {
+                Ok(value) => {
+                    app.window.set_kit_error(SharedString::default());
+                    app.window.set_kit_message(
+                        format!(
+                            "Exported studio bundle for {} ({} facts, {} plan nodes).",
+                            value["writer_id"].as_str().unwrap_or("writer"),
+                            value["counts"]["facts"].as_u64().unwrap_or(0),
+                            value["counts"]["plan_nodes"].as_u64().unwrap_or(0)
+                        )
+                        .into(),
+                    );
+                }
+                Err(error) => {
+                    app.window.set_kit_message(SharedString::default());
+                    app.window
+                        .set_kit_error(format!("{} {}", error.message, error.next).into());
+                }
+            }
+        })
+    });
+    w.on_studio_inspect(|path| {
+        with_app(|app| {
+            let args = serde_json::json!({ "path": path.trim() });
+            let result = app
+                .workspace
+                .borrow_mut()
+                .run_action("studio_bundle_inspect", &args);
+            app.sync();
+            match result {
+                Ok(value) => {
+                    app.window.set_kit_error(SharedString::default());
+                    app.window.set_kit_message(
+                        format!(
+                            "Bundle from {}: {} entities, {} facts, {} plan nodes, {} threads.",
+                            value["writer_id"].as_str().unwrap_or("unknown"),
+                            value["counts"]["entities"].as_u64().unwrap_or(0),
+                            value["counts"]["facts"].as_u64().unwrap_or(0),
+                            value["counts"]["plan_nodes"].as_u64().unwrap_or(0),
+                            value["counts"]["threads"].as_u64().unwrap_or(0)
+                        )
+                        .into(),
+                    );
+                }
+                Err(error) => {
+                    app.window.set_kit_message(SharedString::default());
+                    app.window
+                        .set_kit_error(format!("{} {}", error.message, error.next).into());
+                }
+            }
+        })
+    });
+    w.on_studio_merge(|path, policy| {
+        with_app(|app| {
+            let args = serde_json::json!({
+                "path": path.trim(),
+                "conflict_policy": policy.as_str(),
+            });
+            let result = app
+                .workspace
+                .borrow_mut()
+                .run_action("studio_bundle_import", &args);
+            app.sync();
+            match result {
+                Ok(value) => {
+                    app.window.set_kit_error(SharedString::default());
+                    app.window.set_kit_message(
+                        format!(
+                            "Merged studio bundle: {} write(s), {} conflict(s), changed={}.",
+                            value["writes"].as_u64().unwrap_or(0),
+                            value["conflict_count"].as_u64().unwrap_or(0),
+                            value["changed"].as_bool().unwrap_or(false)
+                        )
+                        .into(),
+                    );
+                }
+                Err(error) => {
+                    app.window.set_kit_message(SharedString::default());
+                    app.window
+                        .set_kit_error(format!("{} {}", error.message, error.next).into());
+                }
+            }
+        })
+    });
+    w.on_browse_studio_export(|| {
+        with_app(|app| {
+            if let Some(file) = rfd::FileDialog::new()
+                .set_title("Export studio bundle")
+                .add_filter("Studio bundle", &["json"])
+                .save_file()
+            {
+                app.window
+                    .set_studio_export_path(file.to_string_lossy().as_ref().into());
+            }
+        })
+    });
+    w.on_browse_studio_import(|| {
+        with_app(|app| {
+            if let Some(file) = rfd::FileDialog::new()
+                .set_title("Choose a studio bundle")
+                .add_filter("Studio bundle", &["json"])
+                .pick_file()
+            {
+                app.window
+                    .set_studio_import_path(file.to_string_lossy().as_ref().into());
+            }
+        })
+    });
 
     w.on_import_returns(|path| {
         with_app(|app| {
