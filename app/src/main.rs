@@ -2532,6 +2532,7 @@ fn wire(app: &Rc<App>) {
                 }
                 Err(refused) => format!("{} {}", refused.message, refused.next),
             };
+            app.window.set_announce(SharedString::default());
             app.window.set_announce(words.into());
         })
     });
@@ -2721,6 +2722,7 @@ fn wire(app: &Rc<App>) {
                 Ok(()) => format!("Checked. {}", app.window.get_check_summary()),
                 Err(refused) => format!("{} {}", refused.message, refused.next),
             };
+            app.window.set_announce(SharedString::default());
             app.window.set_announce(words.into());
         })
     });

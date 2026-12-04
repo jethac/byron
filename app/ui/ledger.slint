@@ -171,13 +171,24 @@ export component LedgerView inherits VerticalLayout {
                             dashed: true;
                         }
 
-                        for row in root.ledger-rows: Rectangle {
+                        for row in root.ledger-rows: FocusScope {
                             property <bool> matches-filter: root.status-filter == "all"
                                 || (root.status-filter == "overdue" && row.overdue)
                                 || (root.status-filter == row.status);
                             visible: self.matches-filter;
+                            enabled: self.matches-filter;
                             height: self.matches-filter ? row-card.preferred-height : 0px;
                             clip: true;
+                            accessible-role: button;
+                            accessible-label: row.title + ", " + row.state;
+                            accessible-action-default => { root.select-thread(row.id); }
+                            key-pressed(event) => {
+                                if (event.text == " " || event.text == Key.Return) {
+                                    root.select-thread(row.id);
+                                    return accept;
+                                }
+                                reject
+                            }
 
                             row-card := Card {
                                 width: parent.width;
@@ -187,7 +198,7 @@ export component LedgerView inherits VerticalLayout {
                                 interactive: true;
                                 left-bar: row.status != "idea" ? (row.overdue ? Theme.color.warning : row.color) : transparent;
                                 card-padding: Theme.space-3;
-                                label: row.title + ", " + row.state;
+                                accessible-role: none;
                                 clicked => { root.select-thread(row.id); }
 
                                 VerticalLayout {
